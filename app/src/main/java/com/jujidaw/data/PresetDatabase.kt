@@ -15,8 +15,8 @@ interface PresetDao {
     @Query("SELECT * FROM presets WHERE isFactory = 0 ORDER BY updatedAt DESC")
     fun getUserPresets(): Flow<List<PresetEntity>>
 
-    @Query("SELECT COUNT(*) FROM presets")
-    suspend fun getPresetCount(): Int
+    @Query("SELECT name FROM presets")
+    suspend fun getPresetNames(): List<String>
 
     @Query("SELECT * FROM presets WHERE id = :id")
     suspend fun getPresetById(id: Long): PresetEntity?
@@ -26,6 +26,9 @@ interface PresetDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPreset(preset: PresetEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPresets(presets: List<PresetEntity>)
 
     @Update
     suspend fun updatePreset(preset: PresetEntity)

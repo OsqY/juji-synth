@@ -1,6 +1,7 @@
 package com.jujidaw
 
 import android.app.Application
+import android.util.Log
 import androidx.room.Room
 import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
@@ -9,6 +10,7 @@ import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.seedFactoryPresets
 import com.jujidaw.engine.TransportController
 import com.jujidaw.midi.MidiRouter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,11 +50,14 @@ class JujiDawApp : Application() {
             ensureAudioEngineStarted()
         }
 
-        // Seed factory presets on first launch
+        // Add any factory presets missing from this installation.
         applicationScope.launch {
-            val dao = database.presetDao()
-            if (dao.getPresetCount() == 0) {
+            try {
                 seedFactoryPresets(database)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("JujiDawApp", "Factory preset seeding failed", e)
             }
         }
     }
