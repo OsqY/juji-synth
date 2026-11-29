@@ -1,5 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package com.jujidaw.ui.synth
 
 import android.widget.Toast
@@ -7,20 +5,32 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,42 +38,47 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.JujiDawApp
+import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.midi.MidiController
 import com.jujidaw.model.MidiLearnMode
-import com.jujidaw.ui.*
-import com.jujidaw.ui.theme.*
+import com.jujidaw.ui.create.SootSavePresetDialog
+import com.jujidaw.ui.create.SoundCatalogueHost
+import com.jujidaw.ui.theme.BorderHairline
+import com.jujidaw.ui.theme.CaptionSmall
+import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.RadiusSm
+import com.jujidaw.ui.theme.SootTheme
+import com.jujidaw.ui.theme.Spacing
+import com.jujidaw.ui.theme.TouchTargetMin
+
+private val SynthControlShape = RoundedCornerShape(RadiusSm)
 
 /**
- * Synth parameter screen with track selection, oscillator, filter, envelope,
- * LFO, effects, and modulation panels.
- *
- * Reuses the existing parameter panels in a flat, phone-first scrolling device
- * chain. Track and pad targeting stays available in a collapsed chooser.
- *
- * ### Usage
- * ```kotlin
- * SynthScreen(viewModel = viewModel(), modifier = Modifier.fillMaxSize())
- * ```
- *
+ * Synth shape screen hosting Macro View up front plus structured deep synthesis sub-tabs
+ * (`Macros`, `Osc`, `Filter`, `Env`, `LFO`, `FX`, `Mod`) in Deep Soot + Warm Amber styling.
  */
 @Composable
 fun SynthScreen(
     viewModel: SynthViewModel = viewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenSoundCatalogue: (() -> Unit)? = null,
 ) {
+    val colors = SootTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val presets by viewModel.presets.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
+    var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
 
-    // Toast messages from ViewModel
     LaunchedEffect(uiState.toastMessage) {
         uiState.toastMessage?.let {
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
@@ -71,12 +86,10 @@ fun SynthScreen(
         }
     }
 
-    // Inject MIDI mapping store (needs Context)
     LaunchedEffect(Unit) {
         viewModel.setMidiMappingStore(MidiMappingStore(context))
     }
 
-    // MIDI device scanning
     val app = context.applicationContext as JujiDawApp
     val midiRouter = remember { app.midiRouter }
     val midiController = remember { MidiController(context, midiRouter) }
@@ -85,7 +98,6 @@ fun SynthScreen(
         onDispose { midiController.stopScanning() }
     }
 
-    // MIDI learn capture callback
     val currentLearnState by rememberUpdatedState(uiState.midiLearnState)
     DisposableEffect(Unit) {
         MidiController.onCcLearnCallback = { ccNumber, value ->
@@ -99,166 +111,218 @@ fun SynthScreen(
         }
     }
 
-    val presetDao = app.database.presetDao()
-
     val learnMode = uiState.midiLearnState.mode != MidiLearnMode.IDLE
     val selectedParamId = uiState.midiLearnState.selectedParamId
+    val targetLabel =
+        if (uiState.selectedPadIndex < 0) {
+            "Track ${uiState.selectedTrack + 1}"
+        } else {
+            val bank = if (uiState.selectedPadIndex < 16) "A" else "B"
+            "Pad $bank${uiState.selectedPadIndex % 16 + 1}"
+        }
 
-    Column(
+    Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Bg1)
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(Spacing.sm)
+                .background(colors.soot0)
                 .testTag("synth-root"),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        SynthToolbar(
-            selectedTrack = uiState.selectedTrack,
-            selectedPadIndex = uiState.selectedPadIndex,
-            learnMode = learnMode,
-            targetsVisible = showTargetPicker,
-            onToggleTargets = { showTargetPicker = !showTargetPicker },
-            onToggleMidiLearn = viewModel::toggleMidiLearn,
-            onShowPresets = { viewModel.showPresetBrowser(true) },
-            onShowSave = { viewModel.showSaveDialog(true) },
-            onPanic = {
-                com.jujidaw.audio.SynthEngine.panic()
-                Toast.makeText(context, "Panic! All sound stopped", Toast.LENGTH_SHORT).show()
-            },
-        )
-
-        if (showTargetPicker) {
-            SynthTargetPicker(
-                selectedTrack = uiState.selectedTrack,
-                selectedPadIndex = uiState.selectedPadIndex,
-                onSelectTrack = viewModel::selectTrack,
-                onSelectGlobal = { viewModel.selectTrack(uiState.selectedTrack) },
-                onSelectPad = viewModel::selectPad,
-            )
-        }
-
-        OscillatorPanel(
-            state = uiState.synthState,
-            onParamChange = viewModel::updateSynthState,
-            modifier = Modifier.fillMaxWidth().testTag("synth-panel-oscillators"),
-            learnMode = learnMode,
-            selectedParamId = selectedParamId,
-            onLearnSelect = viewModel::selectParamForLearn,
-        )
-        FilterPanel(
-            state = uiState.synthState,
-            onParamChange = viewModel::updateSynthState,
-            modifier = Modifier.fillMaxWidth().testTag("synth-panel-filter"),
-            learnMode = learnMode,
-            selectedParamId = selectedParamId,
-            onLearnSelect = viewModel::selectParamForLearn,
-        )
-        EnvelopePanel(
-            state = uiState.synthState,
-            onParamChange = viewModel::updateSynthState,
-            modifier = Modifier.fillMaxWidth().testTag("synth-panel-envelopes"),
-            learnMode = learnMode,
-            selectedParamId = selectedParamId,
-            onLearnSelect = viewModel::selectParamForLearn,
-        )
-        LfoPanel(
-            state = uiState.synthState,
-            onParamChange = viewModel::updateSynthState,
-            modifier = Modifier.fillMaxWidth().testTag("synth-panel-lfo"),
-            learnMode = learnMode,
-            selectedParamId = selectedParamId,
-            onLearnSelect = viewModel::selectParamForLearn,
-        )
-        EffectsPanel(
-            state = uiState.synthState,
-            onParamChange = viewModel::updateSynthState,
-            modifier = Modifier.fillMaxWidth().testTag("synth-panel-effects"),
-            learnMode = learnMode,
-            selectedParamId = selectedParamId,
-            onLearnSelect = viewModel::selectParamForLearn,
-        )
-        SynthPanel(
-            title = "MODULATION",
-            accentColor = MidiLearn,
-            modifier = Modifier.fillMaxWidth().testTag("synth-panel-modulation"),
+        Column(
+            modifier = Modifier.fillMaxSize(),
         ) {
-            PatchBayView(
-                routes = uiState.synthState.modulationRoutes,
-                onRouteChange = { idx, route -> viewModel.updateModulationRoute(idx, route) },
-                learnMode = learnMode,
-                selectedParamId = selectedParamId,
-                onLearnSelect = viewModel::selectParamForLearn,
-            )
-        }
-    }
-
-    // ── PRESET BROWSER BOTTOM SHEET ──
-    if (uiState.showPresetBrowser) {
-        ModalBottomSheet(
-            onDismissRequest = { viewModel.showPresetBrowser(false) },
-            containerColor = SurfaceContainerHigh,
-            tonalElevation = 0.dp,
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-        ) {
-            PresetBrowser(
-                onDismiss = { viewModel.showPresetBrowser(false) },
-                onSelectPreset = { name ->
-                    viewModel.loadPreset(name)
-                    viewModel.showPresetBrowser(false)
-                },
-                presetDao = presetDao,
-                selectedCategory = uiState.presetCategory,
-                onCategoryChange = { viewModel.setPresetCategory(it) }
-            )
-        }
-    }
-
-    // ── SAVE PRESET DIALOG ──
-    if (uiState.showSaveDialog) {
-        AlertDialog(
-            onDismissRequest = { viewModel.showSaveDialog(false) },
-            containerColor = SurfaceContainerHigh,
-            title = {
-                Text(
-                    "Save Preset",
-                    fontWeight = FontWeight.Bold,
-                    color = Secondary
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .background(colors.soot1)
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                SynthToolbar(
+                    selectedTrack = uiState.selectedTrack,
+                    selectedPadIndex = uiState.selectedPadIndex,
+                    learnMode = learnMode,
+                    targetsVisible = showTargetPicker,
+                    onToggleTargets = { showTargetPicker = !showTargetPicker },
+                    onToggleMidiLearn = viewModel::toggleMidiLearn,
+                    onShowPresets = {
+                        if (onOpenSoundCatalogue != null) {
+                            onOpenSoundCatalogue()
+                        } else {
+                            viewModel.showPresetBrowser(true)
+                        }
+                    },
+                    onShowSave = { viewModel.showSaveDialog(true) },
+                    onPanic = {
+                        SynthEngine.panic()
+                        Toast.makeText(context, "Panic! All sound stopped", Toast.LENGTH_SHORT).show()
+                    },
                 )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = uiState.savePresetName,
-                        onValueChange = viewModel::setSavePresetName,
-                        label = { Text("Preset Name") },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Secondary,
-                            unfocusedBorderColor = OutlineVariant,
-                            cursorColor = TextPrimary,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
-                        )
+
+                if (showTargetPicker) {
+                    SynthTargetPicker(
+                        selectedTrack = uiState.selectedTrack,
+                        selectedPadIndex = uiState.selectedPadIndex,
+                        onSelectTrack = viewModel::selectTrack,
+                        onSelectGlobal = { viewModel.selectTrack(uiState.selectedTrack) },
+                        onSelectPad = viewModel::selectPad,
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { viewModel.savePreset(uiState.savePresetName) },
-                    enabled = uiState.savePresetName.isNotBlank()
-                ) {
-                    Text("Save", color = Secondary)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.showSaveDialog(false) }) {
-                    Text("Cancel", color = TextDisabled)
+
+                SynthSectionTabStrip(
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it },
+                )
+            }
+
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(BorderHairline)
+                        .background(colors.hairline),
+            )
+
+            Column(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                when (activeTab) {
+                    SynthSectionTab.MACROS ->
+                        SynthMacroView(
+                            state = uiState.synthState,
+                            onStateChange = viewModel::updateSynthState,
+                            learnMode = learnMode,
+                            selectedParamId = selectedParamId,
+                            onLearnSelect = viewModel::selectParamForLearn,
+                        )
+                    SynthSectionTab.OSC ->
+                        SynthOscTab(
+                            state = uiState.synthState,
+                            onStateChange = viewModel::updateSynthState,
+                            learnMode = learnMode,
+                            selectedParamId = selectedParamId,
+                            onLearnSelect = viewModel::selectParamForLearn,
+                        )
+                    SynthSectionTab.FILTER ->
+                        SynthFilterTab(
+                            state = uiState.synthState,
+                            onStateChange = viewModel::updateSynthState,
+                            learnMode = learnMode,
+                            selectedParamId = selectedParamId,
+                            onLearnSelect = viewModel::selectParamForLearn,
+                        )
+                    SynthSectionTab.ENV ->
+                        SynthEnvTab(
+                            state = uiState.synthState,
+                            onStateChange = viewModel::updateSynthState,
+                            learnMode = learnMode,
+                            selectedParamId = selectedParamId,
+                            onLearnSelect = viewModel::selectParamForLearn,
+                        )
+                    SynthSectionTab.LFO ->
+                        SynthLfoTab(
+                            state = uiState.synthState,
+                            onStateChange = viewModel::updateSynthState,
+                            learnMode = learnMode,
+                            selectedParamId = selectedParamId,
+                            onLearnSelect = viewModel::selectParamForLearn,
+                        )
+                    SynthSectionTab.FX ->
+                        SynthFxTab(
+                            state = uiState.synthState,
+                            onStateChange = viewModel::updateSynthState,
+                            learnMode = learnMode,
+                            selectedParamId = selectedParamId,
+                            onLearnSelect = viewModel::selectParamForLearn,
+                        )
+                    SynthSectionTab.MOD ->
+                        SynthModTab(
+                            routes = uiState.synthState.modulationRoutes,
+                            onRouteChange = viewModel::updateModulationRoute,
+                        )
                 }
             }
-        )
+        }
+
+        // Standalone catalogue & save fallback when SynthScreen is mounted outside MainScreen (e.g. unit/UI harnesses).
+        if (onOpenSoundCatalogue == null) {
+            SoundCatalogueHost(
+                visible = uiState.showPresetBrowser,
+                presets = presets,
+                activePresetName = uiState.activePresetName,
+                activePresetId = uiState.activePresetId,
+                selectedCategory = uiState.presetCategory,
+                targetLabel = targetLabel,
+                onSelectCategory = viewModel::setPresetCategory,
+                onSelectPreset = viewModel::loadPreset,
+                onDeleteUserPreset = viewModel::deleteUserPreset,
+                onRequestSavePreset = { viewModel.showSaveDialog(true) },
+                onDismiss = { viewModel.showPresetBrowser(false) },
+            )
+
+            if (uiState.showSaveDialog) {
+                SootSavePresetDialog(
+                    name = uiState.savePresetName,
+                    category = uiState.savePresetCategory,
+                    onNameChange = viewModel::setSavePresetName,
+                    onCategoryChange = viewModel::setSavePresetCategory,
+                    onConfirm = { viewModel.savePreset(uiState.savePresetName, uiState.savePresetCategory) },
+                    onDismiss = { viewModel.showSaveDialog(false) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SynthSectionTabStrip(
+    activeTab: SynthSectionTab,
+    onSelectTab: (SynthSectionTab) -> Unit,
+) {
+    val colors = SootTheme.colors
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .horizontalScroll(rememberScrollState())
+                .testTag("synth-section-tabs"),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SynthSectionTab.entries.forEach { tab ->
+            val isSelected = tab == activeTab
+            Box(
+                modifier =
+                    Modifier
+                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                        .clip(SynthControlShape)
+                        .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                        .border(
+                            BorderHairline,
+                            if (isSelected) colors.amber else colors.hairlineSubtle,
+                            SynthControlShape,
+                        )
+                        .selectable(selected = isSelected, role = Role.Tab) { onSelectTab(tab) }
+                        .padding(horizontal = Spacing.md)
+                        .testTag("synth-tab-${tab.label}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tab.label,
+                    style = LabelSmall,
+                    color = if (isSelected) colors.amber else colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -274,6 +338,7 @@ private fun SynthToolbar(
     onShowSave: () -> Unit,
     onPanic: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     val source =
         if (selectedPadIndex < 0) {
             "GLOBAL"
@@ -284,8 +349,6 @@ private fun SynthToolbar(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(SurfaceContainer)
-                .padding(horizontal = Spacing.xs)
                 .testTag("synth-toolbar"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -295,25 +358,27 @@ private fun SynthToolbar(
                 Modifier
                     .weight(1f)
                     .height(TouchTargetMin)
-                    .clip(RoundedCornerShape(RadiusSm))
-                    .background(if (targetsVisible) Primary.copy(alpha = 0.18f) else SurfaceContainerLow)
-                    .border(1.dp, if (targetsVisible) Primary else OutlineVariant, RoundedCornerShape(RadiusSm))
+                    .clip(SynthControlShape)
+                    .background(if (targetsVisible) colors.amberSubtle else colors.soot0)
+                    .border(BorderHairline, if (targetsVisible) colors.amber else colors.hairline, SynthControlShape)
                     .clickable(onClick = onToggleTargets)
                     .semantics {
                         contentDescription = "Change synth target"
                         stateDescription = if (targetsVisible) "Expanded" else "Collapsed"
-                    }.testTag("synth-target-toggle"),
+                    }.padding(horizontal = Spacing.sm)
+                    .testTag("synth-target-toggle"),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = "T${(selectedTrack + 1).toString().padStart(2, '0')} · $source",
-                color = if (targetsVisible) Primary else OnSurface,
+                color = if (targetsVisible) colors.amber else colors.textPrimary,
                 style = LabelSmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         SynthToolbarAction("MIDI", "MIDI learn", onToggleMidiLearn, "synth-midi", active = learnMode)
-        SynthToolbarAction("LIB", "Open preset library", onShowPresets, "synth-presets")
+        SynthToolbarAction("CAT", "Open preset library", onShowPresets, "synth-presets")
         SynthToolbarAction("SAVE", "Save preset", onShowSave, "synth-save")
         SynthToolbarAction("!", "Panic: stop all sound", onPanic, "synth-panic", danger = true)
     }
@@ -328,16 +393,22 @@ private fun SynthToolbarAction(
     active: Boolean = false,
     danger: Boolean = false,
 ) {
-    val accent = if (danger) StateRecording else Primary
+    val colors = SootTheme.colors
+    val accent =
+        when {
+            danger -> colors.stateRecord
+            description == "MIDI learn" && active -> colors.midiLearn
+            else -> colors.amber
+        }
     Box(
         modifier =
             Modifier
                 .height(TouchTargetMin)
                 .widthIn(min = TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (active || danger) accent.copy(alpha = 0.18f) else SurfaceContainerLow)
-                .border(1.dp, if (active || danger) accent else OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick)
+                .clip(SynthControlShape)
+                .background(if (active || danger) accent.copy(alpha = 0.16f) else colors.soot0)
+                .border(BorderHairline, if (active || danger) accent else colors.hairline, SynthControlShape)
+                .clickable(role = Role.Button, onClick = onClick)
                 .semantics {
                     contentDescription = description
                     if (description == "MIDI learn") stateDescription = if (active) "On" else "Off"
@@ -345,7 +416,7 @@ private fun SynthToolbarAction(
                 .padding(horizontal = Spacing.sm),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (active || danger) accent else OnSurface, style = LabelSmall)
+        Text(label, color = if (active || danger) accent else colors.textPrimary, style = LabelSmall, maxLines = 1)
     }
 }
 
@@ -357,12 +428,14 @@ private fun SynthTargetPicker(
     onSelectGlobal: () -> Unit,
     onSelectPad: (Int) -> Unit,
 ) {
+    val colors = SootTheme.colors
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
+                .clip(SynthControlShape)
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, SynthControlShape)
                 .padding(Spacing.sm)
                 .testTag("synth-target-picker"),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
@@ -381,12 +454,13 @@ private fun TrackSelectorRow(
     selectedTrack: Int,
     onSelectTrack: (Int) -> Unit,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("TRACK", color = TextSecondary, style = CaptionSmall, modifier = Modifier.width(52.dp))
+        Text("TRACK", color = colors.textSecondary, style = CaptionSmall, modifier = Modifier.width(52.dp))
         repeat(16) { track ->
             SelectorButton(
                 label = "${track + 1}",
@@ -404,12 +478,13 @@ private fun PadSynthSelectorRow(
     onSelectGlobal: () -> Unit,
     onSelectPad: (Int) -> Unit,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("SOURCE", color = TextSecondary, style = CaptionSmall, modifier = Modifier.width(52.dp))
+        Text("SOURCE", color = colors.textSecondary, style = CaptionSmall, modifier = Modifier.width(52.dp))
         SelectorButton(
             label = "G",
             selected = selectedPadIndex < 0,
@@ -434,18 +509,20 @@ private fun SelectorButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .height(TouchTargetMin)
                 .widthIn(min = TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (selected) Primary.copy(alpha = 0.18f) else SurfaceContainer)
-                .border(1.dp, if (selected) Primary else OutlineVariant, RoundedCornerShape(RadiusSm))
+                .clip(SynthControlShape)
+                .background(if (selected) colors.amberSubtle else colors.soot2)
+                .border(BorderHairline, if (selected) colors.amber else colors.hairline, SynthControlShape)
                 .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+                .semantics { this.selected = selected }
                 .padding(horizontal = Spacing.sm),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (selected) Primary else OnSurface, style = LabelSmall)
+        Text(label, color = if (selected) colors.amber else colors.textPrimary, style = LabelSmall, maxLines = 1)
     }
 }

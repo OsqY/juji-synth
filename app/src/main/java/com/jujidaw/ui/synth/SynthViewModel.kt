@@ -32,6 +32,8 @@ data class SynthUiState(
     val selectedTrack: Int = 0,
     /** Index of the pad whose synth is being edited (-1 = global synth on channel 0). */
     val selectedPadIndex: Int = -1,
+    val activePresetName: String = "Init",
+    val activePresetId: Long? = null,
     val midiLearnState: MidiLearnState = MidiLearnState(),
     val showPresetBrowser: Boolean = false,
     val showSaveDialog: Boolean = false,
@@ -72,6 +74,11 @@ class SynthViewModel(
             mutableMapOf(0 to defaultTrackSynthState())
         }
 
+    private val trackPresetNames = mutableMapOf<Int, String>()
+    private val padPresetNames = mutableMapOf<Int, String>()
+    private val trackPresetIds = mutableMapOf<Int, Long?>()
+    private val padPresetIds = mutableMapOf<Int, Long?>()
+
     /** External MIDI mapping store; injected from the UI layer because it needs a [Context]. */
     var midiMappingStore: MidiMappingStore? = null
         private set
@@ -107,9 +114,11 @@ class SynthViewModel(
             _uiState.value.copy(
                 selectedTrack = index,
                 selectedPadIndex = -1, // switch back to global synth
+                activePresetName = trackPresetNames[index] ?: "Track ${index + 1}",
+                activePresetId = trackPresetIds[index],
                 synthState = state,
             )
-        applySynthStateToEngine(state)
+        applySynthStateToEngine(state, resetEffects = true)
     }
 
     /** Select a pad's synth for editing (0..31 across Banks A and B). */
@@ -127,9 +136,12 @@ class SynthViewModel(
             padIndex,
             existing.copy(params = existing.params.copy(synthMode = true)),
         )
+        val bankLabel = if (padIndex < 16) "A${padIndex + 1}" else "B${padIndex - 15}"
         _uiState.value =
             _uiState.value.copy(
                 selectedPadIndex = padIndex,
+                activePresetName = padPresetNames[padIndex] ?: "Pad $bankLabel",
+                activePresetId = padPresetIds[padIndex],
                 synthState = state,
             )
         // Push the state to the per-pad synth via the full-state API.
@@ -137,8 +149,11 @@ class SynthViewModel(
         SynthEngine.setPadSynthEnabled(padIndex, true)
     }
 
-    /** Replace the current synth state (e.g. after parameter changes from panels). */
-    fun updateSynthState(newState: SynthState) {
+    /** Replace the current synth state (skipping effect tail resets during live drags). */
+    fun updateSynthState(
+        newState: SynthState,
+        resetEffects: Boolean = false,
+    ) {
         val padIdx = _uiState.value.selectedPadIndex
         _uiState.value = _uiState.value.copy(synthState = newState)
         if (padIdx >= 0) {
@@ -150,41 +165,72 @@ class SynthViewModel(
             val track = _uiState.value.selectedTrack
             trackStates[track] = newState
             TrackSynthSessionStore.setState(track, newState)
-            applySynthStateToEngine(newState)
+            applySynthStateToEngine(newState, resetEffects = resetEffects)
         }
     }
 
-    /** Load a preset by name from the database and apply it to the engine. */
-    fun loadPreset(name: String) {
-        val allPresets = _presets.value
-        val preset = allPresets.find { it.name == name }
-        if (preset == null || preset.parametersJson == "{}") {
+    /** Load a specific [PresetEntity] by ID (collision-safe) and apply it to the engine. */
+    fun loadPreset(preset: PresetEntity) {
+        if (preset.parametersJson == "{}") {
             showToast("Preset not found")
             return
         }
         try {
             val loadedState = presetJson.decodeFromString(SynthState.serializer(), preset.parametersJson)
-            // updateSynthState routes the snapshot to the selected pad when
-            // editing pad-synth mode, otherwise to the global synth.
-            updateSynthState(loadedState)
+            val current = _uiState.value
+            if (current.selectedPadIndex >= 0) {
+                padPresetNames[current.selectedPadIndex] = preset.name
+                padPresetIds[current.selectedPadIndex] = preset.id
+            } else {
+                trackPresetNames[current.selectedTrack] = preset.name
+                trackPresetIds[current.selectedTrack] = preset.id
+            }
+            _uiState.value =
+                current.copy(
+                    activePresetName = preset.name,
+                    activePresetId = preset.id,
+                    showPresetBrowser = false,
+                )
+            updateSynthState(loadedState, resetEffects = true)
             showToast("Loaded: ${preset.name}")
         } catch (_: Exception) {
             showToast("Failed to load preset")
         }
     }
 
+    /** Load a preset by name from loaded/factory presets and apply it to the engine. */
+    fun loadPreset(name: String) {
+        val pool = _presets.value.ifEmpty { com.jujidaw.data.factoryPresets }
+        val preset = pool.find { it.name == name }
+        if (preset == null) {
+            showToast("Preset not found")
+            return
+        }
+        loadPreset(preset)
+    }
+
+    /** Delete a user-created preset (factory presets are immutable). */
+    fun deleteUserPreset(preset: PresetEntity) {
+        if (preset.isFactory) return
+        viewModelScope.launch {
+            presetDao.deletePreset(preset)
+        }
+        showToast("Deleted: ${preset.name}")
+    }
+
     /** Save the current synth state as a new user preset. */
     fun savePreset(
         name: String,
-        category: String = "Leads",
+        category: String = _uiState.value.savePresetCategory,
     ) {
         if (name.isBlank()) return
+        val trimmed = name.trim()
         val state = _uiState.value.synthState
         val jsonStr = presetJson.encodeToString(SynthState.serializer(), state)
         viewModelScope.launch {
             presetDao.insertPreset(
                 PresetEntity(
-                    name = name.trim(),
+                    name = trimmed,
                     category = category,
                     description = "User preset",
                     isFactory = false,
@@ -192,8 +238,19 @@ class SynthViewModel(
                 ),
             )
         }
-        _uiState.value = _uiState.value.copy(showSaveDialog = false, savePresetName = "")
-        showToast("Saved: ${name.trim()}")
+        val current = _uiState.value
+        if (current.selectedPadIndex >= 0) {
+            padPresetNames[current.selectedPadIndex] = trimmed
+        } else {
+            trackPresetNames[current.selectedTrack] = trimmed
+        }
+        _uiState.value =
+            current.copy(
+                activePresetName = trimmed,
+                showSaveDialog = false,
+                savePresetName = "",
+            )
+        showToast("Saved: $trimmed")
     }
 
     /** Toggle the MIDI learn workflow. */
@@ -263,6 +320,9 @@ class SynthViewModel(
             PadSynthSessionStore.setPadState(padIdx, newState)
             SynthEngine.applyPadSynthState(padIdx, newState.toParamsArray())
         } else {
+            val track = _uiState.value.selectedTrack
+            trackStates[track] = newState
+            TrackSynthSessionStore.setState(track, newState)
             SynthEngine.setModulationRoute(index, route.source, route.destination, route.amount, route.active)
         }
     }
@@ -281,6 +341,10 @@ class SynthViewModel(
         _uiState.value = _uiState.value.copy(savePresetName = name)
     }
 
+    fun setSavePresetCategory(category: String) {
+        _uiState.value = _uiState.value.copy(savePresetCategory = category)
+    }
+
     fun setPresetCategory(category: String) {
         _uiState.value = _uiState.value.copy(presetCategory = category)
     }
@@ -295,8 +359,13 @@ class SynthViewModel(
 
     companion object {
         /** Apply a complete [SynthState] to the native engine. */
-        fun applySynthStateToEngine(state: SynthState) {
-            SynthEngine.resetEffects()
+        fun applySynthStateToEngine(
+            state: SynthState,
+            resetEffects: Boolean = true,
+        ) {
+            if (resetEffects) {
+                SynthEngine.resetEffects()
+            }
             SynthEngine.applySynthState(state.toParamsArray())
             state.modulationRoutes.forEachIndexed { idx, route ->
                 SynthEngine.setModulationRoute(idx, route.source, route.destination, route.amount, route.active)

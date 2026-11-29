@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -62,12 +64,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.ui.SettingsScreen
 import com.jujidaw.ui.components.SootSectionCard
 import com.jujidaw.ui.components.SootSegmentedControl
 import com.jujidaw.ui.components.SootSlidePanel
+import com.jujidaw.ui.create.SootSavePresetDialog
+import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.help.HelpScreen
 import com.jujidaw.ui.keyboard.KeyboardScreen
 import com.jujidaw.ui.mixer.MixerScreen
@@ -75,9 +80,12 @@ import com.jujidaw.ui.pads.PadsScreen
 import com.jujidaw.ui.project.ProjectScreen
 import com.jujidaw.ui.sequencer.SequencerScreen
 import com.jujidaw.ui.synth.SynthScreen
+import com.jujidaw.ui.synth.SynthUiState
+import com.jujidaw.ui.synth.SynthViewModel
 import com.jujidaw.ui.theme.BodyMedium
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.MonoMedium
 import com.jujidaw.ui.theme.RadiusSm
 import com.jujidaw.ui.theme.SootTheme
 import com.jujidaw.ui.theme.Spacing
@@ -113,8 +121,12 @@ fun MainScreen(modifier: Modifier = Modifier) {
 
     val chromeHidden = selectedWorkspace == StudioWorkspace.ARRANGE && isTimelineFullscreen
     val timelineViewModel: TimelineViewModel = viewModel { TimelineViewModel() }
+    val synthViewModel: SynthViewModel = viewModel { SynthViewModel() }
+    val synthUiState by synthViewModel.uiState.collectAsStateWithLifecycle()
+    val presets by synthViewModel.presets.collectAsStateWithLifecycle()
+    val showSoundCatalogue = selectedWorkspace == StudioWorkspace.CREATE && synthUiState.showPresetBrowser
 
-    BackHandler(enabled = chromeHidden && !showUtilityDrawer) {
+    BackHandler(enabled = chromeHidden && !showUtilityDrawer && !showFullHelp) {
         isTimelineFullscreen = false
     }
 
@@ -141,6 +153,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
                                             if (workspace != StudioWorkspace.ARRANGE) {
                                                 isTimelineFullscreen = false
                                             }
+                                            if (workspace != StudioWorkspace.CREATE) {
+                                                synthViewModel.showPresetBrowser(false)
+                                            }
                                         },
                                     )
                                 }
@@ -158,6 +173,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             selectedWorkspace = workspace
                             if (workspace != StudioWorkspace.ARRANGE) {
                                 isTimelineFullscreen = false
+                            }
+                            if (workspace != StudioWorkspace.CREATE) {
+                                synthViewModel.showPresetBrowser(false)
                             }
                         },
                     )
@@ -177,13 +195,16 @@ fun MainScreen(modifier: Modifier = Modifier) {
                         TimelineScreen(
                             viewModel = timelineViewModel,
                             isFullscreen = isTimelineFullscreen,
-                            suppressBackHandling = showUtilityDrawer || showFullHelp,
+                            suppressBackHandling = showSoundCatalogue || showUtilityDrawer || showFullHelp,
                             onToggleFullscreen = { isTimelineFullscreen = !isTimelineFullscreen },
                         )
                     StudioWorkspace.CREATE ->
                         CreateWorkspaceHost(
                             subMode = createSubMode,
                             performMode = performMode,
+                            synthViewModel = synthViewModel,
+                            synthUiState = synthUiState,
+                            onOpenSoundCatalogue = { synthViewModel.showPresetBrowser(true) },
                             onSelectSubMode = { createSubMode = it },
                             onSelectPerformMode = { performMode = it },
                         )
@@ -191,6 +212,29 @@ fun MainScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
+
+        val catalogueTargetLabel =
+            if (synthUiState.selectedPadIndex < 0) {
+                "Track ${synthUiState.selectedTrack + 1}"
+            } else {
+                val bank = if (synthUiState.selectedPadIndex < 16) "A" else "B"
+                "Pad $bank${synthUiState.selectedPadIndex % 16 + 1}"
+            }
+
+        SoundCatalogueHost(
+            visible = showSoundCatalogue,
+            presets = presets,
+            activePresetName = synthUiState.activePresetName,
+            activePresetId = synthUiState.activePresetId,
+            selectedCategory = synthUiState.presetCategory,
+            targetLabel = catalogueTargetLabel,
+            suppressBackHandling = showUtilityDrawer || showFullHelp,
+            onSelectCategory = synthViewModel::setPresetCategory,
+            onSelectPreset = synthViewModel::loadPreset,
+            onDeleteUserPreset = synthViewModel::deleteUserPreset,
+            onRequestSavePreset = { synthViewModel.showSaveDialog(true) },
+            onDismiss = { synthViewModel.showPresetBrowser(false) },
+        )
 
         if (showUtilityDrawer) {
             Box(
@@ -226,9 +270,20 @@ fun MainScreen(modifier: Modifier = Modifier) {
                     .fillMaxWidth(0.92f),
         )
 
-        // Registered after Scaffold/TimelineScreen so top-level utility drawer always wins LIFO Back priority.
-        BackHandler(enabled = showUtilityDrawer) {
+        // Registered after Scaffold/TimelineScreen and SoundCatalogueHost so utility drawer wins LIFO Back priority.
+        BackHandler(enabled = showUtilityDrawer && !showFullHelp) {
             showUtilityDrawer = false
+        }
+
+        if (synthUiState.showSaveDialog) {
+            SootSavePresetDialog(
+                name = synthUiState.savePresetName,
+                category = synthUiState.savePresetCategory,
+                onNameChange = synthViewModel::setSavePresetName,
+                onCategoryChange = synthViewModel::setSavePresetCategory,
+                onConfirm = { synthViewModel.savePreset(synthUiState.savePresetName, synthUiState.savePresetCategory) },
+                onDismiss = { synthViewModel.showSaveDialog(false) },
+            )
         }
 
         if (showFullHelp) {
@@ -394,12 +449,22 @@ private fun StudioBottomBar(
 private fun CreateWorkspaceHost(
     subMode: CreateSubMode,
     performMode: PerformMode,
+    synthViewModel: SynthViewModel,
+    synthUiState: SynthUiState,
+    onOpenSoundCatalogue: () -> Unit,
     onSelectSubMode: (CreateSubMode) -> Unit,
     onSelectPerformMode: (PerformMode) -> Unit,
 ) {
     val colors = SootTheme.colors
     val subModeLabels = remember { CreateSubMode.entries.map { it.label } }
     val performLabels = remember { PerformMode.entries.map { it.label } }
+    val targetChip =
+        if (synthUiState.selectedPadIndex < 0) {
+            "T${synthUiState.selectedTrack + 1}"
+        } else {
+            val bank = if (synthUiState.selectedPadIndex < 16) "A" else "B"
+            "$bank${synthUiState.selectedPadIndex % 16 + 1}"
+        }
 
     Column(
         modifier =
@@ -408,34 +473,69 @@ private fun CreateWorkspaceHost(
                 .background(colors.soot0)
                 .testTag("create-workspace-root"),
     ) {
-        Row(
+        BoxWithConstraints(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .background(colors.soot1)
-                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                    .background(colors.soot1),
         ) {
-            SootSegmentedControl(
-                options = subModeLabels,
-                selectedIndex = subMode.ordinal,
-                onSelect = { onSelectSubMode(CreateSubMode.entries[it]) },
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .testTag("create-submode-selector"),
-            )
-            if (subMode == CreateSubMode.PERFORM) {
-                SootSegmentedControl(
-                    options = performLabels,
-                    selectedIndex = performMode.ordinal,
-                    onSelect = { onSelectPerformMode(PerformMode.entries[it]) },
+            val wideHeader = maxWidth >= 520.dp
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier =
                         Modifier
-                            .width(112.dp)
-                            .testTag("create-perform-selector"),
-                )
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    SootSegmentedControl(
+                        options = subModeLabels,
+                        selectedIndex = subMode.ordinal,
+                        onSelect = { onSelectSubMode(CreateSubMode.entries[it]) },
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .testTag("create-submode-selector"),
+                    )
+                    if (subMode == CreateSubMode.PERFORM) {
+                        SootSegmentedControl(
+                            options = performLabels,
+                            selectedIndex = performMode.ordinal,
+                            onSelect = { onSelectPerformMode(PerformMode.entries[it]) },
+                            modifier =
+                                Modifier
+                                    .width(112.dp)
+                                    .testTag("create-perform-selector"),
+                        )
+                    }
+                    if (wideHeader) {
+                        CreateSoundPill(
+                            targetChip = targetChip,
+                            soundName = synthUiState.activePresetName,
+                            onClick = onOpenSoundCatalogue,
+                            modifier = Modifier.widthIn(min = 132.dp, max = 216.dp),
+                        )
+                    }
+                }
+                if (!wideHeader) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(BorderHairline)
+                                .background(colors.hairlineSubtle),
+                    )
+                    CreateSoundPill(
+                        targetChip = targetChip,
+                        soundName = synthUiState.activePresetName,
+                        onClick = onOpenSoundCatalogue,
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    )
+                }
             }
         }
         Box(
@@ -457,10 +557,58 @@ private fun CreateWorkspaceHost(
                         PerformMode.PADS -> PadsScreen()
                         PerformMode.KEYS -> KeyboardScreen()
                     }
-                CreateSubMode.SHAPE -> SynthScreen()
+                CreateSubMode.SHAPE ->
+                    SynthScreen(
+                        viewModel = synthViewModel,
+                        onOpenSoundCatalogue = onOpenSoundCatalogue,
+                    )
                 CreateSubMode.SEQUENCE -> SequencerScreen()
             }
         }
+    }
+}
+
+@Composable
+private fun CreateSoundPill(
+    targetChip: String,
+    soundName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    Row(
+        modifier =
+            modifier
+                .height(TouchTargetMin)
+                .clip(WorkspacePillShape)
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, WorkspacePillShape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = Spacing.sm)
+                .testTag("create-sound-pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        Text(
+            text = targetChip,
+            style = MonoMedium,
+            color = colors.amber,
+            maxLines = 1,
+        )
+        Text(
+            text = soundName,
+            style = LabelSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = Icons.Outlined.LibraryMusic,
+            contentDescription = "Open sound catalogue",
+            tint = colors.amber,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
