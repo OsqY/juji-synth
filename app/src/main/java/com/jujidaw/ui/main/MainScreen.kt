@@ -1,38 +1,47 @@
 package com.jujidaw.ui.main
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Equalizer
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ViewModule
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.RadioButtonChecked
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,6 +49,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -48,400 +60,318 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.jujidaw.JujiDawApp
-import com.jujidaw.model.TICKS_PER_STEP
-import com.jujidaw.ui.keyboard.KeyboardScreen
+import com.jujidaw.data.SettingsDataStore
+import com.jujidaw.ui.SettingsScreen
+import com.jujidaw.ui.components.SootSectionCard
+import com.jujidaw.ui.components.SootSegmentedControl
+import com.jujidaw.ui.components.SootSlidePanel
 import com.jujidaw.ui.help.HelpScreen
+import com.jujidaw.ui.keyboard.KeyboardScreen
 import com.jujidaw.ui.mixer.MixerScreen
 import com.jujidaw.ui.pads.PadsScreen
 import com.jujidaw.ui.project.ProjectScreen
 import com.jujidaw.ui.sequencer.SequencerScreen
 import com.jujidaw.ui.synth.SynthScreen
-import com.jujidaw.ui.theme.*
+import com.jujidaw.ui.theme.BodyMedium
+import com.jujidaw.ui.theme.BorderHairline
+import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.RadiusSm
+import com.jujidaw.ui.theme.SootTheme
+import com.jujidaw.ui.theme.Spacing
+import com.jujidaw.ui.theme.TouchTargetMin
+import com.jujidaw.ui.theme.TransportHeight
 import com.jujidaw.ui.timeline.TimelineScreen
 import com.jujidaw.ui.timeline.TimelineViewModel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 
-private const val MIN_BPM = 30f
-private const val MAX_BPM = 300f
+private val WorkspacePillShape = RoundedCornerShape(RadiusSm)
 
-private enum class MainTab(
-    val label: String,
-    val icon: ImageVector,
-) {
-    TIMELINE("Timeline", Icons.AutoMirrored.Filled.ViewList),
-    MIXER("Mixer", Icons.Filled.Equalizer),
-    SYNTH("Synth", Icons.Filled.Tune),
-    PADS("Pads", Icons.Filled.Dashboard),
-    KEYBOARD("Keys", Icons.Filled.MusicNote),
-    SEQUENCER("Seq", Icons.Filled.ViewModule),
-    PROJECT("Project", Icons.Filled.Folder),
-}
+private fun StudioWorkspace.icon(): ImageVector =
+    when (this) {
+        StudioWorkspace.ARRANGE -> Icons.AutoMirrored.Outlined.ViewList
+        StudioWorkspace.CREATE -> Icons.Outlined.Tune
+        StudioWorkspace.MIX -> Icons.Outlined.Equalizer
+    }
 
 @Composable
 fun MainScreen(modifier: Modifier = Modifier) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var showHelp by rememberSaveable { mutableStateOf(false) }
-    val tabs = MainTab.entries.toTypedArray()
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val colors = SootTheme.colors
+    val config = LocalConfiguration.current
+    val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val unifiedTopBar = useUnifiedTopBar(screenWidthDp = config.screenWidthDp, isLandscape = isLandscape)
+
+    var selectedWorkspace by rememberSaveable { mutableStateOf(StudioWorkspace.ARRANGE) }
+    var createSubMode by rememberSaveable { mutableStateOf(CreateSubMode.PERFORM) }
+    var performMode by rememberSaveable { mutableStateOf(PerformMode.PADS) }
+    var showUtilityDrawer by rememberSaveable { mutableStateOf(false) }
+    var utilityDestination by rememberSaveable { mutableStateOf(UtilityDestination.PROJECT) }
+    var showFullHelp by rememberSaveable { mutableStateOf(false) }
+    // Seam reserved for Phase 3 Timeline Fullscreen Focus Mode.
+    var isTimelineFullscreen by rememberSaveable { mutableStateOf(false) }
+
+    val chromeHidden = selectedWorkspace == StudioWorkspace.ARRANGE && isTimelineFullscreen
     val timelineViewModel: TimelineViewModel = viewModel { TimelineViewModel() }
 
-    Scaffold(
-        modifier = modifier.background(Bg0),
-        containerColor = Bg0,
-        bottomBar = {
-            if (!isLandscape) {
-                Column {
-                    PersistentTransportBar(
-                        modifier = Modifier.fillMaxWidth(),
-                        onHelp = { showHelp = true },
-                    )
-                    DestinationDock(
-                        tabs = tabs,
-                        selectedTab = selectedTab,
-                        onSelect = { selectedTab = it },
+    BackHandler(enabled = showUtilityDrawer) {
+        showUtilityDrawer = false
+    }
+
+    Box(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(colors.soot0),
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = colors.soot0,
+            topBar = {
+                if (!chromeHidden) {
+                    StudioTransportBar(
+                        onOpenUtility = { showUtilityDrawer = true },
+                        leadingContent =
+                            if (unifiedTopBar) {
+                                {
+                                    StudioWorkspaceInlineSwitcher(
+                                        selected = selectedWorkspace,
+                                        onSelect = { workspace ->
+                                            selectedWorkspace = workspace
+                                            if (workspace != StudioWorkspace.ARRANGE) {
+                                                isTimelineFullscreen = false
+                                            }
+                                        },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                     )
                 }
-            }
-        },
-    ) { innerPadding ->
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .background(Bg0),
-        ) {
-            if (isLandscape) {
-                Column(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .background(SurfaceContainer),
-                ) {
-                    // The global transport must retain a full-width touch
-                    // target in landscape. Keeping it inside the 80dp rail
-                    // made Play/Record/Reset effectively invisible.
-                    PersistentTransportBar(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                        onHelp = { showHelp = true },
-                    )
-
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        DestinationRail(
-                            tabs = tabs,
-                            selectedTab = selectedTab,
-                            onSelect = { selectedTab = it },
-                        )
-
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            when (tabs[selectedTab]) {
-                                MainTab.TIMELINE -> TimelineScreen(
-                                    viewModel = timelineViewModel,
-                                )
-                                MainTab.MIXER -> MixerScreen()
-                                MainTab.SYNTH -> SynthScreen()
-                                MainTab.PADS -> PadsScreen()
-                                MainTab.KEYBOARD -> KeyboardScreen()
-                                MainTab.SEQUENCER -> SequencerScreen()
-                                MainTab.PROJECT -> ProjectScreen()
+            },
+            bottomBar = {
+                if (!chromeHidden && !unifiedTopBar) {
+                    StudioBottomBar(
+                        selected = selectedWorkspace,
+                        onSelect = { workspace ->
+                            selectedWorkspace = workspace
+                            if (workspace != StudioWorkspace.ARRANGE) {
+                                isTimelineFullscreen = false
                             }
-                        }
-                    }
+                        },
+                    )
                 }
-            } else {
-                Box(modifier = Modifier.weight(1f)) {
-                when (tabs[selectedTab]) {
-                    MainTab.TIMELINE -> TimelineScreen(viewModel = timelineViewModel)
-                    MainTab.MIXER -> MixerScreen()
-                    MainTab.SYNTH -> SynthScreen()
-                    MainTab.PADS -> PadsScreen()
-                    MainTab.KEYBOARD -> KeyboardScreen()
-                    MainTab.SEQUENCER -> SequencerScreen()
-                    MainTab.PROJECT -> ProjectScreen()
-                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .background(colors.soot0),
+            ) {
+                when (selectedWorkspace) {
+                    StudioWorkspace.ARRANGE -> TimelineScreen(viewModel = timelineViewModel)
+                    StudioWorkspace.CREATE ->
+                        CreateWorkspaceHost(
+                            subMode = createSubMode,
+                            performMode = performMode,
+                            onSelectSubMode = { createSubMode = it },
+                            onSelectPerformMode = { performMode = it },
+                        )
+                    StudioWorkspace.MIX -> MixerScreen()
                 }
             }
         }
-        if (showHelp) {
-            HelpScreen(onClose = { showHelp = false })
+
+        if (showUtilityDrawer) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color(0x99000000))
+                        .semantics { contentDescription = "Dismiss studio menu" }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showUtilityDrawer = false },
+                        )
+                        .testTag("studio-utility-scrim"),
+            )
+        }
+
+        StudioUtilityDrawer(
+            visible = showUtilityDrawer,
+            destination = utilityDestination,
+            onSelectDestination = { utilityDestination = it },
+            onDismiss = { showUtilityDrawer = false },
+            onOpenFullHelp = {
+                showUtilityDrawer = false
+                showFullHelp = true
+            },
+            modifier =
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .fillMaxHeight()
+                    .widthIn(max = 440.dp)
+                    .fillMaxWidth(0.92f),
+        )
+
+        if (showFullHelp) {
+            HelpScreen(onClose = { showFullHelp = false })
         }
     }
 }
 
 @Composable
-private fun DestinationDock(
-    tabs: Array<MainTab>,
-    selectedTab: Int,
-    onSelect: (Int) -> Unit,
+private fun StudioWorkspaceInlineSwitcher(
+    selected: StudioWorkspace,
+    onSelect: (StudioWorkspace) -> Unit,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .background(SurfaceContainer)
-                .border(width = 1.dp, color = OutlineVariant),
+                .clip(WorkspacePillShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairline, WorkspacePillShape)
+                .selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        tabs.forEachIndexed { index, tab ->
-            DestinationButton(
-                tab = tab,
-                selected = selectedTab == index,
-                vertical = false,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                onClick = { onSelect(index) },
-            )
+        StudioWorkspace.entries.forEachIndexed { index, workspace ->
+            val isSelected = workspace == selected
+            if (index > 0) {
+                Box(
+                    modifier =
+                        Modifier
+                            .width(BorderHairline)
+                            .height(24.dp)
+                            .background(colors.hairline),
+                )
+            }
+            Box(
+                modifier =
+                    Modifier
+                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                        .background(if (isSelected) colors.soot3 else Color.Transparent)
+                        .drawBehind {
+                            if (isSelected) {
+                                val barHeight = 2.dp.toPx()
+                                drawRect(
+                                    color = colors.amber,
+                                    topLeft = Offset(0f, size.height - barHeight),
+                                    size = Size(size.width, barHeight),
+                                )
+                            }
+                        }
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = { onSelect(workspace) },
+                        )
+                        .testTag("studio-workspace-${workspace.testTagSuffix}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = Spacing.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Icon(
+                        imageVector = workspace.icon(),
+                        contentDescription = null,
+                        tint = if (isSelected) colors.amber else colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = workspace.label,
+                        style = LabelSmall,
+                        color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun DestinationRail(
-    tabs: Array<MainTab>,
-    selectedTab: Int,
-    onSelect: (Int) -> Unit,
+private fun StudioBottomBar(
+    selected: StudioWorkspace,
+    onSelect: (StudioWorkspace) -> Unit,
 ) {
+    val colors = SootTheme.colors
     Column(
         modifier =
             Modifier
-                .fillMaxHeight()
-                .width(56.dp)
-                .background(SurfaceContainer)
-                .verticalScroll(rememberScrollState()),
-    ) {
-        tabs.forEachIndexed { index, tab ->
-            DestinationButton(
-                tab = tab,
-                selected = selectedTab == index,
-                vertical = true,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                onClick = { onSelect(index) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun DestinationButton(
-    tab: MainTab,
-    selected: Boolean,
-    vertical: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            modifier
-                .testTag("main-destination-${tab.name.lowercase()}")
-                .selectable(
-                    selected = selected,
-                    role = Role.Tab,
-                    onClick = onClick,
+                .fillMaxWidth()
+                .background(colors.soot2)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
                 ),
-        contentAlignment = Alignment.Center,
     ) {
-        if (selected) {
-            Box(
-                modifier =
-                    Modifier
-                        .align(if (vertical) Alignment.CenterStart else Alignment.TopCenter)
-                        .then(if (vertical) Modifier.width(2.dp).fillMaxHeight() else Modifier.height(2.dp).fillMaxWidth())
-                        .background(Primary),
-            )
-        }
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = tab.icon,
-                contentDescription = if (selected) null else tab.label,
-                tint = if (selected) Primary else OnSurfaceVariant,
-                modifier = Modifier.size(22.dp),
-            )
-            if (selected) {
-                Text(
-                    text = tab.label,
-                    color = Primary,
-                    style = CaptionSmall,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PersistentTransportBar(
-    modifier: Modifier = Modifier,
-    onHelp: () -> Unit,
-) {
-    val context = LocalContext.current
-    val transportController =
-        remember {
-            (context.applicationContext as JujiDawApp).transportController
-        }
-
-    var transportState by remember {
-        mutableStateOf(transportController.transportState)
-    }
-    var showBpmDialog by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            transportState = transportController.transportState
-            delay(50)
-        }
-    }
-
-    if (showBpmDialog) {
-        BpmEditDialog(
-            currentBpm = transportState.tempoBpm,
-            onDismiss = { showBpmDialog = false },
-            onConfirm = { bpm ->
-                transportController.setTempo(bpm)
-                showBpmDialog = false
-            },
-        )
-    }
-
-    Row(
-        modifier =
-            modifier
-                .height(TransportHeight)
-                .background(SurfaceContainer)
-                .padding(horizontal = Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        TransportMiniButton(
-            icon = Icons.Outlined.PlayArrow,
-            contentDescription = "Play",
-            active = transportState.playing,
-            activeColor = StateActive,
-            onClick = { if (!transportState.playing) transportController.play() },
-        )
-        TransportMiniButton(
-            icon = Icons.Outlined.Stop,
-            contentDescription = "Stop",
-            active = false,
-            activeColor = Primary,
-            onClick = { transportController.stop() },
-        )
-        RecordButton(
-            recording = transportState.recording,
-            onClick = { transportController.setRecording(!transportState.recording) },
-        )
-
-        GroupDivider()
-
-        val step = transportState.position.tick / TICKS_PER_STEP
         Box(
             modifier =
                 Modifier
-                    .clip(RoundedCornerShape(RadiusSm))
-                    .background(SurfaceContainerLow)
-                    .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                    .clickable {
-                        transportController.stop()
-                        transportController.seek(com.jujidaw.model.TransportPosition())
-                    }
-                    .semantics {
-                        contentDescription =
-                            "Return to start. Position ${transportState.position.bar + 1}.${transportState.position.beat + 1}.${step + 1}"
-                    }
-                    .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-        ) {
-            Text(
-                text = "${transportState.position.bar + 1}.${transportState.position.beat + 1}.${step + 1}",
-                color = Primary,
-                style = MonoLarge,
-            )
-        }
-
-        GroupDivider()
-
-        BpmChip(
-            bpm = transportState.tempoBpm,
-            onTap = { showBpmDialog = true },
+                    .fillMaxWidth()
+                    .height(BorderHairline)
+                    .background(colors.hairline),
         )
-
-        TransportMiniButton(
-            icon = Icons.AutoMirrored.Outlined.HelpOutline,
-            contentDescription = "Open workflow help",
-            active = false,
-            activeColor = Primary,
-            onClick = onHelp,
-        )
-    }
-}
-
-/**
- * Tempo edit dialog — SurfaceContainerHigh container, RadiusLg corner, xl padding,
- * Space Grotesk title (TitleLarge). Numeric field + slider, clamped to [MIN_BPM]..[MAX_BPM].
- */
-@Composable
-private fun BpmEditDialog(
-    currentBpm: Float,
-    onDismiss: () -> Unit,
-    onConfirm: (Float) -> Unit,
-) {
-    var text by remember { mutableStateOf("%.1f".format(currentBpm)) }
-    val parsed = text.toFloatOrNull()
-    val clamped = parsed?.coerceIn(MIN_BPM, MAX_BPM) ?: currentBpm
-    val canConfirm = parsed != null && parsed >= MIN_BPM && parsed <= MAX_BPM
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            color = SurfaceContainerHigh,
-            shape = RoundedCornerShape(RadiusLg),
-            tonalElevation = 0.dp,
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = TransportHeight)
+                    .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
-                modifier =
-                    Modifier
-                        .padding(Spacing.xl)
-                        .width(IntrinsicSize.Max),
-                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-            ) {
-                Text(
-                    text = "Tempo (BPM)",
-                    color = OnSurface,
-                    style = TitleLarge,
-                )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { value ->
-                        text = value.filter { it.isDigit() || it == '.' }
-                    },
-                    singleLine = true,
-                    label = { Text("$MIN_BPM..$MAX_BPM") },
-                    isError = !canConfirm,
-                )
-                Slider(
-                    value = clamped,
-                    onValueChange = { text = "%.1f".format(it) },
-                    valueRange = MIN_BPM..MAX_BPM,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
+            StudioWorkspace.entries.forEach { workspace ->
+                val isSelected = workspace == selected
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = TransportHeight)
+                            .background(if (isSelected) colors.soot3 else Color.Transparent)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.Tab,
+                                onClick = { onSelect(workspace) },
+                            )
+                            .testTag("studio-workspace-${workspace.testTagSuffix}"),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Cancel", color = OnSurface)
+                    if (isSelected) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(colors.amber),
+                        )
                     }
-                    Spacer(Modifier.width(Spacing.sm))
-                    TextButton(
-                        onClick = { onConfirm(clamped) },
-                        enabled = canConfirm,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                     ) {
-                        Text("Set", color = Primary)
+                        Icon(
+                            imageVector = workspace.icon(),
+                            contentDescription = null,
+                            tint = if (isSelected) colors.amber else colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = workspace.label,
+                            style = LabelSmall,
+                            color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -449,142 +379,198 @@ private fun BpmEditDialog(
     }
 }
 
-/**
- * Flat transport icon chip on the 48dp transport strip.
- *
- * 44dp touch rect (TouchTargetMin) with a 36dp visual inner stock so the icon stays
- * compact per plan §1 while satisfying the 44dp minimum interactive target. Inactive
- * = transparent + OutlineVariant border + OnSurface icon; active = activeColor 15%
- * tinted fill + activeColor border + activeColor icon. Replaces the legacy unicode-glyph
- * transport buttons (play / stop / restart / minus / plus) with Material Symbols Outlined icons.
- */
 @Composable
-private fun TransportMiniButton(
-    icon: ImageVector,
-    contentDescription: String?,
-    active: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun CreateWorkspaceHost(
+    subMode: CreateSubMode,
+    performMode: PerformMode,
+    onSelectSubMode: (CreateSubMode) -> Unit,
+    onSelectPerformMode: (PerformMode) -> Unit,
 ) {
-    Box(
+    val colors = SootTheme.colors
+    val subModeLabels = remember { CreateSubMode.entries.map { it.label } }
+    val performLabels = remember { PerformMode.entries.map { it.label } }
+
+    Column(
         modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+            Modifier
+                .fillMaxSize()
+                .background(colors.soot0)
+                .testTag("create-workspace-root"),
     ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .background(colors.soot1)
+                    .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            SootSegmentedControl(
+                options = subModeLabels,
+                selectedIndex = subMode.ordinal,
+                onSelect = { onSelectSubMode(CreateSubMode.entries[it]) },
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .testTag("create-submode-selector"),
+            )
+            if (subMode == CreateSubMode.PERFORM) {
+                SootSegmentedControl(
+                    options = performLabels,
+                    selectedIndex = performMode.ordinal,
+                    onSelect = { onSelectPerformMode(PerformMode.entries[it]) },
+                    modifier =
+                        Modifier
+                            .width(112.dp)
+                            .testTag("create-perform-selector"),
+                )
+            }
+        }
         Box(
             modifier =
                 Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(RadiusSm))
-                    .background(if (active) activeColor.copy(alpha = 0.15f) else Color.Transparent)
-                    .border(
-                        1.dp,
-                        if (active) activeColor else OutlineVariant,
-                        RoundedCornerShape(RadiusSm),
-                    ),
-            contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .height(BorderHairline)
+                    .background(colors.hairline),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (active) activeColor else OnSurface,
-                modifier = Modifier.size(20.dp),
-            )
+            when (subMode) {
+                CreateSubMode.PERFORM ->
+                    when (performMode) {
+                        PerformMode.PADS -> PadsScreen()
+                        PerformMode.KEYS -> KeyboardScreen()
+                    }
+                CreateSubMode.SHAPE -> SynthScreen()
+                CreateSubMode.SEQUENCE -> SequencerScreen()
+            }
         }
     }
 }
 
-/**
- * Record-arm control. 44dp touch rect (TouchTargetMin) on the 48dp transport strip.
- *
- * Per plan §1: "recording = StateRecording filled circle". At rest the control shows
- * `radio_button_checked` (Material Symbols Outlined) tinted StateRecording; when armed
- * (recording=true) the visual switches to a StateRecording-filled inner circle on a
- * StateRecording 15% tinted chip so the record state reads from across the room.
- */
 @Composable
-private fun RecordButton(
-    recording: Boolean,
-    onClick: () -> Unit,
+private fun StudioUtilityDrawer(
+    visible: Boolean,
+    destination: UtilityDestination,
+    onSelectDestination: (UtilityDestination) -> Unit,
+    onDismiss: () -> Unit,
+    onOpenFullHelp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (recording) StateRecording.copy(alpha = 0.15f) else Color.Transparent)
-                .border(
-                    1.dp,
-                    if (recording) StateRecording else OutlineVariant,
-                    RoundedCornerShape(RadiusSm),
-                ).clickable(onClick = onClick)
-                .semantics {
-                    contentDescription = if (recording) "Stop recording" else "Record"
-                    stateDescription = if (recording) "Recording" else "Not recording"
-                },
-        contentAlignment = Alignment.Center,
+    val context = LocalContext.current
+    val settingsDataStore = remember(context) { SettingsDataStore(context.applicationContext) }
+    val destinationLabels = remember { UtilityDestination.entries.map { it.label } }
+
+    SootSlidePanel(
+        visible = visible,
+        title = "Studio Menu",
+        onDismiss = onDismiss,
+        modifier = modifier,
     ) {
-        if (recording) {
-            // Record = filled circle (StateRecording). Pulsing animation deferred to Phase 5.
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .testTag("studio-utility-drawer"),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            SootSegmentedControl(
+                options = destinationLabels,
+                selectedIndex = destination.ordinal,
+                onSelect = { onSelectDestination(UtilityDestination.entries[it]) },
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("studio-utility-tabs"),
+            )
             Box(
                 modifier =
                     Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(StateRecording),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Outlined.RadioButtonChecked,
-                contentDescription = "Record",
-                tint = StateRecording,
-                modifier = Modifier.size(20.dp),
-            )
+                        .weight(1f)
+                        .fillMaxWidth(),
+            ) {
+                when (destination) {
+                    UtilityDestination.PROJECT -> ProjectScreen()
+                    UtilityDestination.SETTINGS ->
+                        SettingsScreen(
+                            onDismiss = onDismiss,
+                            settingsDataStore = settingsDataStore,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    UtilityDestination.HELP ->
+                        StudioQuickHelpContent(onOpenFullHelp = onOpenFullHelp)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun GroupDivider() {
-    // 1dp × 20dp OutlineVariant per plan §1: subtle structural separator between
-    // transport groups (Play/Stop/Record/Reset | Position | BPM).
-    Box(
+private fun StudioQuickHelpContent(onOpenFullHelp: () -> Unit) {
+    val colors = SootTheme.colors
+    Column(
         modifier =
             Modifier
-                .width(1.dp)
-                .height(20.dp)
-                .background(OutlineVariant),
-    )
-}
-
-/**
- * BPM chip — compact numeric readout. Tap opens the precise editor.
- */
-@Composable
-private fun BpmChip(
-    bpm: Float,
-    onTap: () -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onTap)
-                .semantics { contentDescription = "Tempo ${bpm.toInt()} BPM. Edit tempo" }
-                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .testTag("studio-quick-help"),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
-        Text(
-            text = "%d BPM".format(bpm.toInt()),
-            color = OnSurface,
-            style = MonoLarge,
-        )
+        SootSectionCard(title = "Studio Flow") {
+            Text(
+                text = "1. Create — pick a preset, play Pads or Keys, shape Synth controls, and build a Sequence pattern.",
+                style = BodyMedium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "2. Arrange — place patterns and drum hits onto the Timeline, zoom, resize, and structure your track.",
+                style = BodyMedium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "3. Mix — balance channel faders, pan, solo/mute, and master levels.",
+                style = BodyMedium,
+                color = colors.textPrimary,
+            )
+        }
+        SootSectionCard(title = "Transport Shortcuts") {
+            Text(
+                text = "Drag the BPM pill vertically to scrub tempo, or double-tap to reset to 120 BPM. Tap the bar readout to stop and return to 001.1.1.",
+                style = BodyMedium,
+                color = colors.textSecondary,
+            )
+        }
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMin)
+                    .clip(WorkspacePillShape)
+                    .background(colors.soot3)
+                    .border(BorderHairline, colors.amber, WorkspacePillShape)
+                    .clickable(role = Role.Button, onClick = onOpenFullHelp)
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.md)
+                    .testTag("studio-open-full-help"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm, Alignment.CenterHorizontally),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                contentDescription = null,
+                tint = colors.amber,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "Open Full Workflow Guide",
+                style = LabelSmall,
+                color = colors.textPrimary,
+            )
+        }
+        Spacer(modifier = Modifier.height(Spacing.sm))
     }
 }
