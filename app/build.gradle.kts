@@ -113,3 +113,18 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// Linux-host tests for the Felucca native bank (vendored MIT engines + our host).
+// Needs `cmake`, a C compiler, `python3` and `sha256sum` on the dev machine. Not part of assembleDebug.
+val feluccaHostTest by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Runs the Felucca bank host tests (upstream golden tests, table drift, ASan/UBSan)."
+    workingDir = rootDir
+    commandLine(
+        "sh",
+        "app/src/test/cpp/run_felucca_host_tests.sh",
+        layout.buildDirectory.dir("felucca-host-test").get().asFile.absolutePath,
+    )
+}
+
+tasks.matching { it.name == "check" }.configureEach { dependsOn(feluccaHostTest) }
