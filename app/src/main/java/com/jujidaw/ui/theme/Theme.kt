@@ -1,65 +1,66 @@
 package com.jujidaw.ui.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 
 /**
- * M3 dark color scheme mapped to the Ableton-inspired token vocabulary.
- *
- * Depth = lighter surfaces, not shadows. Neutral grey structure + single amber accent.
- * `surfaceTint` is a neutral grey (not the amber Primary) so elevated surfaces stay grey
- * instead of picking up an accent tint.
+ * Derives a Material 3 dark [ColorScheme] from any [SootColors] instance so custom
+ * theme overrides propagate consistently to both custom Soot controls and M3 primitives.
  */
-private val JujiDawColorScheme =
+internal fun sootDarkColorScheme(colors: SootColors): ColorScheme =
     darkColorScheme(
-        // Accent
-        primary = Primary,
-        onPrimary = OnPrimary,
-        primaryContainer = SurfaceContainer,
-        onPrimaryContainer = Primary,
-        inversePrimary = Primary,
-        secondary = Secondary,
-        onSecondary = OnSecondary,
-        secondaryContainer = SurfaceContainerLow,
-        onSecondaryContainer = Secondary,
-        tertiary = Accent,
-        onTertiary = OnAccent,
-        tertiaryContainer = SurfaceContainerLow,
-        onTertiaryContainer = Accent,
-        // Structure
-        background = Bg1,
-        onBackground = OnSurface,
-        surface = Surface,
-        onSurface = OnSurface,
-        surfaceVariant = SurfaceContainerLow,
-        onSurfaceVariant = OnSurfaceVariant,
-        surfaceTint = SurfaceContainer, // neutral lift, no amber tint
-        inverseSurface = SurfaceContainerHighest,
-        inverseOnSurface = Bg1,
-        // Container tiers (lighter = more elevated)
-        surfaceContainerLowest = Bg1,
+        primary = colors.amber,
+        onPrimary = colors.onAmber,
+        primaryContainer = colors.soot2,
+        onPrimaryContainer = colors.amber,
+        inversePrimary = colors.amber,
+        secondary = colors.signalTeal,
+        onSecondary = colors.onSignalTeal,
+        secondaryContainer = colors.soot1,
+        onSecondaryContainer = colors.signalTeal,
+        tertiary = colors.amber,
+        onTertiary = colors.onAmber,
+        tertiaryContainer = colors.soot1,
+        onTertiaryContainer = colors.amber,
+        background = colors.soot0,
+        onBackground = colors.textPrimary,
+        surface = colors.soot1,
+        onSurface = colors.textPrimary,
+        surfaceVariant = colors.soot2,
+        onSurfaceVariant = colors.textSecondary,
+        surfaceTint = colors.soot2,
+        inverseSurface = colors.textPrimary,
+        inverseOnSurface = colors.soot0,
+        surfaceContainerLowest = colors.soot0,
         surfaceContainerLow = SurfaceContainerLow,
-        surfaceContainer = SurfaceContainer,
+        surfaceContainer = colors.soot2,
         surfaceContainerHigh = SurfaceContainerHigh,
-        surfaceContainerHighest = SurfaceContainerHighest,
-        // Lines
-        outline = Outline,
-        outlineVariant = OutlineVariant,
-        // State / functional
-        error = StateRecording,
-        onError = OnStateRecording,
-        errorContainer = StateRecording.copy(alpha = 0.25f),
-        onErrorContainer = OnStateRecording,
-        scrim = Color(0xFF000000),
+        surfaceContainerHighest = colors.soot3,
+        outline = colors.hairline,
+        outlineVariant = colors.hairlineSubtle,
+        error = colors.stateRecord,
+        onError = colors.onStateRecord,
+        errorContainer = colors.stateRecord.copy(alpha = 0.22f),
+        onErrorContainer = colors.textPrimary,
+        scrim = Color(0xB3000000),
     )
 
 @Composable
-fun JujiDawTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = JujiDawColorScheme,
-        typography = SynthTypography,
-        content = content,
-    )
+fun JujiDawTheme(
+    colors: SootColors = DefaultSootColors,
+    content: @Composable () -> Unit,
+) {
+    val colorScheme = remember(colors) { sootDarkColorScheme(colors) }
+    CompositionLocalProvider(LocalSootColors provides colors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = SynthTypography,
+            content = content,
+        )
+    }
 }

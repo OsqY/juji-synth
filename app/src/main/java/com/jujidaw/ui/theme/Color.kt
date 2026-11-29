@@ -3,115 +3,111 @@ package com.jujidaw.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * Juji-Synth color tokens — Ableton-inspired dark, compact DAW palette.
+ * Juji DAW color tokens — Deep Soot + Warm Ableton Amber palette.
  *
- * Depth model: panels raise **lighter** along a grey ramp (Ableton inverse hierarchy),
- * never darker-than-black. Two-color system: neutral grey structure + one amber accent
- * (`Primary`), with hue reserved for meaning (clips, tracks, pad banks) and never decorative.
- *
- * See `docs/ui-design-overhaul-plan.md` §Color System.
+ * Canonical immutable tokens live in [DefaultSootColors] (`SootTokens.kt`).
+ * Top-level symbols here delegate to [DefaultSootColors] so existing un-migrated
+ * screens immediately inherit the Deep Soot palette while preserving compile
+ * compatibility across refactor phases.
  */
 
-// ── Backgrounds (3 levels) — the structural grey ramp ────────────────
+// ── Backgrounds (3 levels) — the Deep Soot surface ramp ─────────────
 
-/** Deepest: screen root, bottom of scroll, gaps between screens. */
-val Bg0 = Color(0xFF323234)
+/** Deepest: screen root, timeline well, recessed control slots. */
+val Bg0 = DefaultSootColors.soot0
 
-/** Base grid: timeline body, sequencer grid, mixer backdrop (Ableton canonical ~#3C3C3C). */
-val Bg1 = Color(0xFF3C3C3E)
+/** Base workspace: timeline grid, sequencer grid, mixer backdrop. */
+val Bg1 = DefaultSootColors.soot1
 
-/** Raised panel: transport bar, toolbars, device chrome. */
-val Bg2 = Color(0xFF47474A)
+/** Raised panel: transport bar, toolbars, device chrome, drawers. */
+val Bg2 = DefaultSootColors.soot2
 
-// ── Surfaces — M3 tonal container steps (lighter = more elevated) ───
+// ── Surfaces — tonal container steps (lighter = more elevated) ──────
 
 /** = Bg1. Default container. */
-val Surface = Color(0xFF3C3C3E)
+val Surface = DefaultSootColors.soot1
 
-/** Card/strip background, recessed card. */
-val SurfaceContainerLow = Color(0xFF414143)
+/** Recessed strip / secondary container. */
+val SurfaceContainerLow = Color(0xFF191C20)
 
 /** Device panels, mixer channel strips. */
-val SurfaceContainer = Color(0xFF48484B)
+val SurfaceContainer = DefaultSootColors.soot2
 
-/** Popovers, dropdown menus, bottom sheets. */
-val SurfaceContainerHigh = Color(0xFF505053)
+/** Popovers, dropdown menus, slide-over sheets. */
+val SurfaceContainerHigh = Color(0xFF22262C)
 
-/** Active/hovered container, selected clip cell fill. */
-val SurfaceContainerHighest = Color(0xFF59595C)
+/** Active/pressed container, focused cells. */
+val SurfaceContainerHighest = DefaultSootColors.soot3
 
-/** Body text at ~87% white emphasis. */
-val OnSurface = Color(0xFFE6E6E6)
+/** Primary body text (>15:1 on soot1). */
+val OnSurface = DefaultSootColors.textPrimary
 
-/** Secondary labels, axis labels, muted readouts. */
-val OnSurfaceVariant = Color(0xFFA9A9A9)
+/** Secondary labels, axis labels, muted readouts (~7:1 on soot1). */
+val OnSurfaceVariant = DefaultSootColors.textSecondary
 
-/** Borders/dividers (visible but quiet). */
-val Outline = Color(0xFF5B5B5E)
+/** Visible 1dp hairline dividers and borders. */
+val Outline = DefaultSootColors.hairline
 
-/** Recessed borders, subtle separators. */
-val OutlineVariant = Color(0xFF3A3A3D)
+/** Subtle recessed separators. */
+val OutlineVariant = DefaultSootColors.hairlineSubtle
 
-// ── Primary / Secondary / Accent (the "two-color + reserve" system) ─
+// ── Primary / Secondary / Accent ────────────────────────────────────
 
-/** The single accent — Ableton amber-yellow. Selection/active/primary CTA. */
-val Primary = Color(0xFFFEEE4A)
-val OnPrimary = Color(0xFF1A1A1A)
+/** Single focal accent — Warm Ableton Amber. */
+val Primary = DefaultSootColors.amber
+val OnPrimary = DefaultSootColors.onAmber
 
-/** Functional category accent #2 — audio/filter signal flow only. */
-val Secondary = Color(0xFF1EBEAF)
-val OnSecondary = Color(0xFF06231F)
+/** Functional signal accent — audio/filter curves only. */
+val Secondary = DefaultSootColors.signalTeal
+val OnSecondary = DefaultSootColors.onSignalTeal
 
-/** Lighter amber halo — glow/active-ring. Low-alpha only, never a solid fill. */
-val Accent = Color(0xFFF7F384)
-val OnAccent = Color(0xFF1A1A1A)
+/** Soft amber halo — low-alpha selection/active tint only. */
+val Accent = DefaultSootColors.amber
+val OnAccent = DefaultSootColors.onAmber
 
-// ── State colors (functional, from the Ableton hue grid) ────────────
+// ── State colors (functional only) ──────────────────────────────────
 
 /** Recording / record-arm / error warning. */
-val StateRecording = Color(0xFFFC393D)
-val OnStateRecording = Color(0xFF1A0A0A)
+val StateRecording = DefaultSootColors.stateRecord
+val OnStateRecording = DefaultSootColors.onStateRecord
 
-/** Playback active / metronome-on / "now playing" launch triangle. */
-val StateActive = Color(0xFF44C121)
-val OnStateActive = Color(0xFF06140A)
+/** Playback active / metronome-on / launch indicator. */
+val StateActive = DefaultSootColors.statePlay
+val OnStateActive = DefaultSootColors.onStatePlay
 
-/** Solo toggle — warm amber, distinct from selection Primary. */
-val StateSolo = Color(0xFFF4C430)
-val OnStateSolo = Color(0xFF1A1405)
+/** Solo toggle — warm amber. */
+val StateSolo = DefaultSootColors.stateSolo
+val OnStateSolo = DefaultSootColors.onStateSolo
 
-/** MIDI-learn ring — pink/rose, distinct from record red. */
-val MidiLearn = Color(0xFFFD42D2)
-val OnMidiLearn = Color(0xFF240A1A)
+/** MIDI-learn indicator. */
+val MidiLearn = DefaultSootColors.midiLearn
+val OnMidiLearn = DefaultSootColors.onMidiLearn
 
 // ── Text (primary / secondary / disabled) ───────────────────────────
 
-/** ~87% white on Bg1; contrast > 15:1 — passes WCAG AA. */
-val TextPrimary = Color(0xFFE6E6E6)
+val TextPrimary = DefaultSootColors.textPrimary
 
-/** ~60% white — labels, hints, secondary readouts (= OnSurfaceVariant). */
-val TextSecondary = Color(0xFFA9A9A9)
+val TextSecondary = DefaultSootColors.textSecondary
 
-/** ~38% white — disabled labels. */
-val TextDisabled = Color(0xFF6E6E6E)
+val TextDisabled = DefaultSootColors.textDisabled
 
-// ── Disabled control treatments (Material dark-theme spec) ──────────
-val DisabledFill = OnSurface.copy(alpha = 0.12f)
-val DisabledText = OnSurface.copy(alpha = 0.38f)
+// ── Disabled control treatments ─────────────────────────────────────
+val DisabledFill = OnSurface.copy(alpha = 0.08f)
+val DisabledText = OnSurface.copy(alpha = 0.36f)
 
 // ── Keyboard ────────────────────────────────────────────────────────
-val KeyWhite = Color(0xFFD0D0D0)
-val KeyBlack = Color(0xFF2A2A2C)
+val KeyWhite = Color(0xFFD6DAE0)
+val KeyBlack = Color(0xFF121418)
 
-// ── Pad bank colors (category hues drawn from the grid) ─────────────
+// ── Pad bank colors ─────────────────────────────────────────────────
 
-/** Bank A pads (Teal). */
-val PadBankA = Color(0xFF1EBEAF)
+/** Bank A pads (Muted Teal). */
+val PadBankA = DefaultSootColors.signalTeal
 
-/** Bank B pads (Indigo). */
-val PadBankB = Color(0xFF8870E1)
+/** Bank B pads (Muted Violet). */
+val PadBankB = Color(0xFF8C73D9)
 
-/** Struck pad ring = the global active/selected accent, not the bank hue. */
+/** Struck/selected pad ring = focal amber. */
 val PadActiveRing = Primary
 
 // ── Clip colors per track — the 14-hue × 5-shade grid ───────────────
@@ -139,33 +135,12 @@ val ClipColors: List<List<Color>> =
     )
 
 /**
- * Representative track-color hue per chromatic column (plan §Color "row-2 anchors").
- * Per the plan: "cycle the 13 non-neutral columns (skip Neutral)". The representative
- * anchor table enumerates 12 chromatic hues + Neutral; the Neutral entry is skipped,
- * leaving these 12 chromatic hues cycled by track index.
+ * Representative studio track-color hue per track index, tuned for matte soot surfaces.
  */
-val ClipHueAnchors: List<Color> =
-    listOf(
-        Color(0xFFFC393D), // Red/Pink
-        Color(0xFFF46C20), // Orange
-        Color(0xFFCB9834), // Amber/Brass
-        Color(0xFFFEEE4A), // Yellow
-        Color(0xFFC0F932), // Lime
-        Color(0xFF44C121), // Green
-        Color(0xFF1EBEAF), // Teal/Mint
-        Color(0xFF22A5EB), // Sky
-        Color(0xFF127EBE), // Blue
-        Color(0xFF8870E1), // Indigo/Violet
-        Color(0xFFB579C4), // Magenta
-        Color(0xFFFD42D2), // Pink/Rose
-    )
+val ClipHueAnchors: List<Color> = SootTrackHues
 
-/** Default track/clip color: cycle the chromatic hues (Neutral skipped) by track index. */
-fun clipHue(trackIndex: Int): Color {
-    val size = ClipHueAnchors.size
-    val idx = ((trackIndex % size) + size) % size
-    return ClipHueAnchors[idx]
-}
+/** Default track/clip color: safely wraps any track index (including negative / Int.MIN_VALUE). */
+fun clipHue(trackIndex: Int): Color = ClipHueAnchors[Math.floorMod(trackIndex, ClipHueAnchors.size)]
 
 // ══════════════════════════════════════════════════════════════════════
 // DEPRECATED ALIASES — old "hardware synth" tokens, mapped to new tokens.
