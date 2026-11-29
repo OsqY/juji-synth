@@ -2,7 +2,6 @@
 
 package com.jujidaw.ui.sequencer
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -11,14 +10,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -29,22 +27,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.model.PianoRollNote
+import com.jujidaw.project.PadSessionStore
+import com.jujidaw.ui.components.SootStepCell
 import com.jujidaw.ui.theme.*
 import kotlin.math.roundToInt
 
@@ -69,8 +66,11 @@ import kotlin.math.roundToInt
 fun SequencerScreen(
     viewModel: SequencerViewModel = viewModel(),
     modifier: Modifier = Modifier,
+    onPlacePatternOnTimeline: ((Int) -> Unit)? = null,
 ) {
+    val colors = SootTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val padSettings by PadSessionStore.state.collectAsStateWithLifecycle()
     var showTools by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(viewModel) {
@@ -82,7 +82,7 @@ fun SequencerScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Bg0)
+                .background(colors.soot0)
                 .padding(Spacing.sm)
                 .testTag("sequencer-root"),
     ) {
@@ -92,18 +92,22 @@ fun SequencerScreen(
             onToggleViewMode = viewModel::toggleViewMode,
             toolsVisible = showTools,
             onToggleTools = { showTools = !showTools },
+            onPlaceOnTimeline =
+                if (onPlacePatternOnTimeline != null) {
+                    { onPlacePatternOnTimeline(uiState.selectedPatternId) }
+                } else {
+                    null
+                },
         )
 
         if (showTools) {
             Spacer(Modifier.height(Spacing.sm))
             SequencerTools(
-            onCopy = viewModel::copyPattern,
-            onPaste = viewModel::pastePattern,
-            onClear = viewModel::clearPattern,
-            onBpmChange = viewModel::setBpm,
-            onToggleAutomation = viewModel::toggleAutomation,
-            showAutomation = uiState.showAutomation,
-                bpm = uiState.bpm,
+                onCopy = viewModel::copyPattern,
+                onPaste = viewModel::pastePattern,
+                onClear = viewModel::clearPattern,
+                onToggleAutomation = viewModel::toggleAutomation,
+                showAutomation = uiState.showAutomation,
                 pasteEnabled = uiState.copyBufferPattern != null,
             )
         }
@@ -115,6 +119,7 @@ fun SequencerScreen(
                 SequencerViewMode.STEP -> {
                     StepSequencerGrid(
                         pattern = uiState.patterns[uiState.selectedPatternId],
+                        padSettings = padSettings,
                         currentStep = uiState.currentStep,
                         isPlaying = uiState.isPlaying,
                         onStepToggle = viewModel::toggleStep,
@@ -186,13 +191,17 @@ private fun SequencerTopBar(
     onToggleViewMode: () -> Unit,
     toolsVisible: Boolean,
     onToggleTools: () -> Unit,
+    onPlaceOnTimeline: (() -> Unit)?,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(TouchTargetMin)
-                .background(SurfaceContainer)
+                .clip(RoundedCornerShape(RadiusSm))
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, RoundedCornerShape(RadiusSm))
                 .padding(horizontal = Spacing.xs)
                 .testTag("sequencer-toolbar"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -203,6 +212,15 @@ private fun SequencerTopBar(
             onSelect = onSelectPattern,
             modifier = Modifier.weight(1f),
         )
+        if (onPlaceOnTimeline != null) {
+            SequencerIconButton(
+                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                contentDescription = "Place pattern on Timeline",
+                selected = true,
+                onClick = onPlaceOnTimeline,
+                modifier = Modifier.testTag("sequencer-place-timeline"),
+            )
+        }
         SequencerIconButton(
             icon = Icons.Filled.Dashboard,
             contentDescription = "Step sequencer",
@@ -237,18 +255,21 @@ private fun SequencerTools(
     onCopy: () -> Unit,
     onPaste: () -> Unit,
     onClear: () -> Unit,
-    onBpmChange: (Float) -> Unit,
     onToggleAutomation: () -> Unit,
     showAutomation: Boolean,
-    bpm: Float,
     pasteEnabled: Boolean,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(TouchTargetMin)
+                .clip(RoundedCornerShape(RadiusSm))
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, RoundedCornerShape(RadiusSm))
                 .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.xs)
                 .testTag("sequencer-tools"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
@@ -279,23 +300,6 @@ private fun SequencerTools(
             onClick = onClear,
             modifier = Modifier.testTag("sequencer-clear"),
         )
-        Spacer(Modifier.width(Spacing.sm))
-        SequencerIconButton(
-            icon = Icons.Outlined.Remove,
-            contentDescription = "Decrease tempo",
-            onClick = { onBpmChange(bpm - 1f) },
-        )
-        Text(
-            text = "%.0f".format(bpm),
-            color = Primary,
-            style = MonoLarge,
-            modifier = Modifier.width(48.dp).semantics { contentDescription = "Tempo ${"%.0f".format(bpm)} BPM" },
-        )
-        SequencerIconButton(
-            icon = Icons.Outlined.Add,
-            contentDescription = "Increase tempo",
-            onClick = { onBpmChange(bpm + 1f) },
-        )
     }
 }
 
@@ -305,6 +309,7 @@ private fun PatternSelector(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             modifier
@@ -328,18 +333,18 @@ private fun PatternSelector(
                         Modifier
                             .size(width = 32.dp, height = 32.dp)
                             .clip(RoundedCornerShape(RadiusSm))
-                            .background(if (isSelected) Primary.copy(alpha = 0.12f) else SurfaceContainer)
+                            .background(if (isSelected) colors.amberSubtle else colors.soot0)
                             .border(
-                                1.dp,
-                                if (isSelected) Primary else OutlineVariant,
+                                BorderHairline,
+                                if (isSelected) colors.amber else colors.hairline,
                                 RoundedCornerShape(RadiusSm),
                             ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "${id + 1}",
-                        color = if (isSelected) Primary else OnSurface,
-                        style = LabelSmall,
+                        color = if (isSelected) colors.amber else colors.textPrimary,
+                        style = MonoMedium,
                     )
                 }
             }
@@ -359,22 +364,23 @@ private fun SequencerIconButton(
     role: Role = Role.Button,
     selectionAware: Boolean = false,
 ) {
-    val accent = if (destructive) StateRecording else Primary
+    val colors = SootTheme.colors
+    val accent = if (destructive) colors.stateRecord else colors.amber
     Box(
         modifier =
             modifier
                 .size(TouchTargetMin)
                 .clip(RoundedCornerShape(RadiusSm))
-                .background(if (selected) accent.copy(alpha = 0.18f) else SurfaceContainer)
+                .background(if (selected) accent.copy(alpha = 0.16f) else colors.soot0)
                 .border(
-                    1.dp,
-                    if (selected || destructive) accent else OutlineVariant,
+                    BorderHairline,
+                    if (selected || destructive) accent else colors.hairline,
                     RoundedCornerShape(RadiusSm),
                 ).then(
                     if (selectionAware) {
                         Modifier.selectable(selected = selected, enabled = enabled, onClick = onClick, role = role)
                     } else {
-                        Modifier.clickable(enabled = enabled, onClick = onClick)
+                        Modifier.clickable(enabled = enabled, role = role, onClick = onClick)
                     },
                 ),
         contentAlignment = Alignment.Center,
@@ -382,11 +388,12 @@ private fun SequencerIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = when {
-                !enabled -> DisabledText
-                selected || destructive -> accent
-                else -> OnSurface
-            },
+            tint =
+                when {
+                    !enabled -> colors.textDisabled
+                    selected || destructive -> accent
+                    else -> colors.textPrimary
+                },
             modifier = Modifier.size(20.dp),
         )
     }
@@ -399,66 +406,98 @@ private fun SequencerIconButton(
 @Composable
 private fun StepSequencerGrid(
     pattern: SequencerPattern,
+    padSettings: List<com.jujidaw.project.PadSettings>,
     currentStep: Int,
     isPlaying: Boolean,
     onStepToggle: (Int, Int) -> Unit,
     onStepLongPress: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
+    val cellSize = StepCellSize.coerceAtLeast(TouchTargetMin)
+    val labelColWidth = 56.dp
 
     Column(
-        modifier = modifier.verticalScroll(vScroll),
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(RadiusSm))
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, RoundedCornerShape(RadiusSm))
+                .verticalScroll(vScroll),
     ) {
-        // Shared horizontally-scrollable container for header + grid (plan: 40dp cells on Bg1)
-        Box(modifier = Modifier.horizontalScroll(hScroll).background(Bg1)) {
-            Column {
-                // Header row with step numbers
-                Row(modifier = Modifier.padding(start = 44.dp)) {
+        Box(modifier = Modifier.horizontalScroll(hScroll)) {
+            Column(
+                modifier = Modifier.padding(Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                // Header row with 1-indexed step numbers aligned to SootStepCell columns
+                Row(
+                    modifier = Modifier.padding(start = labelColWidth),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     for (step in 0 until 16) {
                         val isCurrent = isPlaying && step == (currentStep % 16)
+                        val isBeatLead = step % 4 == 0
                         Box(
                             modifier =
                                 Modifier
-                                    .size(StepCellSize)
+                                    .width(cellSize)
+                                    .height(22.dp)
                                     .background(
-                                        if (isCurrent) Primary.copy(alpha = 0.15f) else Color.Transparent,
-                                        RoundedCornerShape(RadiusSm),
+                                        if (isCurrent) colors.amberSubtle else Color.Transparent,
+                                        RoundedCornerShape(RadiusXs),
                                     ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "$step",
-                                color = if (isCurrent) Primary else OnSurfaceVariant,
-                                style = CaptionSmall,
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                text = "${step + 1}",
+                                color =
+                                    when {
+                                        isCurrent -> colors.amber
+                                        isBeatLead -> colors.textPrimary
+                                        else -> colors.textSecondary
+                                    },
+                                style = MonoMedium,
                             )
                         }
                     }
                 }
 
                 // Grid body
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (track in 0 until 16) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Pad label (row R = Pad R)
+                        val pad = padSettings.getOrNull(track)
+                        val rowLabel =
+                            when {
+                                pad?.params?.synthMode == true && pad.synthPresetName.isNotBlank() -> pad.synthPresetName
+                                !pad?.name.isNullOrBlank() -> pad!!.name
+                                else -> "A${track + 1}"
+                            }
+                        val rowHue = clipHue(track)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Box(
                                 modifier =
                                     Modifier
-                                        .width(44.dp)
-                                        .height(36.dp)
-                                        .padding(end = Spacing.sm),
+                                        .width(labelColWidth)
+                                        .height(cellSize)
+                                        .padding(end = Spacing.xs),
                                 contentAlignment = Alignment.CenterEnd,
                             ) {
                                 Text(
-                                    "P${track + 1}",
-                                    color = TextSecondary,
-                                    style = LabelSmall,
+                                    text = rowLabel,
+                                    color = colors.textSecondary,
+                                    style = CaptionSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
 
-                            // Step cells
                             for (step in 0 until 16) {
                                 val cell =
                                     pattern.tracks
@@ -467,15 +506,16 @@ private fun StepSequencerGrid(
                                         ?.getOrNull(step)
                                 val isActive = cell?.active == true
                                 val isCurrent = isPlaying && step == (currentStep % 16)
+                                val velocityFraction = ((cell?.velocity ?: 100).coerceIn(1, 127)) / 127f
 
-                                StepCellBox(
-                                    trackIndex = track,
-                                    stepIndex = step,
-                                    isActive = isActive,
-                                    isCurrent = isCurrent,
-                                    velocity = cell?.velocity ?: 0,
-                                    onClick = { onStepToggle(track, step) },
-                                    onLongPress = { onStepLongPress(track, step) },
+                                SootStepCell(
+                                    active = isActive,
+                                    isCurrentStep = isCurrent,
+                                    accentColor = rowHue,
+                                    velocity = velocityFraction,
+                                    isBeatStart = (step / 4) % 2 == 0,
+                                    onToggle = { onStepToggle(track, step) },
+                                    onLongClick = { onStepLongPress(track, step) },
                                 )
                             }
                         }
@@ -483,64 +523,6 @@ private fun StepSequencerGrid(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StepCellBox(
-    trackIndex: Int,
-    stepIndex: Int,
-    isActive: Boolean,
-    isCurrent: Boolean,
-    velocity: Int,
-    onClick: () -> Unit,
-    onLongPress: () -> Unit,
-) {
-    // Active step fill = the track/clip hue (ClipColors representative anchor).
-    val hue = clipHue(trackIndex)
-    val velFraction = velocity.coerceIn(0, 127) / 127f
-    val beatGroupEdge = stepIndex % 4 == 3
-
-    Box(
-        modifier =
-            Modifier
-                .size(StepCellSize)
-                .clip(RoundedCornerShape(RadiusSm))
-                .drawBehind {
-                    // Current-step column: Primary-tinted vertical band at 15% alpha.
-                    if (isCurrent) {
-                        drawRect(color = Primary.copy(alpha = 0.15f))
-                    }
-                    if (isActive) {
-                        // Dim full-cell tint of the track/clip hue.
-                        drawRect(color = hue.copy(alpha = 0.3f))
-                        // Velocity bar (clip hue at value-alpha), anchored to the bottom.
-                        val barHeight = size.height * velFraction
-                        drawRect(
-                            color = hue,
-                            topLeft = Offset(0f, size.height - barHeight),
-                            size = Size(size.width, barHeight),
-                        )
-                    } else {
-                        // Inactive recessed fill.
-                        drawRect(color = SurfaceContainerLow)
-                    }
-                }.border(
-                    width = if (isCurrent) 1.5.dp else 1.dp,
-                    color =
-                        when {
-                            isCurrent -> Primary
-                            beatGroupEdge -> Outline
-                            else -> OutlineVariant
-                        },
-                    shape = RoundedCornerShape(RadiusSm),
-                ).combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongPress,
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Velocity is represented by the bar above; no glyph in cells.
     }
 }
 
@@ -563,7 +545,6 @@ private fun SequencerPianoRoll(
     val numSteps = 64
     val cellWidthDp = 28.dp
     val cellHeightDp = 14.dp
-    val density = LocalDensity.current
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
 
@@ -736,33 +717,42 @@ private fun SequencerPianoRoll(
                                         onDrag = { change, dragAmount ->
                                             val op = dragOp ?: return@detectDragGestures
                                             change.consume()
+                                            dragAccumulated += dragAmount
                                             val cellWpx = cellWidthDp.toPx()
+                                            val cellHpx = cellHeightDp.toPx()
                                             val curNotes = currentNotes
                                             val note = curNotes.getOrNull(op.idx) ?: return@detectDragGestures
                                             val stepSnap = 0.5f
 
                                             when (op.mode) {
                                                 PianoRollDragMode.MOVE -> {
-                                            dragAccumulated += dragAmount
-                                            val deltaSteps = dragAccumulated.x / cellWpx
-                                                    val rawStep = op.startStep + deltaSteps
-                                                    val snappedStep = (rawStep / stepSnap).roundToInt() * stepSnap
-                                                    val clampedStep =
-                                                        snappedStep.coerceIn(
-                                                            0f,
-                                                            (numSteps - stepSnap).coerceAtLeast(0f),
+                                                    val (clampedStep, newNoteVal) =
+                                                        computePianoRollMove(
+                                                            startStep = op.startStep,
+                                                            startNote = op.startNote,
+                                                            deltaX = dragAccumulated.x,
+                                                            deltaY = dragAccumulated.y,
+                                                            cellWidthPx = cellWpx,
+                                                            cellHeightPx = cellHpx,
+                                                            numSteps = numSteps,
+                                                            minNote = startNote,
+                                                            maxNote = endNote,
+                                                            stepSnap = stepSnap,
                                                         )
-                                            val deltaRows = -(dragAccumulated.y / cellHeightDp.toPx()).roundToInt()
-                                                    val newNoteVal = (op.startNote + deltaRows).coerceIn(startNote, endNote)
                                                     val updated = note.copy(startStep = clampedStep, note = newNoteVal)
                                                     currentOnNotesChange(curNotes.toMutableList().apply { set(op.idx, updated) })
                                                 }
 
                                                 PianoRollDragMode.RESIZE -> {
-                                            val deltaSteps = dragAccumulated.x / cellWpx
-                                                    val rawDur = op.origDuration + deltaSteps
-                                                    val snappedDur = (rawDur / stepSnap).roundToInt() * stepSnap
-                                                    val clampedDur = snappedDur.coerceAtLeast(stepSnap)
+                                                    val maxDur = (numSteps - op.startStep).coerceAtLeast(stepSnap)
+                                                    val clampedDur =
+                                                        computePianoRollResize(
+                                                            origDuration = op.origDuration,
+                                                            deltaX = dragAccumulated.x,
+                                                            cellWidthPx = cellWpx,
+                                                            maxDuration = maxDur,
+                                                            stepSnap = stepSnap,
+                                                        )
                                                     val updated = note.copy(duration = clampedDur)
                                                     currentOnNotesChange(curNotes.toMutableList().apply { set(op.idx, updated) })
                                                 }
@@ -856,22 +846,24 @@ private fun SequencerPianoRoll(
 
         // Velocity editor overlay
         if (velEditNote != null) {
+            val colors = SootTheme.colors
             Box(
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(56.dp)
-                        .background(SurfaceContainerHigh.copy(alpha = 0.95f), RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg))
+                        .heightIn(min = 60.dp)
+                        .background(colors.soot2.copy(alpha = 0.96f), RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg))
+                        .border(BorderHairline, colors.hairline, RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg))
                         .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         "Vel: ${velEditNote!!.velocity}",
-                        color = OnSurface,
+                        color = colors.textPrimary,
                         style = MonoMedium,
                         modifier = Modifier.width(56.dp),
                     )
@@ -888,17 +880,28 @@ private fun SequencerPianoRoll(
                         modifier = Modifier.weight(1f).padding(horizontal = Spacing.sm),
                         colors =
                             SliderDefaults.colors(
-                                thumbColor = Secondary,
-                                activeTrackColor = Secondary,
-                                inactiveTrackColor = SurfaceContainerLow,
+                                thumbColor = colors.amber,
+                                activeTrackColor = colors.amber,
+                                inactiveTrackColor = colors.soot0,
                             ),
                     )
-                    Text(
-                        "Done",
-                        color = Secondary,
-                        style = LabelSmall,
-                        modifier = Modifier.clickable { velEditNote = null },
-                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                                .clip(RoundedCornerShape(RadiusSm))
+                                .background(colors.soot0)
+                                .border(BorderHairline, colors.amber.copy(alpha = 0.7f), RoundedCornerShape(RadiusSm))
+                                .clickable(role = Role.Button) { velEditNote = null }
+                                .padding(horizontal = Spacing.md),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Done",
+                            color = colors.amber,
+                            style = LabelSmall,
+                        )
+                    }
                 }
             }
         }
@@ -926,6 +929,7 @@ private fun StepRail(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -937,22 +941,18 @@ private fun StepRail(
                 modifier =
                     Modifier
                         .size(width = 18.dp, height = 18.dp)
-                        .clip(RoundedCornerShape(RadiusSm))
-                        .background(
-                            when {
-                                isCurrent -> Primary
-                                else -> SurfaceContainer
-                            },
-                        ).border(
-                            1.dp,
-                            if (isCurrent) Primary else OutlineVariant,
-                            RoundedCornerShape(RadiusSm),
+                        .clip(RoundedCornerShape(RadiusXs))
+                        .background(if (isCurrent) colors.amber else colors.soot2)
+                        .border(
+                            BorderHairline,
+                            if (isCurrent) colors.amber else colors.hairlineSubtle,
+                            RoundedCornerShape(RadiusXs),
                         ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     "${step + 1}",
-                    color = if (isCurrent) OnPrimary else OnSurfaceVariant,
+                    color = if (isCurrent) colors.onAmber else colors.textSecondary,
                     style = CaptionSmall,
                 )
             }
@@ -970,13 +970,14 @@ private fun VelocityPopup(
     onVelocityChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     var velocity by remember(initialVelocity) { mutableIntStateOf(initialVelocity) }
 
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.5f))
+                .background(Color.Black.copy(alpha = 0.6f))
                 .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
@@ -984,22 +985,22 @@ private fun VelocityPopup(
             modifier =
                 Modifier
                     .width(280.dp)
-                    .clip(RoundedCornerShape(RadiusLg))
-                    .background(SurfaceContainerHigh)
-                    .border(1.dp, Outline, RoundedCornerShape(RadiusLg))
+                    .clip(RoundedCornerShape(RadiusMd))
+                    .background(colors.soot2)
+                    .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusMd))
                     .padding(Spacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
                 "Step Velocity",
-                color = Primary,
+                color = colors.amber,
                 style = TitleLarge,
             )
             Spacer(Modifier.height(Spacing.lg))
             Text(
                 "$velocity",
-                color = OnSurface,
-                fontFamily = LcdFontFamily,
+                color = colors.textPrimary,
+                style = MonoLarge,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -1013,9 +1014,9 @@ private fun VelocityPopup(
                 valueRange = 0f..127f,
                 colors =
                     SliderDefaults.colors(
-                        thumbColor = Primary,
-                        activeTrackColor = Primary,
-                        inactiveTrackColor = SurfaceContainerLow,
+                        thumbColor = colors.amber,
+                        activeTrackColor = colors.amber,
+                        inactiveTrackColor = colors.soot0,
                     ),
             )
             Spacer(Modifier.height(Spacing.lg))
@@ -1024,13 +1025,13 @@ private fun VelocityPopup(
                     Modifier
                         .fillMaxWidth()
                         .height(TouchTargetMin)
-                        .clip(RoundedCornerShape(RadiusLg))
-                        .background(Primary.copy(alpha = 0.2f))
-                        .border(1.dp, Primary, RoundedCornerShape(RadiusLg))
-                        .clickable(onClick = onDismiss),
+                        .clip(RoundedCornerShape(RadiusSm))
+                        .background(colors.amberSubtle)
+                        .border(BorderHairline, colors.amber, RoundedCornerShape(RadiusSm))
+                        .clickable(role = Role.Button, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Done", color = Primary, style = LabelSmall)
+                Text("Done", color = colors.amber, style = LabelSmall)
             }
         }
     }

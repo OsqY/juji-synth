@@ -179,8 +179,19 @@ class SynthViewModel(
             val loadedState = presetJson.decodeFromString(SynthState.serializer(), preset.parametersJson)
             val current = _uiState.value
             if (current.selectedPadIndex >= 0) {
-                padPresetNames[current.selectedPadIndex] = preset.name
-                padPresetIds[current.selectedPadIndex] = preset.id
+                val padIdx = current.selectedPadIndex
+                padPresetNames[padIdx] = preset.name
+                padPresetIds[padIdx] = preset.id
+                val existing = PadSessionStore.snapshot().getOrNull(padIdx) ?: com.jujidaw.project.PadSettings()
+                PadSessionStore.setPad(
+                    padIdx,
+                    existing.copy(
+                        synthPresetName = preset.name,
+                        params = existing.params.copy(synthMode = true),
+                    ),
+                )
+                SynthEngine.setPadSynthEnabled(padIdx, true)
+                SynthEngine.setPadParam(padIdx, PadParamIds.SYNTH_MODE, 1f)
             } else {
                 trackPresetNames[current.selectedTrack] = preset.name
                 trackPresetIds[current.selectedTrack] = preset.id
@@ -240,7 +251,10 @@ class SynthViewModel(
         }
         val current = _uiState.value
         if (current.selectedPadIndex >= 0) {
-            padPresetNames[current.selectedPadIndex] = trimmed
+            val padIdx = current.selectedPadIndex
+            padPresetNames[padIdx] = trimmed
+            val existing = PadSessionStore.snapshot().getOrNull(padIdx) ?: com.jujidaw.project.PadSettings()
+            PadSessionStore.setPad(padIdx, existing.copy(synthPresetName = trimmed))
         } else {
             trackPresetNames[current.selectedTrack] = trimmed
         }

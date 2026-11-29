@@ -1,7 +1,9 @@
 package com.jujidaw.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -34,6 +36,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jujidaw.ui.theme.BorderFocus
@@ -157,6 +161,7 @@ fun SootPad(
  * Tight step-sequencer cell with beat-group shading, draw-phase velocity bar,
  * and live playhead highlight.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SootStepCell(
     active: Boolean,
@@ -166,6 +171,7 @@ fun SootStepCell(
     modifier: Modifier = Modifier,
     velocity: Float = 0.8f,
     isBeatStart: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = SootTheme.colors
     val clampedVelocity = if (velocity.isFinite()) velocity.coerceIn(0.15f, 1f) else 0.8f
@@ -210,11 +216,24 @@ fun SootStepCell(
                             isCurrentStep -> "Inactive, Playing"
                             else -> "Inactive"
                         }
+                    if (onLongClick != null) {
+                        toggleableState = ToggleableState(active)
+                    }
                 }
-                .toggleable(
-                    value = active,
-                    role = Role.Checkbox,
-                    onValueChange = { onToggle() },
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            role = Role.Checkbox,
+                            onClick = onToggle,
+                            onLongClick = onLongClick,
+                        )
+                    } else {
+                        Modifier.toggleable(
+                            value = active,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggle() },
+                        )
+                    },
                 ),
     )
 }

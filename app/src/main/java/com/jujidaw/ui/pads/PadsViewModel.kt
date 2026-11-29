@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 private const val NUM_PADS = 32
+private val padPresetJson = Json { ignoreUnknownKeys = true }
 
 /**
  * Pad parameter IDs (must match JniBridge.cpp nativeSetPadParam switch).
@@ -93,8 +94,14 @@ class PadsViewModel :
     private val _uiState = MutableStateFlow(PadsUiState())
     val uiState: StateFlow<PadsUiState> = _uiState
 
+    private val _presets = MutableStateFlow<List<com.jujidaw.data.PresetEntity>>(emptyList())
+    val presets: StateFlow<List<com.jujidaw.data.PresetEntity>> = _presets
+
     init {
         SynthEngine.setTimeStretchListener(this)
+        viewModelScope.launch {
+            JujiDawApp.instance.database.presetDao().getAllPresets().collect { _presets.value = it }
+        }
         // Reconcile with any pad state restored by ProjectAutosave.autoLoad.
         // autoLoad loads samples into the engine and publishes paths/params to
         // PadSessionStore; this collector syncs UI and loads samples for pads
@@ -447,36 +454,49 @@ class PadsViewModel :
         }
     }
 
-    /** Load and persist the actual Room preset snapshot for this synth pad. */
+    /** Load and persist a specific [PresetEntity] snapshot for this synth pad. */
+    fun loadPadPreset(
+        padIndex: Int,
+        preset: com.jujidaw.data.PresetEntity,
+    ) {
+        val safePad = padIndex.coerceIn(0, 15)
+        val globalIndex = _uiState.value.currentBank * 16 + safePad
+        val synthState =
+            runCatching {
+                padPresetJson.decodeFromString(
+                    com.jujidaw.model.SynthState.serializer(),
+                    preset.parametersJson,
+                )
+            }.getOrElse {
+                showToast("Could not load: ${preset.name}")
+                return
+            }
+        PadSynthSessionStore.setPadState(globalIndex, synthState)
+        val existing = PadSessionStore.snapshot().getOrNull(globalIndex) ?: PadSettings()
+        PadSessionStore.setPad(globalIndex, existing.copy(synthPresetName = preset.name))
+        _uiState.update { state ->
+            val names = state.synthPresetNames.toMutableList()
+            names[globalIndex] = preset.name
+            state.copy(synthPresetNames = names)
+        }
+        setPadParam(safePad, PadParamIds.SYNTH_MODE, 1f)
+        showToast("Loaded: ${preset.name}")
+    }
+
+    /** Load and persist the actual Room preset snapshot for this synth pad by name. */
     fun loadPadPreset(
         padIndex: Int,
         presetName: String,
     ) {
-        val globalIndex = _uiState.value.currentBank * 16 + padIndex
         viewModelScope.launch {
-            val preset = JujiDawApp.instance.database.presetDao().getPresetByName(presetName)
+            val preset =
+                JujiDawApp.instance.database.presetDao().getPresetByName(presetName)
+                    ?: com.jujidaw.data.factoryPresets.find { it.name == presetName }
             if (preset == null) {
                 showToast("Preset not found: $presetName")
                 return@launch
             }
-            val synthState = runCatching {
-                Json { ignoreUnknownKeys = true }.decodeFromString(com.jujidaw.model.SynthState.serializer(), preset.parametersJson)
-            }.getOrElse {
-                showToast("Could not load: $presetName")
-                return@launch
-            }
-            PadSynthSessionStore.setPadState(globalIndex, synthState)
-            SynthEngine.setPadSynthEnabled(globalIndex, true)
-            SynthEngine.applyPadSynthState(globalIndex, synthState.toParamsArray())
-            val existing = PadSessionStore.snapshot().getOrNull(globalIndex) ?: PadSettings()
-            PadSessionStore.setPad(globalIndex, existing.copy(synthPresetName = preset.name))
-            _uiState.update { state ->
-                val names = state.synthPresetNames.toMutableList()
-                names[globalIndex] = preset.name
-                state.copy(synthPresetNames = names)
-            }
-            setPadParam(padIndex, PadParamIds.SYNTH_MODE, 1f)
-            showToast("Loaded: ${preset.name}")
+            loadPadPreset(padIndex, preset)
         }
     }
 

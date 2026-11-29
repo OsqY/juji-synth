@@ -3,8 +3,10 @@ package com.jujidaw.ui.create
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.jujidaw.ui.main.MainScreen
 import com.jujidaw.ui.theme.JujiDawTheme
@@ -88,23 +91,24 @@ class CreateWorkspaceCatalogueTest {
         composeRule.onNodeWithText("Cancel").performClick()
         composeRule.waitForIdle()
 
-        // LIFO Back precedence: opening utility drawer on top of sound catalogue closes utility drawer first.
-        composeRule.onNodeWithTag("studio-utility-button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("studio-utility-drawer").assertIsDisplayed()
-
-        composeRule.runOnUiThread {
-            composeRule.activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("studio-utility-drawer").assertDoesNotExist()
-        composeRule.onNodeWithTag("sound-catalogue-sheet").assertIsDisplayed()
-
+        // Hardware Back closes Sound Catalogue cleanly without leaving Create workspace.
         composeRule.runOnUiThread {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sound-catalogue-sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("create-sound-pill").assertIsDisplayed()
+
+        // Scrim tap outside the 92%-width sheet also dismisses Sound Catalogue cleanly.
+        composeRule.onNodeWithTag("create-sound-pill").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sound-catalogue-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sound-catalogue-scrim").performTouchInput {
+            click(Offset(x = width * 0.04f, y = height * 0.5f))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sound-catalogue-sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("create-sound-pill").assertIsDisplayed()
     }
 
     @Test

@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,6 +71,7 @@ fun KeyboardScreen(
     modifier: Modifier = Modifier,
     viewModel: KeyboardViewModel = viewModel(),
 ) {
+    val colors = SootTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showControls by rememberSaveable { mutableStateOf(false) }
 
@@ -79,7 +79,7 @@ fun KeyboardScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Bg0)
+                .background(colors.soot0)
                 .padding(Spacing.sm)
                 .testTag("keyboard-root"),
     ) {
@@ -132,27 +132,27 @@ private fun KeyboardTopBar(
     controlsVisible: Boolean,
     onToggleControls: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(TouchTargetMin)
-                .background(SurfaceContainer)
+                .clip(RoundedCornerShape(RadiusSm))
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, RoundedCornerShape(RadiusSm))
                 .padding(horizontal = Spacing.xs)
                 .testTag("keyboard-toolbar"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         var targetExpanded by remember { mutableStateOf(false) }
-        val allTargets =
+        val globalTargets =
             remember {
-                listOf(
-                    KeyboardTarget.Synth,
-                    KeyboardTarget.SamplerA,
-                    KeyboardTarget.SamplerB,
-                ) + (0..15).map { KeyboardTarget.Track(it) } +
-                    (0..31).map { KeyboardTarget.SelectedPad(it) }
+                listOf(KeyboardTarget.Synth, KeyboardTarget.SamplerA, KeyboardTarget.SamplerB)
             }
+        val trackTargets = remember { (0..15).map { KeyboardTarget.Track(it) } }
+        val padTargets = remember { (0..31).map { KeyboardTarget.SelectedPad(it) } }
 
         Box {
             CycleButton(
@@ -164,10 +164,44 @@ private fun KeyboardTopBar(
             DropdownMenu(
                 expanded = targetExpanded,
                 onDismissRequest = { targetExpanded = false },
+                containerColor = colors.soot2,
             ) {
-                allTargets.forEach { target ->
+                DropdownMenuItem(
+                    text = { Text("INSTRUMENTS", style = CaptionSmall, color = colors.amber) },
+                    enabled = false,
+                    onClick = {},
+                )
+                globalTargets.forEach { target ->
                     DropdownMenuItem(
-                        text = { Text(target.displayName) },
+                        text = { Text(target.displayName, style = LabelSmall, color = colors.textPrimary) },
+                        onClick = {
+                            viewModel.setTarget(target)
+                            targetExpanded = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("TRACKS", style = CaptionSmall, color = colors.amber) },
+                    enabled = false,
+                    onClick = {},
+                )
+                trackTargets.forEach { target ->
+                    DropdownMenuItem(
+                        text = { Text(target.displayName, style = LabelSmall, color = colors.textPrimary) },
+                        onClick = {
+                            viewModel.setTarget(target)
+                            targetExpanded = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("SYNTH PADS", style = CaptionSmall, color = colors.amber) },
+                    enabled = false,
+                    onClick = {},
+                )
+                padTargets.forEach { target ->
+                    DropdownMenuItem(
+                        text = { Text(target.displayName, style = LabelSmall, color = colors.textPrimary) },
                         onClick = {
                             viewModel.setTarget(target)
                             targetExpanded = false
@@ -187,7 +221,7 @@ private fun KeyboardTopBar(
         )
         Text(
             text = "C${state.baseOctave}",
-            color = Secondary,
+            color = colors.amber,
             style = MonoLarge,
             modifier = Modifier.width(32.dp),
             textAlign = TextAlign.Center,
@@ -232,20 +266,21 @@ private fun KeyboardIconButton(
     modifier: Modifier = Modifier,
     role: Role = Role.RadioButton,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .size(TouchTargetMin)
                 .clip(RoundedCornerShape(RadiusSm))
-                .background(if (selected) Primary.copy(alpha = 0.18f) else SurfaceContainerLow)
-                .border(1.dp, if (selected) Primary else OutlineVariant, RoundedCornerShape(RadiusSm))
+                .background(if (selected) colors.amberSubtle else colors.soot0)
+                .border(BorderHairline, if (selected) colors.amber else colors.hairline, RoundedCornerShape(RadiusSm))
                 .selectable(selected = selected, onClick = onClick, role = role),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (selected) Primary else OnSurface,
+            tint = if (selected) colors.amber else colors.textPrimary,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -258,6 +293,7 @@ private fun KeyboardControlStrip(
     state: KeyboardUiState,
     viewModel: KeyboardViewModel,
 ) {
+    val colors = SootTheme.colors
     LazyRow(
         modifier =
             Modifier
@@ -310,10 +346,9 @@ private fun KeyboardControlStrip(
                 MiniButton("-") { viewModel.setArpOctaveRange(state.arpOctaveRange - 1) }
                 Text(
                     text = "${state.arpOctaveRange}",
-                    color = TextPrimary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    color = colors.textPrimary,
+                    style = MonoMedium,
+                    modifier = Modifier.padding(horizontal = Spacing.xs),
                 )
                 MiniButton("+") { viewModel.setArpOctaveRange(state.arpOctaveRange + 1) }
             }
@@ -339,115 +374,111 @@ private fun ChromaticGrid(
     val currentOnNoteOff by rememberUpdatedState(onNoteOff)
     val currentOnNoteDrag by rememberUpdatedState(onNoteDrag)
 
-    BoxWithConstraints(
-        modifier = modifier.clip(RoundedCornerShape(8.dp)),
-    ) {
-        val density = LocalDensity.current
-        val cellWidthPx = with(density) { (maxWidth / cols).toPx() }
-        val cellHeightPx = with(density) { (maxHeight / rows).toPx() }
+    Box(
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(RadiusMd))
+                .background(Bg1)
+                .pointerInput(state.baseOctave) {
+                    val activePointers = mutableMapOf<Long, Int>()
+                    try {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val liveCellW = size.width.toFloat() / cols
+                                val liveCellH = size.height.toFloat() / rows
+                                if (liveCellW <= 0f || liveCellH <= 0f) continue
+                                for (change in event.changes) {
+                                    val ptrId = change.id.value
+                                    val col =
+                                        (change.position.x / liveCellW)
+                                            .toInt()
+                                            .coerceIn(0, cols - 1)
+                                    val rowFromTop =
+                                        (change.position.y / liveCellH)
+                                            .toInt()
+                                            .coerceIn(0, rows - 1)
+                                    val rowFromBottom = (rows - 1) - rowFromTop
+                                    val noteOffset = rowFromBottom * cols + col
+                                    val midiNote = baseNote + noteOffset
+                                    val localY = chromaticCellLocalY(change.position.y, rowFromTop, liveCellH)
 
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(Bg1)
-                    .pointerInput(state.baseOctave) {
-                        val activePointers = mutableMapOf<Long, Int>()
-                        try {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Main)
-                                    for (change in event.changes) {
-                                        val ptrId = change.id.value
-                                        val col =
-                                            (change.position.x / cellWidthPx)
-                                                .toInt()
-                                                .coerceIn(0, cols - 1)
-                                        val rowFromTop =
-                                            (change.position.y / cellHeightPx)
-                                                .toInt()
-                                                .coerceIn(0, rows - 1)
-                                        val rowFromBottom = (rows - 1) - rowFromTop
-                                        val noteOffset = rowFromBottom * cols + col
-                                        val midiNote = baseNote + noteOffset
+                                    when {
+                                        !change.pressed -> {
+                                            val oldNote = activePointers.remove(ptrId)
+                                            if (oldNote != null) {
+                                                currentOnNoteOff(oldNote)
+                                            }
+                                            change.consume()
+                                        }
 
-                                        when {
-                                            !change.pressed -> {
-                                                val oldNote = activePointers.remove(ptrId)
+                                        ptrId !in activePointers -> {
+                                            activePointers[ptrId] = midiNote
+                                            currentOnNoteOn(
+                                                midiNote,
+                                                localY,
+                                                liveCellH,
+                                            )
+                                            change.consume()
+                                        }
+
+                                        else -> {
+                                            val oldNote = activePointers[ptrId]
+                                            if (oldNote != midiNote) {
                                                 if (oldNote != null) {
                                                     currentOnNoteOff(oldNote)
                                                 }
-                                                change.consume()
-                                            }
-
-                                            ptrId !in activePointers -> {
                                                 activePointers[ptrId] = midiNote
                                                 currentOnNoteOn(
                                                     midiNote,
-                                                    change.position.y,
-                                                    cellHeightPx,
+                                                    localY,
+                                                    liveCellH,
                                                 )
-                                                change.consume()
-                                            }
-
-                                            else -> {
-                                                val oldNote = activePointers[ptrId]
-                                                if (oldNote != midiNote) {
-                                                    if (oldNote != null) {
-                                                        currentOnNoteOff(oldNote)
-                                                    }
-                                                    activePointers[ptrId] = midiNote
-                                                    currentOnNoteOn(
-                                                        midiNote,
-                                                        change.position.y,
-                                                        cellHeightPx,
+                                            } else {
+                                                oldNote?.let {
+                                                    currentOnNoteDrag(
+                                                        it,
+                                                        localY,
+                                                        liveCellH,
                                                     )
-                                                } else {
-                                                    oldNote?.let {
-                                                        currentOnNoteDrag(
-                                                            it,
-                                                            change.position.y,
-                                                            cellHeightPx,
-                                                        )
-                                                    }
                                                 }
-                                                change.consume()
                                             }
+                                            change.consume()
                                         }
                                     }
                                 }
                             }
-                        } finally {
-                            activePointers.values.toSet().forEach { currentOnNoteOff(it) }
-                            activePointers.clear()
                         }
-                    },
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                for (row in (rows - 1) downTo 0) {
-                    Row(modifier = Modifier.weight(1f)) {
-                        for (col in 0 until cols) {
-                            val noteOffset = row * cols + col
-                            val midiNote = baseNote + noteOffset
-                            val isActive = midiNote in state.activeNotes
-                            val inScale =
-                                !state.scaleLock ||
-                                    isNoteInScale(
-                                        midiNote,
-                                        state.rootNote,
-                                        state.scaleType,
-                                    )
-                            KeyPad(
-                                note = midiNote,
-                                isActive = isActive,
-                                isInScale = inScale,
-                                onSemanticsClick = {
-                                    currentOnNoteOn(midiNote, cellHeightPx / 2f, cellHeightPx)
-                                    currentOnNoteOff(midiNote)
-                                },
-                                modifier = Modifier.weight(1f).testTag("keyboard-key-$midiNote"),
-                            )
-                        }
+                    } finally {
+                        activePointers.values.toSet().forEach { currentOnNoteOff(it) }
+                        activePointers.clear()
+                    }
+                },
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            for (row in (rows - 1) downTo 0) {
+                Row(modifier = Modifier.weight(1f)) {
+                    for (col in 0 until cols) {
+                        val noteOffset = row * cols + col
+                        val midiNote = baseNote + noteOffset
+                        val isActive = midiNote in state.activeNotes
+                        val inScale =
+                            !state.scaleLock ||
+                                isNoteInScale(
+                                    midiNote,
+                                    state.rootNote,
+                                    state.scaleType,
+                                )
+                        KeyPad(
+                            note = midiNote,
+                            isActive = isActive,
+                            isInScale = inScale,
+                            onSemanticsClick = {
+                                currentOnNoteOn(midiNote, 0.5f, 1f)
+                                currentOnNoteOff(midiNote)
+                            },
+                            modifier = Modifier.weight(1f).testTag("keyboard-key-$midiNote"),
+                        )
                     }
                 }
             }
@@ -463,31 +494,35 @@ private fun KeyPad(
     onSemanticsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val noteNames = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+    val colors = SootTheme.colors
+    val noteNames = remember { listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B") }
     val name = noteNames[note % 12]
     val octave = (note / 12) - 1
+    val isRootC = name == "C"
 
     Box(
         modifier =
             modifier
                 .fillMaxSize()
                 .padding(2.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(RadiusSm))
                 .background(
                     when {
-                        isActive -> Primary
-                        !isInScale -> Bg0
-                        else -> SurfaceContainer
+                        isActive -> colors.amber
+                        !isInScale -> colors.soot0
+                        isRootC -> colors.soot3
+                        else -> colors.soot2
                     },
                 ).border(
-                    width = 1.dp,
+                    width = BorderHairline,
                     color =
-                        if (isInScale) {
-                            Outline
-                        } else {
-                            OutlineVariant
+                        when {
+                            isActive -> colors.amber
+                            isRootC && isInScale -> colors.amber.copy(alpha = 0.45f)
+                            isInScale -> colors.hairline
+                            else -> colors.hairlineSubtle
                         },
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(RadiusSm),
                 ).semantics {
                     contentDescription = "Note $name$octave"
                     selected = isActive
@@ -501,14 +536,15 @@ private fun KeyPad(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = if (name == "C") "$name$octave" else name,
+            text = if (isRootC) "$name$octave" else name,
             color =
                 when {
-                    isActive -> Color.Black
-                    !isInScale -> TextDisabled
-                    else -> TextSecondary
+                    isActive -> colors.onAmber
+                    !isInScale -> colors.textDisabled
+                    isRootC -> colors.amber
+                    else -> colors.textPrimary
                 },
-            fontSize = 10.sp,
+            style = LabelSmall,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
@@ -524,20 +560,21 @@ private fun OctaveShiftButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .size(TouchTargetMin)
                 .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick),
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
+                .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = OnSurface,
+            tint = colors.textPrimary,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -548,20 +585,21 @@ private fun MiniButton(
     text: String,
     onClick: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             Modifier
                 .size(TouchTargetMin)
                 .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick),
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
+                .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
-            color = OnSurface,
-            fontSize = 12.sp,
+            color = colors.textPrimary,
+            style = LabelSmall,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -574,16 +612,17 @@ private fun ToggleButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .height(TouchTargetMin)
                 .widthIn(min = TouchTargetMin)
                 .clip(RoundedCornerShape(RadiusSm))
-                .background(if (active) Primary.copy(alpha = 0.18f) else SurfaceContainerLow)
+                .background(if (active) colors.amberSubtle else colors.soot0)
                 .border(
-                    1.dp,
-                    if (active) Primary else OutlineVariant,
+                    BorderHairline,
+                    if (active) colors.amber else colors.hairline,
                     RoundedCornerShape(RadiusSm),
                 ).selectable(selected = active, onClick = onClick, role = Role.Checkbox)
                 .padding(horizontal = Spacing.sm),
@@ -591,8 +630,8 @@ private fun ToggleButton(
     ) {
         Text(
             text = text,
-            color = if (active) Primary else OnSurface,
-            fontSize = 10.sp,
+            color = if (active) colors.amber else colors.textPrimary,
+            style = LabelSmall,
             fontWeight = FontWeight.Bold,
         )
     }
@@ -605,15 +644,16 @@ private fun CycleButton(
     contentDescription: String? = null,
     onClick: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .height(TouchTargetMin)
                 .widthIn(min = TouchTargetMin)
                 .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick)
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
+                .clickable(role = Role.Button, onClick = onClick)
                 .then(
                     if (contentDescription == null) {
                         Modifier
@@ -625,8 +665,8 @@ private fun CycleButton(
     ) {
         Text(
             text = text,
-            color = OnSurface,
-            fontSize = 10.sp,
+            color = colors.textPrimary,
+            style = LabelSmall,
             fontWeight = FontWeight.Bold,
         )
     }

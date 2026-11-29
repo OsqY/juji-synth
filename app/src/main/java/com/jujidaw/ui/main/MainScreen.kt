@@ -1,6 +1,7 @@
 package com.jujidaw.ui.main
 
 import android.content.res.Configuration
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -198,16 +199,38 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             suppressBackHandling = showSoundCatalogue || showUtilityDrawer || showFullHelp,
                             onToggleFullscreen = { isTimelineFullscreen = !isTimelineFullscreen },
                         )
-                    StudioWorkspace.CREATE ->
+                    StudioWorkspace.CREATE -> {
+                        val context = LocalContext.current
                         CreateWorkspaceHost(
                             subMode = createSubMode,
                             performMode = performMode,
                             synthViewModel = synthViewModel,
                             synthUiState = synthUiState,
                             onOpenSoundCatalogue = { synthViewModel.showPresetBrowser(true) },
+                            onOpenPadCatalogue = { globalPadIndex ->
+                                synthViewModel.selectPad(globalPadIndex)
+                                synthViewModel.setPresetCategory("Drums")
+                                synthViewModel.showPresetBrowser(true)
+                            },
+                            onPlacePatternOnTimeline = { patternId ->
+                                val targetTrack = timelineViewModel.selectedTrack.value
+                                val transport = timelineViewModel.transportState.value
+                                val targetTick = transport.position.toTicks(transport.timeSignature)
+                                timelineViewModel.addPatternClip(
+                                    trackIndex = targetTrack,
+                                    startTick = targetTick,
+                                    patternId = patternId,
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Placed P${patternId + 1} on Track ${targetTrack + 1}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
                             onSelectSubMode = { createSubMode = it },
                             onSelectPerformMode = { performMode = it },
                         )
+                    }
                     StudioWorkspace.MIX -> MixerScreen()
                 }
             }
@@ -452,6 +475,8 @@ private fun CreateWorkspaceHost(
     synthViewModel: SynthViewModel,
     synthUiState: SynthUiState,
     onOpenSoundCatalogue: () -> Unit,
+    onOpenPadCatalogue: (Int) -> Unit,
+    onPlacePatternOnTimeline: (Int) -> Unit,
     onSelectSubMode: (CreateSubMode) -> Unit,
     onSelectPerformMode: (PerformMode) -> Unit,
 ) {
@@ -554,7 +579,10 @@ private fun CreateWorkspaceHost(
             when (subMode) {
                 CreateSubMode.PERFORM ->
                     when (performMode) {
-                        PerformMode.PADS -> PadsScreen()
+                        PerformMode.PADS ->
+                            PadsScreen(
+                                onOpenPadCatalogue = onOpenPadCatalogue,
+                            )
                         PerformMode.KEYS -> KeyboardScreen()
                     }
                 CreateSubMode.SHAPE ->
@@ -562,7 +590,10 @@ private fun CreateWorkspaceHost(
                         viewModel = synthViewModel,
                         onOpenSoundCatalogue = onOpenSoundCatalogue,
                     )
-                CreateSubMode.SEQUENCE -> SequencerScreen()
+                CreateSubMode.SEQUENCE ->
+                    SequencerScreen(
+                        onPlacePatternOnTimeline = onPlacePatternOnTimeline,
+                    )
             }
         }
     }

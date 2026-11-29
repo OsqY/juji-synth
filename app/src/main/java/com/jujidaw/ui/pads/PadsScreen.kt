@@ -9,22 +9,49 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,44 +65,58 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.jujidaw.ui.SynthKnob
-import com.jujidaw.ui.SynthToggle
-import com.jujidaw.ui.theme.*
+import com.jujidaw.ui.components.SootDial
+import com.jujidaw.ui.components.SootSegmentedControl
+import com.jujidaw.ui.components.SootToggle
+import com.jujidaw.ui.create.SoundCatalogueHost
+import com.jujidaw.ui.keyboard.padVisualIntensityFromNormalizedY
+import com.jujidaw.ui.theme.BodyMedium
+import com.jujidaw.ui.theme.BorderFocus
+import com.jujidaw.ui.theme.BorderHairline
+import com.jujidaw.ui.theme.CaptionSmall
+import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.MonoLarge
+import com.jujidaw.ui.theme.MonoMedium
+import com.jujidaw.ui.theme.PadBankA
+import com.jujidaw.ui.theme.PadBankB
+import com.jujidaw.ui.theme.RadiusLg
+import com.jujidaw.ui.theme.RadiusMd
+import com.jujidaw.ui.theme.RadiusSm
+import com.jujidaw.ui.theme.SootTheme
+import com.jujidaw.ui.theme.Spacing
+import com.jujidaw.ui.theme.TitleLarge
+import com.jujidaw.ui.theme.TouchTargetMin
+import java.util.Locale
 import kotlinx.coroutines.delay
 
+private val PadTileShape = RoundedCornerShape(RadiusSm)
+
 /**
- * Sampler pad performance screen.
- *
- * - 4x4 velocity-sensitive pads with bank A/B toggle.
- * - Import, Chop, Time-stretch, and Edit controls.
- * - Pad edit bottom sheet for per-pad parameters.
- *
- * Phone-first: pads are large, square, and spaced for finger drumming.
- *
- * Visuals: see `docs/ui-design-overhaul-plan.md` Phase 4.3 / component #6 (pad grid).
- * - 4x4 pads on `Bg1`; pad fill `SurfaceContainerLow` + bank-hue 25% tint.
- * - Stranger pad = `PadBankB` (Indigo).
- * - Struck pad = bank hue at value-alpha + `PadActiveRing` (`Primary`) 2dp ring (120ms).
- * - Selected pad = `Primary` 1dp outline.
- * - Toolbar icons: file_upload / content_cut / timer / tune (Material Outlined).
+ * Deep Soot 4x4 velocity-sensitive drum & synth pad surface with bank A/B toggle,
+ * collapsible sample/synth edit tools, and full Sound Catalogue integration.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PadsScreen(
     modifier: Modifier = Modifier,
     viewModel: PadsViewModel = viewModel(),
+    onOpenPadCatalogue: ((Int) -> Unit)? = null,
 ) {
+    val colors = SootTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val presets by viewModel.presets.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showEditTools by rememberSaveable { mutableStateOf(false) }
+    var showPadCatalogue by rememberSaveable { mutableStateOf(false) }
+    var catalogueCategory by rememberSaveable { mutableStateOf("Drums") }
 
-    // Surface toast messages from ViewModel
     LaunchedEffect(state.toastMessage) {
         state.toastMessage?.let { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -90,59 +131,89 @@ fun PadsScreen(
             viewModel.importSample(context, uri)
         }
 
-    Column(
+    val globalSelectedPad = state.currentBank * 16 + state.selectedPad
+    val selectedBankLabel = if (state.currentBank == 0) "A" else "B"
+
+    Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Bg0)
-                .padding(Spacing.sm)
-                .testTag("pads-root"),
+                .background(colors.soot0),
     ) {
-        PadsToolbar(
-            currentBank = state.currentBank,
-            selectedPad = state.selectedPad,
-            onBankChange = viewModel::setBank,
-            toolsVisible = showEditTools,
-            onToggleTools = { showEditTools = !showEditTools },
-        )
-
-        if (showEditTools) {
-            Spacer(modifier = Modifier.height(Spacing.sm))
-            PadsEditTools(
-            onImportClick = { pickAudio.launch("audio/*") },
-            onChopClick = viewModel::chopSelectedPad,
-            onTimeStretchClick = viewModel::showTimeStretchDialog,
-            onEditClick = viewModel::showEditSheet,
-            onSynthClick = viewModel::toggleSelectedSynthMode,
-            isTimeStretching = state.isTimeStretching,
-                synthEnabled = state.padParams[state.currentBank * 16 + state.selectedPad].synthMode,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(Spacing.sm))
-
-        // 4x4 pad grid fills remaining space
-        Box(
+        Column(
             modifier =
                 Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(RadiusLg))
-                    .background(Bg1)
-                    .testTag("pads-grid"),
+                    .fillMaxSize()
+                    .background(colors.soot0)
+                    .padding(Spacing.sm)
+                    .testTag("pads-root"),
         ) {
-            PadsGrid(
-                activePads = state.activePads,
-                selectedPad = state.selectedPad,
-                padNames = state.padNames,
+            PadsToolbar(
                 currentBank = state.currentBank,
-                onPadDown = viewModel::onPadDown,
-                onPadUp = viewModel::releasePad,
-                onPadSelect = viewModel::selectPad,
+                selectedPad = state.selectedPad,
+                onBankChange = viewModel::setBank,
+                toolsVisible = showEditTools,
+                onToggleTools = { showEditTools = !showEditTools },
+            )
+
+            if (showEditTools) {
+                Spacer(modifier = Modifier.height(Spacing.sm))
+                PadsEditTools(
+                    onImportClick = { pickAudio.launch("audio/*") },
+                    onChopClick = viewModel::chopSelectedPad,
+                    onTimeStretchClick = viewModel::showTimeStretchDialog,
+                    onEditClick = viewModel::showEditSheet,
+                    onSynthClick = viewModel::toggleSelectedSynthMode,
+                    isTimeStretching = state.isTimeStretching,
+                    synthEnabled = state.padParams[globalSelectedPad].synthMode,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(Spacing.sm))
+
+            Box(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(RadiusMd))
+                        .background(colors.soot1)
+                        .border(BorderHairline, colors.hairlineSubtle, RoundedCornerShape(RadiusMd))
+                        .testTag("pads-grid"),
+            ) {
+                PadsGrid(
+                    activePads = state.activePads,
+                    selectedPad = state.selectedPad,
+                    padNames = state.padNames,
+                    padLoaded = state.padLoaded,
+                    padParams = state.padParams,
+                    synthPresetNames = state.synthPresetNames,
+                    currentBank = state.currentBank,
+                    onPadDown = viewModel::onPadDown,
+                    onPadUp = viewModel::releasePad,
+                    onPadSelect = viewModel::selectPad,
+                )
+            }
+        }
+
+        if (onOpenPadCatalogue == null) {
+            SoundCatalogueHost(
+                visible = showPadCatalogue,
+                presets = presets,
+                activePresetName = state.synthPresetNames.getOrElse(globalSelectedPad) { "" }.ifBlank { "Default" },
+                selectedCategory = catalogueCategory,
+                targetLabel = "Pad $selectedBankLabel${state.selectedPad + 1}",
+                onSelectCategory = { catalogueCategory = it },
+                onSelectPreset = { preset ->
+                    viewModel.loadPadPreset(state.selectedPad, preset)
+                    showPadCatalogue = false
+                },
+                onDeleteUserPreset = null,
+                onRequestSavePreset = null,
+                onDismiss = { showPadCatalogue = false },
             )
         }
     }
 
-    // Time-stretch BPM dialog
     if (state.showTimeStretchDialog) {
         TimeStretchDialog(
             bpm = state.timeStretchBpm,
@@ -154,26 +225,31 @@ fun PadsScreen(
         )
     }
 
-    // Pad parameter edit bottom sheet
     if (state.showEditSheet) {
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissEditSheet,
-            containerColor = SurfaceContainerHigh,
+            containerColor = colors.soot2,
             tonalElevation = 0.dp,
             shape = RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg),
         ) {
-            val globalPad = state.currentBank * 16 + state.selectedPad
             PadEditSheet(
                 padIndex = state.selectedPad,
-                globalPadIndex = globalPad,
-                params = state.padParams.getOrElse(globalPad) { PadParams() },
-                padName = state.padNames.getOrElse(globalPad) { "Pad" },
-                selectedPresetName = state.synthPresetNames.getOrElse(globalPad) { "" },
+                globalPadIndex = globalSelectedPad,
+                params = state.padParams.getOrElse(globalSelectedPad) { PadParams() },
+                padName = state.padNames.getOrElse(globalSelectedPad) { "Pad" },
+                selectedPresetName = state.synthPresetNames.getOrElse(globalSelectedPad) { "" },
                 onParamChange = viewModel::setPadParam,
                 onSliceStartChange = viewModel::setSliceStart,
                 onSliceEndChange = viewModel::setSliceEnd,
                 onChokeGroupChange = viewModel::setChokeGroup,
-                onLoadPreset = { viewModel.loadPadPreset(state.selectedPad, it) },
+                onBrowseCatalogue = {
+                    viewModel.dismissEditSheet()
+                    if (onOpenPadCatalogue != null) {
+                        onOpenPadCatalogue(globalSelectedPad)
+                    } else {
+                        showPadCatalogue = true
+                    }
+                },
             )
         }
     }
@@ -187,12 +263,15 @@ private fun PadsToolbar(
     toolsVisible: Boolean,
     onToggleTools: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(TouchTargetMin)
-                .background(SurfaceContainer)
+                .clip(PadTileShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, PadTileShape)
                 .padding(horizontal = Spacing.xs)
                 .testTag("pads-toolbar"),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,12 +281,14 @@ private fun PadsToolbar(
             BankButton(
                 label = "A",
                 selected = currentBank == 0,
+                accentColor = PadBankA,
                 onClick = { onBankChange(0) },
                 modifier = Modifier.testTag("pads-bank-a"),
             )
             BankButton(
                 label = "B",
                 selected = currentBank == 1,
+                accentColor = PadBankB,
                 onClick = { onBankChange(1) },
                 modifier = Modifier.testTag("pads-bank-b"),
             )
@@ -215,7 +296,7 @@ private fun PadsToolbar(
 
         Text(
             text = "${if (currentBank == 0) "A" else "B"}${(selectedPad + 1).toString().padStart(2, '0')}",
-            color = Primary,
+            color = colors.amber,
             style = MonoLarge,
         )
 
@@ -239,11 +320,14 @@ private fun PadsEditTools(
     isTimeStretching: Boolean,
     synthEnabled: Boolean,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .background(SurfaceContainer)
+                .clip(PadTileShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, PadTileShape)
                 .padding(horizontal = Spacing.xs)
                 .testTag("pads-edit-tools"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs, Alignment.End),
@@ -285,26 +369,24 @@ private fun PadsEditTools(
 private fun BankButton(
     label: String,
     selected: Boolean,
+    accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (selected) Primary.copy(alpha = 0.15f) else SurfaceContainerLow
-    val bd = if (selected) Primary else OutlineVariant
-    val fg = if (selected) Primary else OnSurface
-
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(bg)
-                .border(1.dp, bd, RoundedCornerShape(RadiusSm))
+                .clip(PadTileShape)
+                .background(if (selected) accentColor.copy(alpha = 0.16f) else colors.soot0)
+                .border(BorderHairline, if (selected) accentColor else colors.hairline, PadTileShape)
                 .selectable(selected = selected, onClick = onClick, role = Role.RadioButton),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = fg,
+            color = if (selected) accentColor else colors.textPrimary,
             style = LabelSmall,
             fontWeight = FontWeight.Bold,
         )
@@ -320,38 +402,39 @@ private fun ToolbarButton(
     active: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val bgColor =
-        when {
-            !enabled -> DisabledFill
-            active -> Primary.copy(alpha = 0.18f)
-            else -> SurfaceContainerLow
-        }
-
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(bgColor)
-                .border(
-                    1.dp,
+                .clip(PadTileShape)
+                .background(
                     when {
-                        !enabled -> OutlineVariant.copy(alpha = 0.5f)
-                        active -> Primary
-                        else -> OutlineVariant
+                        !enabled -> colors.soot0.copy(alpha = 0.5f)
+                        active -> colors.amberSubtle
+                        else -> colors.soot0
                     },
-                    RoundedCornerShape(RadiusSm),
-                ).clickable(enabled = enabled, onClick = onClick),
+                )
+                .border(
+                    BorderHairline,
+                    when {
+                        !enabled -> colors.hairlineSubtle
+                        active -> colors.amber
+                        else -> colors.hairline
+                    },
+                    PadTileShape,
+                ).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = when {
-                !enabled -> DisabledText
-                active -> Primary
-                else -> OnSurface
-            },
+            tint =
+                when {
+                    !enabled -> colors.textDisabled
+                    active -> colors.amber
+                    else -> colors.textPrimary
+                },
             modifier = Modifier.size(20.dp),
         )
     }
@@ -362,12 +445,16 @@ private fun PadsGrid(
     activePads: Set<Int>,
     selectedPad: Int,
     padNames: List<String>,
+    padLoaded: List<Boolean>,
+    padParams: List<PadParams>,
+    synthPresetNames: List<String>,
     currentBank: Int,
     onPadDown: (Int, Float) -> Unit,
     onPadUp: (Int) -> Unit,
     onPadSelect: (Int) -> Unit,
 ) {
     val bankHue = if (currentBank == 0) PadBankA else PadBankB
+    val bankPrefix = if (currentBank == 0) "A" else "B"
 
     Column(
         modifier =
@@ -389,11 +476,28 @@ private fun PadsGrid(
                     val globalIndex = currentBank * 16 + padIndex
                     val name = padNames.getOrElse(globalIndex) { "Pad ${globalIndex + 1}" }
                     val defaultName = "Pad ${globalIndex + 1}"
+                    val isSynth = padParams.getOrNull(globalIndex)?.synthMode == true
+                    val isSampleLoaded = padLoaded.getOrNull(globalIndex) == true
+                    val presetName = synthPresetNames.getOrElse(globalIndex) { "" }
+                    val displayLabel =
+                        when {
+                            isSynth && presetName.isNotBlank() -> presetName
+                            name != defaultName -> name
+                            else -> "$bankPrefix${padIndex + 1}"
+                        }
+                    val badgeText =
+                        when {
+                            isSynth -> "SYN"
+                            isSampleLoaded -> "WAV"
+                            else -> null
+                        }
                     SamplerPad(
-                        label = if (name == defaultName) "${padIndex + 1}" else name,
-                        description = "Bank ${if (currentBank == 0) "A" else "B"} pad ${padIndex + 1}: $name",
+                        label = displayLabel,
+                        badge = badgeText,
+                        description = "Bank $bankPrefix pad ${padIndex + 1}: $displayLabel",
                         isActive = padIndex in activePads,
                         isSelected = padIndex == selectedPad,
+                        isPopulated = isSynth || isSampleLoaded,
                         bankHue = bankHue,
                         onDown = { normalizedY -> onPadDown(padIndex, normalizedY) },
                         onUp = { onPadUp(padIndex) },
@@ -409,20 +513,25 @@ private fun PadsGrid(
 @Composable
 private fun SamplerPad(
     label: String,
+    badge: String?,
     description: String,
     isActive: Boolean,
     isSelected: Boolean,
+    isPopulated: Boolean,
     bankHue: Color,
     onDown: (Float) -> Unit,
     onUp: () -> Unit,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Last strike velocity (visual-only local state; does not affect audio logic).
-    var lastVelocity by remember { mutableStateOf(1f) }
-
-    // Struck-pad transient ring: shown for 120ms on each strike.
+    val colors = SootTheme.colors
+    var lastIntensity by remember { mutableFloatStateOf(0.8f) }
     var struckRing by remember { mutableStateOf(false) }
+
+    val latestOnDown by rememberUpdatedState(onDown)
+    val latestOnUp by rememberUpdatedState(onUp)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+
     LaunchedEffect(isActive) {
         if (isActive) {
             struckRing = true
@@ -433,77 +542,100 @@ private fun SamplerPad(
         }
     }
 
-    val shape = RoundedCornerShape(RadiusSm)
-
-    // Bank hue at value-alpha while struck; 25% resting tint otherwise.
-    val tintAlpha = if (isActive) 0.45f + lastVelocity.coerceIn(0f, 1f) * 0.35f else 0.25f
+    val tintAlpha =
+        when {
+            isActive -> 0.36f + lastIntensity * 0.42f
+            isPopulated -> 0.16f
+            else -> 0.08f
+        }
     val tint by animateColorAsState(
         targetValue = bankHue.copy(alpha = tintAlpha),
         label = "padTint",
     )
 
-    // Border: struck ring (2dp Primary) > selected outline (1dp Primary) > rest (1dp OutlineVariant).
     val (borderW, borderC) =
         when {
-            struckRing -> 2.dp to PadActiveRing
-            isSelected -> 1.dp to Primary
-            else -> 1.dp to OutlineVariant
-        }
-
-    val textColor =
-        when {
-            isActive -> OnSurface
-            isSelected -> OnSurface
-            else -> OnSurfaceVariant
+            struckRing -> BorderFocus to colors.amber
+            isSelected -> BorderHairline to colors.amber
+            isPopulated -> BorderHairline to bankHue.copy(alpha = 0.55f)
+            else -> BorderHairline to colors.hairline
         }
 
     Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .clip(shape)
-                .background(SurfaceContainerLow, shape)
-                .background(tint, shape)
-                .border(borderW, borderC, shape)
+                .clip(PadTileShape)
+                .background(colors.soot2, PadTileShape)
+                .background(tint, PadTileShape)
+                .border(borderW, borderC, PadTileShape)
                 .semantics {
                     contentDescription = description
                     selected = isSelected
                     role = Role.Button
                     onClick(label = "Play pad") {
-                        onSelect()
-                        onDown(0.5f)
-                        onUp()
+                        latestOnSelect()
+                        latestOnDown(0.5f)
+                        latestOnUp()
                         true
                     }
                 }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val normalizedY = down.position.y / size.height
-                        lastVelocity = normalizedY
-                        onSelect() // any touch selects the pad
-                        onDown(normalizedY) // trigger with velocity
+                        val normalizedY = if (size.height > 0) (down.position.y / size.height).coerceIn(0f, 1f) else 0.5f
+                        lastIntensity = padVisualIntensityFromNormalizedY(normalizedY)
+                        latestOnSelect()
+                        latestOnDown(normalizedY)
                         down.consume()
 
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
-                            val change = event.changes.find { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                onUp() // release
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.find { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
                                 change.consume()
-                                break
                             }
-                            change.consume()
+                        } finally {
+                            latestOnUp()
                         }
                     }
-                },
-        contentAlignment = Alignment.Center,
+                }
+                .padding(Spacing.xs),
     ) {
+        Box(
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isActive -> colors.amber
+                            isPopulated -> bankHue
+                            else -> colors.hairline
+                        },
+                    ),
+        )
+        if (badge != null) {
+            Text(
+                text = badge,
+                color = if (isActive) colors.amber else colors.textSecondary,
+                style = CaptionSmall,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
         Text(
             text = label,
-            color = textColor,
-            style = CaptionSmall,
+            color = if (isActive || isSelected) colors.textPrimary else colors.textSecondary,
+            style = LabelSmall,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.BottomStart),
         )
     }
 }
@@ -517,61 +649,50 @@ private fun TimeStretchDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceContainerHigh,
-        shape = RoundedCornerShape(RadiusLg),
-        title = {
-            Text(
-                "Time Stretch",
-                color = Secondary,
-                style = TitleLarge,
-            )
-        },
+        containerColor = colors.soot2,
+        title = { Text("Time-Stretch Pad", color = colors.textPrimary, style = TitleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Text("Match sample tempo to target BPM:", color = colors.textSecondary, style = CaptionSmall)
                 OutlinedTextField(
                     value = originalBpm,
                     onValueChange = onOriginalBpmChange,
-                    label = { Text("Original BPM") },
+                    label = { Text("Original BPM", color = colors.textSecondary) },
                     singleLine = true,
                     colors =
                         OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Secondary,
-                            unfocusedBorderColor = Outline,
-                            cursorColor = OnSurface,
-                            focusedTextColor = OnSurface,
-                            unfocusedTextColor = OnSurface,
-                            focusedLabelColor = Secondary,
-                            unfocusedLabelColor = OnSurfaceVariant,
+                            focusedBorderColor = colors.amber,
+                            unfocusedBorderColor = colors.hairline,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
                         ),
                 )
                 OutlinedTextField(
                     value = bpm,
                     onValueChange = onBpmChange,
-                    label = { Text("Target BPM") },
+                    label = { Text("Target BPM", color = colors.textSecondary) },
                     singleLine = true,
                     colors =
                         OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Secondary,
-                            unfocusedBorderColor = Outline,
-                            cursorColor = OnSurface,
-                            focusedTextColor = OnSurface,
-                            unfocusedTextColor = OnSurface,
-                            focusedLabelColor = Secondary,
-                            unfocusedLabelColor = OnSurfaceVariant,
+                            focusedBorderColor = colors.amber,
+                            unfocusedBorderColor = colors.hairline,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
                         ),
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Apply", color = Primary, style = LabelSmall)
+                Text("Apply", color = colors.amber, style = LabelSmall)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextSecondary, style = LabelSmall)
+                Text("Cancel", color = colors.textSecondary, style = LabelSmall)
             }
         },
     )
@@ -588,167 +709,242 @@ private fun PadEditSheet(
     onSliceStartChange: (Int, Float) -> Unit,
     onSliceEndChange: (Int, Float) -> Unit,
     onChokeGroupChange: (Int, Int) -> Unit,
-    onLoadPreset: (String) -> Unit,
+    onBrowseCatalogue: () -> Unit,
 ) {
+    val colors = SootTheme.colors
+    val modeOptions = remember { listOf("Sample", "Synth") }
+
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(Spacing.xl),
-        verticalArrangement = Arrangement.spacedBy(Spacing.lg),
+                .padding(Spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         Text(
             text = "$padName (Pad ${globalPadIndex + 1})",
-            color = OnSurface,
+            color = colors.textPrimary,
             style = TitleLarge,
         )
-        Text("Pad mode", color = TextSecondary, style = LabelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            FilterChip(
-                selected = !params.synthMode,
-                onClick = { onParamChange(padIndex, PadParamIds.SYNTH_MODE, 0f) },
-                label = { Text("Sample", style = CaptionSmall) },
-                modifier = Modifier.height(36.dp),
-            )
-            FilterChip(
-                selected = params.synthMode,
-                onClick = { onParamChange(padIndex, PadParamIds.SYNTH_MODE, 1f) },
-                label = { Text("Synth", style = CaptionSmall) },
-                modifier = Modifier.height(36.dp),
-            )
-        }
+
+        SootSegmentedControl(
+            options = modeOptions,
+            selectedIndex = if (params.synthMode) 1 else 0,
+            onSelect = { idx -> onParamChange(padIndex, PadParamIds.SYNTH_MODE, if (idx == 1) 1f else 0f) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
         if (params.synthMode) {
-            Text(
-                text = if (selectedPresetName.isEmpty()) "Synth pad · Default sound" else "Synth pad · $selectedPresetName",
-                color = Primary,
-                style = LabelSmall,
-            )
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = TouchTargetMin)
+                        .clip(PadTileShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.amber.copy(alpha = 0.7f), PadTileShape)
+                        .clickable(role = Role.Button, onClick = onBrowseCatalogue)
+                        .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                        .testTag("pad-edit-browse-catalogue"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.LibraryMusic,
+                    contentDescription = null,
+                    tint = colors.amber,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedPresetName.ifBlank { "Default Synth Sound" },
+                        style = BodyMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Browse 54+ factory & user presets",
+                        style = CaptionSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+                Text("Browse", style = LabelSmall, color = colors.amber)
+            }
         }
 
-        // Continuous parameters
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            // Row 1: Tune, Volume, Pan
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                SynthKnob(
-                    value = (params.pitch + 24f) / 48f,
+                SootDial(
+                    value = ((params.pitch + 24f) / 48f).coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.PITCH, it * 48f - 24f) },
                     label = "Tune",
-                    valueDisplay = "%.1f".format(params.pitch),
-                    accentColor = Primary,
-                    size = 64.dp,
+                    valueText = String.format(Locale.US, "%.1f", params.pitch),
+                    defaultValue = 0.5f,
+                    accentColor = colors.amber,
                 )
-                SynthKnob(
+                SootDial(
                     value = params.volume.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.VOLUME, it) },
                     label = "Volume",
-                    valueDisplay = "%.0f%%".format(params.volume * 100),
-                    accentColor = Primary,
-                    size = 64.dp,
+                    valueText = "${(params.volume.coerceIn(0f, 1f) * 100f).toInt()}%",
+                    defaultValue = 0.85f,
+                    accentColor = colors.amber,
                 )
-                SynthKnob(
-                    value = (params.pan + 1f) / 2f,
+                SootDial(
+                    value = ((params.pan + 1f) / 2f).coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.PAN, it * 2f - 1f) },
                     label = "Pan",
-                    valueDisplay = "%.0f".format(params.pan * 100),
-                    accentColor = Primary,
-                    size = 64.dp,
+                    valueText = "${(params.pan * 100f).toInt()}",
+                    defaultValue = 0.5f,
+                    accentColor = colors.signalTeal,
                 )
             }
 
-            // Row 2: Attack, Release, Filter Cutoff
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                SynthKnob(
+                SootDial(
                     value = params.attack.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.ATTACK, it) },
                     label = "Attack",
-                    valueDisplay = "%.2f".format(params.attack),
-                    accentColor = Primary,
-                    size = 64.dp,
+                    valueText = String.format(Locale.US, "%.2f", params.attack),
+                    defaultValue = 0.01f,
+                    accentColor = colors.amber,
                 )
-                SynthKnob(
+                SootDial(
                     value = params.release.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.RELEASE, it) },
                     label = "Release",
-                    valueDisplay = "%.2f".format(params.release),
-                    accentColor = Primary,
-                    size = 64.dp,
+                    valueText = String.format(Locale.US, "%.2f", params.release),
+                    defaultValue = 0.25f,
+                    accentColor = colors.amber,
                 )
-                SynthKnob(
+                SootDial(
                     value = params.filterCutoff.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_CUTOFF, it) },
                     label = "Filter",
-                    valueDisplay = "%.0f%%".format(params.filterCutoff * 100),
-                    accentColor = Secondary,
-                    size = 64.dp,
+                    valueText = "${(params.filterCutoff.coerceIn(0f, 1f) * 100f).toInt()}%",
+                    defaultValue = 1f,
+                    accentColor = colors.signalTeal,
                 )
             }
 
-            // Row 3: Filter Resonance
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                SynthKnob(
+                SootDial(
                     value = params.filterResonance.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_RESONANCE, it) },
                     label = "Resonance",
-                    valueDisplay = "%.0f%%".format(params.filterResonance * 100),
-                    accentColor = Secondary,
-                    size = 64.dp,
+                    valueText = "${(params.filterResonance.coerceIn(0f, 1f) * 100f).toInt()}%",
+                    defaultValue = 0f,
+                    accentColor = colors.signalTeal,
                 )
             }
         }
 
-        // Boolean toggles
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            if (!params.synthMode) {
-                SynthToggle(
+        if (!params.synthMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                SootToggle(
                     checked = params.reverse,
                     onCheckedChange = { onParamChange(padIndex, PadParamIds.REVERSE, if (it) 1f else 0f) },
                     label = "Reverse",
-                    enabledColor = Primary,
+                    modifier = Modifier.weight(1f),
                 )
-                SynthToggle(
+                SootToggle(
                     checked = params.oneShot,
                     onCheckedChange = { onParamChange(padIndex, PadParamIds.ONE_SHOT, if (it) 1f else 0f) },
                     label = "One-Shot",
-                    enabledColor = Primary,
+                    modifier = Modifier.weight(1f),
                 )
-                SynthToggle(
+                SootToggle(
                     checked = params.useFilter,
                     onCheckedChange = { onParamChange(padIndex, PadParamIds.USE_FILTER, if (it) 1f else 0f) },
                     label = "Filter",
-                    enabledColor = Primary,
+                    modifier = Modifier.weight(1f),
                 )
             }
-        }
 
-        // Root note selector (only relevant for synth-pad mode)
-        if (params.synthMode) {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text("Sample Trim", color = colors.textSecondary, style = LabelSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Start", color = colors.textSecondary, style = CaptionSmall, modifier = Modifier.width(36.dp))
+                    Slider(
+                        value = params.sliceStart,
+                        onValueChange = { onSliceStartChange(padIndex, it) },
+                        modifier = Modifier.weight(1f),
+                        colors =
+                            SliderDefaults.colors(
+                                thumbColor = colors.amber,
+                                activeTrackColor = colors.amber,
+                                inactiveTrackColor = colors.hairline,
+                            ),
+                    )
+                    Text(
+                        "${(params.sliceStart * 100f).toInt()}%",
+                        color = colors.textPrimary,
+                        style = MonoMedium,
+                        modifier = Modifier.width(40.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("End", color = colors.textSecondary, style = CaptionSmall, modifier = Modifier.width(36.dp))
+                    Slider(
+                        value = params.sliceEnd.coerceAtLeast(params.sliceStart),
+                        onValueChange = { onSliceEndChange(padIndex, it.coerceAtLeast(params.sliceStart)) },
+                        modifier = Modifier.weight(1f),
+                        colors =
+                            SliderDefaults.colors(
+                                thumbColor = colors.amber,
+                                activeTrackColor = colors.amber,
+                                inactiveTrackColor = colors.hairline,
+                            ),
+                    )
+                    Text(
+                        "${(params.sliceEnd * 100f).toInt()}%",
+                        color = colors.textPrimary,
+                        style = MonoMedium,
+                        modifier = Modifier.width(40.dp),
+                    )
+                }
+            }
+        } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Root Note", color = TextSecondary, style = LabelSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                Text("Root Note", color = colors.textSecondary, style = LabelSmall)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     StepperBox(label = "-") {
                         val newNote = (params.synthRootNote - 1).coerceAtLeast(0)
                         onParamChange(padIndex, PadParamIds.SYNTH_ROOT_NOTE, newNote.toFloat())
                     }
                     Text(
                         text = midiNoteName(params.synthRootNote),
-                        color = OnSurface,
+                        color = colors.textPrimary,
                         style = MonoMedium,
                         modifier = Modifier.width(48.dp),
                         maxLines = 1,
@@ -759,104 +955,26 @@ private fun PadEditSheet(
                     }
                 }
             }
-
-            // Preset picker (only when synth mode is active)
-            Text("Preset", color = TextSecondary, style = LabelSmall)
-            val presetNames = PadsViewModel.FACTORY_PRESETS
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                items(presetNames) { presetName ->
-                    FilterChip(
-                        selected = presetName == selectedPresetName,
-                        onClick = { onLoadPreset(presetName) },
-                        label = { Text(presetName, style = CaptionSmall) },
-                        colors =
-                            FilterChipDefaults.filterChipColors(
-                                containerColor = SurfaceContainerLow,
-                                labelColor = OnSurface,
-                                selectedContainerColor = Primary.copy(alpha = 0.12f),
-                                selectedLabelColor = Primary,
-                            ),
-                        border =
-                            FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = presetName == selectedPresetName,
-                                borderColor = OutlineVariant,
-                            ),
-                        modifier = Modifier.height(32.dp),
-                    )
-                }
-            }
-        } else {
-            // Slice controls (TODO: engine support)
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                Text("Slice (TODO: engine)", color = TextDisabled, style = CaptionSmall)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Start", color = TextSecondary, style = CaptionSmall, modifier = Modifier.width(32.dp))
-                    Slider(
-                        value = params.sliceStart,
-                        onValueChange = { onSliceStartChange(padIndex, it) },
-                        modifier = Modifier.weight(1f),
-                        colors =
-                            SliderDefaults.colors(
-                                thumbColor = Primary,
-                                activeTrackColor = Primary,
-                                inactiveTrackColor = OutlineVariant,
-                            ),
-                    )
-                    Text(
-                        "%.0f%%".format(params.sliceStart * 100),
-                        color = OnSurface,
-                        style = MonoMedium,
-                        modifier = Modifier.width(36.dp),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("End  ", color = TextSecondary, style = CaptionSmall, modifier = Modifier.width(32.dp))
-                    Slider(
-                        value = params.sliceEnd.coerceAtLeast(params.sliceStart),
-                        onValueChange = { onSliceEndChange(padIndex, it.coerceAtLeast(params.sliceStart)) },
-                        modifier = Modifier.weight(1f),
-                        colors =
-                            SliderDefaults.colors(
-                                thumbColor = Primary,
-                                activeTrackColor = Primary,
-                                inactiveTrackColor = OutlineVariant,
-                            ),
-                    )
-                    Text(
-                        "%.0f%%".format(params.sliceEnd * 100),
-                        color = OnSurface,
-                        style = MonoMedium,
-                        modifier = Modifier.width(36.dp),
-                    )
-                }
-            }
         }
 
-        // Choke group (TODO: engine support)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Choke Group (TODO)", color = TextDisabled, style = CaptionSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            Text("Choke Group", color = colors.textSecondary, style = LabelSmall)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 StepperBox(label = "-") {
                     onChokeGroupChange(padIndex, (params.chokeGroup - 1).coerceAtLeast(0))
                 }
                 Text(
-                    text = "${params.chokeGroup}",
-                    color = OnSurface,
+                    text = if (params.chokeGroup == 0) "Off" else "${params.chokeGroup}",
+                    color = colors.textPrimary,
                     style = MonoMedium,
-                    modifier = Modifier.width(32.dp),
+                    modifier = Modifier.width(36.dp),
                     maxLines = 1,
                 )
                 StepperBox(label = "+") {
@@ -867,25 +985,25 @@ private fun PadEditSheet(
     }
 }
 
-/** Small square stepper button used for +/- value nudges (root note, choke group). */
 @Composable
 private fun StepperBox(
     label: String,
     onClick: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick),
+                .size(TouchTargetMin)
+                .clip(PadTileShape)
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, PadTileShape)
+                .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = OnSurface,
+            color = colors.textPrimary,
             style = BodyMedium,
             fontWeight = FontWeight.Bold,
             maxLines = 1,

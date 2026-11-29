@@ -94,8 +94,8 @@ internal fun SoundCatalogueHost(
     suppressBackHandling: Boolean = false,
     onSelectCategory: (String) -> Unit,
     onSelectPreset: (PresetEntity) -> Unit,
-    onDeleteUserPreset: (PresetEntity) -> Unit,
-    onRequestSavePreset: () -> Unit,
+    onDeleteUserPreset: ((PresetEntity) -> Unit)? = null,
+    onRequestSavePreset: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -147,8 +147,8 @@ internal fun SoundCatalogueSheet(
     targetLabel: String,
     onSelectCategory: (String) -> Unit,
     onSelectPreset: (PresetEntity) -> Unit,
-    onDeleteUserPreset: (PresetEntity) -> Unit,
-    onRequestSavePreset: () -> Unit,
+    onDeleteUserPreset: ((PresetEntity) -> Unit)? = null,
+    onRequestSavePreset: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -214,26 +214,28 @@ internal fun SoundCatalogueSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
-                    modifier =
-                        Modifier
-                            .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                            .clip(SheetItemShape)
-                            .background(colors.soot1)
-                            .border(BorderHairline, colors.amber.copy(alpha = 0.7f), SheetItemShape)
-                            .clickable(enabled = visible, role = Role.Button, onClick = onRequestSavePreset)
-                            .padding(horizontal = Spacing.md)
-                            .testTag("sound-catalogue-save"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BookmarkAdd,
-                        contentDescription = null,
-                        tint = colors.amber,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(text = "Save", style = LabelSmall, color = colors.amber, maxLines = 1)
+                if (onRequestSavePreset != null) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                                .clip(SheetItemShape)
+                                .background(colors.soot1)
+                                .border(BorderHairline, colors.amber.copy(alpha = 0.7f), SheetItemShape)
+                                .clickable(enabled = visible, role = Role.Button, onClick = onRequestSavePreset)
+                                .padding(horizontal = Spacing.md)
+                                .testTag("sound-catalogue-save"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BookmarkAdd,
+                            contentDescription = null,
+                            tint = colors.amber,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(text = "Save", style = LabelSmall, color = colors.amber, maxLines = 1)
+                    }
                 }
             }
 
@@ -464,7 +466,7 @@ internal fun SoundCatalogueSheet(
                                 }
                             }
 
-                            if (!preset.isFactory) {
+                            if (!preset.isFactory && onDeleteUserPreset != null) {
                                 Box(
                                     modifier =
                                         Modifier
