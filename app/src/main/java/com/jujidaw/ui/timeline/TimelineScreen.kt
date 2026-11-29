@@ -1,6 +1,6 @@
 package com.jujidaw.ui.timeline
 
-import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,28 +12,11 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Redo
-import androidx.compose.material.icons.automirrored.outlined.ShowChart
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material.icons.outlined.ZoomOut
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -44,7 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -56,10 +38,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +48,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.audio.SynthEngine
@@ -78,8 +58,6 @@ import com.jujidaw.model.Pattern
 import com.jujidaw.model.PatternClip
 import com.jujidaw.model.PadClip
 import com.jujidaw.model.TICKS_PER_STEP
-import com.jujidaw.model.TransportPosition
-import com.jujidaw.model.TransportState
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PatternSelectionStore
 import com.jujidaw.ui.theme.*
@@ -110,9 +88,13 @@ fun TimelineScreen(
     modifier: Modifier = Modifier,
     viewModel: TimelineViewModel = viewModel { TimelineViewModel() },
     showTransportControls: Boolean = true,
+    isFullscreen: Boolean = false,
+    suppressBackHandling: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
     onPadPreviewStart: (Int) -> Unit = { SynthEngine.triggerPad(it, 100) },
     onPadPreviewEnd: (Int) -> Unit = SynthEngine::releasePad,
 ) {
+    val colors = SootTheme.colors
     val transport = viewModel.transportState.collectAsState().value
     val arrangement = viewModel.arrangement.collectAsState().value
     val patterns = viewModel.patterns.collectAsState().value
@@ -130,13 +112,17 @@ fun TimelineScreen(
     val canUndo = viewModel.canUndo.collectAsState().value
     val canRedo = viewModel.canRedo.collectAsState().value
     val followPlayhead = viewModel.followPlayhead.collectAsState().value
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var showControls by rememberSaveable { mutableStateOf(false) }
     var showAutomation by rememberSaveable { mutableStateOf(false) }
+    var showSourceDrawer by rememberSaveable { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(persistedZoom) }
     var pinchActive by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = showSourceDrawer && !suppressBackHandling) {
+        showSourceDrawer = false
+    }
 
     LaunchedEffect(persistedZoom) {
         if (!pinchActive) zoom = persistedZoom
@@ -318,137 +304,161 @@ fun TimelineScreen(
     }
     val patternsById = remember(patterns) { patterns.associateBy { it.id } }
 
-    Column(
+    Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Bg0)
-                .statusBarsPadding()
-                .focusRequester(focusRequester)
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed) return@onPreviewKeyEvent false
-                    when {
-                        event.key == Key.Z && event.isShiftPressed -> {
-                            viewModel.redo()
-                            true
-                        }
-                        event.key == Key.Z -> {
-                            viewModel.undo()
-                            true
-                        }
-                        event.key == Key.Y -> {
-                            viewModel.redo()
-                            true
-                        }
-                        else -> false
-                    }
-                }
-                .focusable(),
+                .background(colors.soot0)
+                .then(
+                    if (isFullscreen) {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    } else {
+                        Modifier.statusBarsPadding()
+                    },
+                ),
     ) {
-        SectionVisibilityBar(
-            showControls = showControls && showTransportControls,
-            allowControls = showTransportControls,
-            showAutomation = showAutomation,
-            onToggleControls = { showControls = !showControls },
-            onToggleAutomation = { showAutomation = !showAutomation },
-        )
-
-        if (showTransportControls && showControls) TransportStrip(
-            transport = transport,
-            snap = snap,
-            zoom = zoom,
-            compact = isLandscape,
-            deletedClipCount = deletedClipCount,
-            followPlayhead = followPlayhead,
-            onToggleLoop = { viewModel.toggleLoop() },
-            onTogglePunch = { viewModel.togglePunch() },
-            onLoopStart = { viewModel.setLoopStartToPlayhead() },
-            onLoopEnd = { viewModel.setLoopEndToPlayhead() },
-            onResetLoop = { viewModel.resetLoop() },
-            onPunchIn = { viewModel.setPunchInToPlayhead() },
-            onPunchOut = { viewModel.setPunchOutToPlayhead() },
-            onBpmChange = { viewModel.setTempo(it) },
-            onSwingChange = viewModel::setSwing,
-            onNudge = { viewModel.nudgePlayhead(it) },
-            onSnapChange = { viewModel.setSnap(it) },
-            onZoomChange = { setZoomAtAnchor(it, viewportWidthPx / 2f) },
-            onFollowPlayheadChange = viewModel::setFollowPlayhead,
-            onRestoreDeleted = { viewModel.restoreLastDeletedClip() },
-        )
-
-        if (showTransportControls && showControls) Spacer(Modifier.height(Spacing.xs))
-
-        TimelineEditorToolbar(
-            tool = tool,
-            padIndex = selectedPad,
-            patternId = selectedPatternId,
-            canUndo = canUndo,
-            canRedo = canRedo,
-            onToolChange = viewModel::setTool,
-            onPadSelect = { viewModel.selectPad(it); viewModel.setTool(TimelineTool.DRAW_PAD) },
-            onPatternSelect = { viewModel.selectPattern(it); viewModel.setTool(TimelineTool.DRAW_PATTERN) },
-            onPadPreviewStart = onPadPreviewStart,
-            onPadPreviewEnd = onPadPreviewEnd,
-            onUndo = viewModel::undo,
-            onRedo = viewModel::redo,
-        )
-        if (selectedClipIds.isNotEmpty()) {
-            TimelineSelectionToolbar(
-                selectedCount = selectedClipIds.size,
-                onCopy = viewModel::copySelectedClips,
-                onPaste = { viewModel.pasteClipboard(transport.position.toTicks(), selectedTrack) },
-                onDuplicate = viewModel::duplicateSelectedClips,
-                onMute = viewModel::toggleMuteSelectedClips,
-                onDelete = viewModel::deleteSelectedClips,
-                onClear = viewModel::clearClipSelection,
-            )
-        }
-        Spacer(Modifier.height(Spacing.xs))
-
-        // Main area: track headers + timeline
-        Row(
+        Column(
             modifier =
                 Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-        ) {
-            // Track headers
-            Column(
-                modifier =
-                    Modifier
-                        .width(headerWidth)
-                        .height(timelineContentHeight)
-                        .background(SurfaceContainer),
-            ) {
-                Box(modifier = Modifier.fillMaxWidth().height(rulerHeight).background(SurfaceContainerLow))
-                Box(modifier = Modifier.fillMaxWidth().height(scrubHeight).background(Primary.copy(alpha = 0.08f)))
-                for (i in 0 until 16) {
-                    key(i) {
-                        TrackHeader(
-                            index = i,
-                            state = trackStates.getOrElse(i) { TimelineViewModel.TrackUiState() },
-                            isSelected = selectedTrack == i,
-                            onSelect = { viewModel.selectTrack(i) },
-                            onMute = { viewModel.toggleMuteTrack(i) },
-                            onSolo = { viewModel.toggleSoloTrack(i) },
-                            onArm = { viewModel.toggleArmTrack(i) },
-                        )
+                    .fillMaxSize()
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed) return@onPreviewKeyEvent false
+                        when {
+                            event.key == Key.Z && event.isShiftPressed -> {
+                                viewModel.redo()
+                                true
+                            }
+                            event.key == Key.Z -> {
+                                viewModel.undo()
+                                true
+                            }
+                            event.key == Key.Y -> {
+                                viewModel.redo()
+                                true
+                            }
+                            else -> false
+                        }
                     }
+                    .focusable(),
+        ) {
+            if (!isFullscreen) {
+                TimelineActionChrome(
+                    tool = tool,
+                    padIndex = selectedPad,
+                    patternId = selectedPatternId,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    showControls = showControls && showTransportControls,
+                    allowControls = showTransportControls,
+                    showAutomation = showAutomation,
+                    onToolChange = viewModel::setTool,
+                    onPadSelect = {
+                        viewModel.selectPad(it)
+                        viewModel.setTool(TimelineTool.DRAW_PAD)
+                    },
+                    onPatternSelect = {
+                        viewModel.selectPattern(it)
+                        viewModel.setTool(TimelineTool.DRAW_PATTERN)
+                    },
+                    onPadPreviewStart = onPadPreviewStart,
+                    onPadPreviewEnd = onPadPreviewEnd,
+                    onUndo = viewModel::undo,
+                    onRedo = viewModel::redo,
+                    onToggleControls = { showControls = !showControls },
+                    onToggleAutomation = { showAutomation = !showAutomation },
+                    onOpenSourceDrawer = { showSourceDrawer = true },
+                    onToggleFullscreen = onToggleFullscreen,
+                )
+
+                if (showTransportControls && showControls) {
+                    TimelineControlsBand(
+                        transport = transport,
+                        snap = snap,
+                        zoom = zoom,
+                        deletedClipCount = deletedClipCount,
+                        followPlayhead = followPlayhead,
+                        onToggleLoop = { viewModel.toggleLoop() },
+                        onTogglePunch = { viewModel.togglePunch() },
+                        onLoopStart = { viewModel.setLoopStartToPlayhead() },
+                        onLoopEnd = { viewModel.setLoopEndToPlayhead() },
+                        onResetLoop = { viewModel.resetLoop() },
+                        onPunchIn = { viewModel.setPunchInToPlayhead() },
+                        onPunchOut = { viewModel.setPunchOutToPlayhead() },
+                        onSwingChange = viewModel::setSwing,
+                        onNudge = { viewModel.nudgePlayhead(it) },
+                        onSnapChange = { viewModel.setSnap(it) },
+                        onZoomChange = { setZoomAtAnchor(it, viewportWidthPx / 2f) },
+                        onFollowPlayheadChange = viewModel::setFollowPlayhead,
+                        onRestoreDeleted = { viewModel.restoreLastDeletedClip() },
+                    )
+                }
+
+                if (selectedClipIds.isNotEmpty()) {
+                    TimelineSelectionStrip(
+                        selectedCount = selectedClipIds.size,
+                        onCopy = viewModel::copySelectedClips,
+                        onPaste = { viewModel.pasteClipboard(transport.position.toTicks(), selectedTrack) },
+                        onDuplicate = viewModel::duplicateSelectedClips,
+                        onMute = viewModel::toggleMuteSelectedClips,
+                        onDelete = viewModel::deleteSelectedClips,
+                        onClear = viewModel::clearClipSelection,
+                    )
                 }
             }
 
-            // Timeline content
-            Box(
+            // Main area: track headers + timeline
+            Row(
                 modifier =
                     Modifier
                         .weight(1f)
-                        .height(timelineContentHeight)
-                        .onSizeChanged { measuredViewportWidthPx = it.width.toFloat() }
-                        .testTag("timeline-viewport")
-                        .semantics { set(TimelineScrollPxSemanticsKey, scrollX) }
-                        .clip(RoundedCornerShape(RadiusLg))
-                        .background(Bg1)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+            ) {
+                // Track headers
+                Row(
+                    modifier =
+                        Modifier
+                            .width(headerWidth)
+                            .height(timelineContentHeight)
+                            .background(colors.soot1),
+                ) {
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        Box(modifier = Modifier.fillMaxWidth().height(rulerHeight).background(colors.soot2))
+                        Box(modifier = Modifier.fillMaxWidth().height(scrubHeight).background(colors.amberSubtle))
+                        for (i in 0 until 16) {
+                            key(i) {
+                                TrackHeader(
+                                    index = i,
+                                    state = trackStates.getOrElse(i) { TimelineViewModel.TrackUiState() },
+                                    isSelected = selectedTrack == i,
+                                    onSelect = { viewModel.selectTrack(i) },
+                                    onMute = { viewModel.toggleMuteTrack(i) },
+                                    onSolo = { viewModel.toggleSoloTrack(i) },
+                                    onArm = { viewModel.toggleArmTrack(i) },
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .width(BorderHairline)
+                                .fillMaxHeight()
+                                .background(colors.hairline),
+                    )
+                }
+
+                // Timeline content
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .height(timelineContentHeight)
+                            .onSizeChanged { measuredViewportWidthPx = it.width.toFloat() }
+                            .testTag("timeline-viewport")
+                            .semantics { set(TimelineScrollPxSemanticsKey, scrollX) }
+                            .background(colors.soot0)
                         .pointerInput(Unit) {
                             var gestureStartZoom = currentZoom
                             var gestureZoom = currentZoom
@@ -575,10 +585,23 @@ fun TimelineScreen(
                     ) {
                         // Grid + track dividers
                         Canvas(modifier = Modifier.fillMaxSize()) {
+                            for (t in 0 until 16) {
+                                if (t % 2 == 1) {
+                                    drawRect(
+                                        color = colors.soot1.copy(alpha = 0.35f),
+                                        topLeft = Offset(0f, t * trackHeightPx + rulerPx + scrubPx),
+                                        size =
+                                            androidx.compose.ui.geometry.Size(
+                                                size.width,
+                                                trackHeightPx,
+                                            ),
+                                    )
+                                }
+                            }
                             for (b in firstVisibleBar..lastVisibleBar) {
                                 val x = timelineTransform.tickToViewportPx(b * ticksPerBar)
                                 drawLine(
-                                    color = OutlineVariant.copy(alpha = 0.25f),
+                                    color = colors.hairline,
                                     start = Offset(x, 0f),
                                     end = Offset(x, size.height),
                                     strokeWidth = 1f,
@@ -586,7 +609,7 @@ fun TimelineScreen(
                                 for (beat in 1 until 4) {
                                     val bx = x + beat * barWidthPx / 4f
                                     drawLine(
-                                        color = OutlineVariant.copy(alpha = 0.1f),
+                                        color = colors.hairlineSubtle,
                                         start = Offset(bx, 0f),
                                         end = Offset(bx, size.height),
                                         strokeWidth = 0.5f,
@@ -601,7 +624,7 @@ fun TimelineScreen(
                                     for (step in firstStep..lastStep) {
                                         val x = step * stepPx - timelineTransform.horizontalScrollPx
                                         drawLine(
-                                            color = Primary.copy(alpha = 0.18f),
+                                            color = colors.amber.copy(alpha = 0.16f),
                                             start = Offset(x, 0f),
                                             end = Offset(x, size.height),
                                             strokeWidth = 1f,
@@ -612,7 +635,7 @@ fun TimelineScreen(
                             for (t in 0..16) {
                                 val y = t * trackHeightPx + rulerPx + scrubPx
                                 drawLine(
-                                    color = OutlineVariant,
+                                    color = colors.hairline,
                                     start = Offset(0f, y),
                                     end = Offset(size.width, y),
                                     strokeWidth = 1f,
@@ -1032,7 +1055,7 @@ fun TimelineScreen(
 
         // Automation lane
         val param = selectedParam
-        if (showAutomation && param != null) {
+        if (!isFullscreen && showAutomation && param != null) {
             AutomationLane(
                 paramId = param,
                 points = automationPoints,
@@ -1051,20 +1074,20 @@ fun TimelineScreen(
         }
 
         // Quick automation param selector (shown when lane is closed)
-        if (showAutomation && selectedParam == null) {
+        if (!isFullscreen && showAutomation && selectedParam == null) {
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .height(40.dp)
-                        .background(SurfaceContainer)
+                        .background(colors.soot2)
                         .padding(horizontal = Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             ) {
                 Text(
                     "AUTO",
-                    color = OnSurfaceVariant,
+                    color = colors.textSecondary,
                     style = LabelSmall,
                 )
                 val params =
@@ -1080,45 +1103,92 @@ fun TimelineScreen(
                             Modifier
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(RadiusSm))
-                                .background(SurfaceContainerLow)
-                                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
+                                .background(colors.soot0)
+                                .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
                                 .clickable { viewModel.selectAutomationParam(id) }
                                 .padding(horizontal = Spacing.md),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(label, color = OnSurface, style = CaptionSmall)
+                        Text(label, color = colors.textPrimary, style = CaptionSmall)
                     }
                 }
             }
         }
+        }
+
+        if (isFullscreen && !showSourceDrawer) {
+            TimelineFullscreenPill(
+                tool = tool,
+                onCycleTool = {
+                    val nextTool =
+                        when (tool) {
+                            TimelineTool.SELECT -> TimelineTool.DRAW_PAD
+                            TimelineTool.DRAW_PAD -> TimelineTool.DRAW_PATTERN
+                            TimelineTool.DRAW_PATTERN -> TimelineTool.DELETE
+                            TimelineTool.DELETE -> TimelineTool.SELECT
+                        }
+                    viewModel.setTool(nextTool)
+                },
+                onOpenSourceDrawer = { showSourceDrawer = true },
+                onExitFullscreen = { onToggleFullscreen?.invoke() },
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
+
+        if (showSourceDrawer) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color(0x99000000))
+                        .semantics { contentDescription = "Dismiss clips and patterns drawer" }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showSourceDrawer = false },
+                        )
+                        .testTag("timeline-source-drawer-scrim"),
+            )
+        }
+
+        TimelineSourceDrawer(
+            visible = showSourceDrawer,
+            selectedTrack = selectedTrack,
+            selectedPad = selectedPad,
+            selectedPatternId = selectedPatternId,
+            patterns = patterns,
+            onSelectPadAndArmDraw = { pad ->
+                viewModel.selectPad(pad)
+                viewModel.setTool(TimelineTool.DRAW_PAD)
+                showSourceDrawer = false
+            },
+            onSelectPatternAndArmDraw = { patternId ->
+                viewModel.selectPattern(patternId)
+                viewModel.setTool(TimelineTool.DRAW_PATTERN)
+                showSourceDrawer = false
+            },
+            onPlacePatternAtPlayhead = { patternId ->
+                viewModel.selectPattern(patternId)
+                viewModel.addPatternClip(
+                    trackIndex = selectedTrack,
+                    startTick = transport.position.toTicks(),
+                    patternId = patternId,
+                )
+                showSourceDrawer = false
+            },
+            onPadPreviewStart = onPadPreviewStart,
+            onPadPreviewEnd = onPadPreviewEnd,
+            onDismiss = { showSourceDrawer = false },
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
 // ---------------------------------------------------------------------------
-// Clip color mapping — track hue from the ClipColors grid (saturated representative,
-// index 1 per Color.kt row semantics). PatternClip -> warm half (Red..Green),
-// AudioClip -> cool half (Teal..Blue) per plan §Color System.
+// Clip color mapping — curated matte Soot track hue per track index.
 // ---------------------------------------------------------------------------
 
-private fun clipBaseHue(clip: Clip): Color =
-    when (clip) {
-        is PatternClip -> {
-            ClipColors[clip.trackIndex % 6][1]
-        }
-
-        is PadClip -> {
-            ClipColors[clip.trackIndex % 6][3]
-        }
-
-        is AudioClip -> {
-            val cool = listOf(6, 7, 8, 9)
-            ClipColors[cool[clip.trackIndex % cool.size]][1]
-        }
-
-        else -> {
-            OnSurfaceVariant
-        }
-    }
+private fun clipBaseHue(clip: Clip): Color = clipHue(clip.trackIndex)
 
 /**
  * Two-finger-only transform detector. A one-finger gesture is deliberately
@@ -1193,672 +1263,6 @@ private suspend fun PointerInputScope.detectTimelineEraseGestures(
 }
 
 // ---------------------------------------------------------------------------
-// Transport Strip
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun SectionVisibilityBar(
-    showControls: Boolean,
-    allowControls: Boolean,
-    showAutomation: Boolean,
-    onToggleControls: () -> Unit,
-    onToggleAutomation: () -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .height(TouchTargetMin)
-                .background(SurfaceContainerLow)
-                .padding(horizontal = Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        Text("ARRANGE", color = OnSurfaceVariant, style = TitleSmall)
-        Spacer(Modifier.weight(1f))
-        if (allowControls) {
-            SectionToggle(
-                icon = Icons.Outlined.Tune,
-                description = "Show Timeline controls",
-                tag = "timeline-controls-toggle",
-                visible = showControls,
-                onClick = onToggleControls,
-            )
-        }
-        SectionToggle(
-            icon = Icons.AutoMirrored.Outlined.ShowChart,
-            description = "Show automation",
-            tag = "timeline-automation-toggle",
-            visible = showAutomation,
-            onClick = onToggleAutomation,
-        )
-    }
-}
-
-@Composable
-private fun SectionToggle(
-    icon: ImageVector,
-    description: String,
-    tag: String,
-    visible: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusXs))
-                .background(if (visible) Primary.copy(alpha = 0.12f) else SurfaceContainer)
-                .border(1.dp, if (visible) Primary else OutlineVariant, RoundedCornerShape(RadiusXs))
-                .testTag(tag)
-                .semantics { selected = visible }
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = if (visible) Primary else OnSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-/** The draw source is selected on Pads/Seq; this toolbar only chooses how the lane tap behaves. */
-@Composable
-private fun TimelineEditorToolbar(
-    tool: TimelineTool,
-    padIndex: Int,
-    patternId: Int,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    onToolChange: (TimelineTool) -> Unit,
-    onPadSelect: (Int) -> Unit,
-    onPatternSelect: (Int) -> Unit,
-    onPadPreviewStart: (Int) -> Unit,
-    onPadPreviewEnd: (Int) -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-) {
-    var sourceMode by rememberSaveable {
-        mutableStateOf(if (tool == TimelineTool.DRAW_PATTERN) TimelineTool.DRAW_PATTERN else TimelineTool.DRAW_PAD)
-    }
-    val padListState = rememberLazyListState()
-    val patternListState = rememberLazyListState()
-    val sourceListState = if (sourceMode == TimelineTool.DRAW_PAD) padListState else patternListState
-    var previousPadIndex by remember { mutableIntStateOf(padIndex) }
-    var previousPatternId by remember { mutableIntStateOf(patternId) }
-
-    LaunchedEffect(tool) {
-        if (tool == TimelineTool.DRAW_PAD || tool == TimelineTool.DRAW_PATTERN) sourceMode = tool
-    }
-    LaunchedEffect(padIndex) {
-        val selectionChanged = padIndex != previousPadIndex
-        previousPadIndex = padIndex
-        if (selectionChanged && sourceMode == TimelineTool.DRAW_PAD) {
-            padListState.animateScrollToItem((padIndex - 2).coerceAtLeast(0))
-        }
-    }
-    LaunchedEffect(patternId) {
-        val selectionChanged = patternId != previousPatternId
-        previousPatternId = patternId
-        if (selectionChanged && sourceMode == TimelineTool.DRAW_PATTERN) {
-            patternListState.animateScrollToItem((patternId - 2).coerceAtLeast(0))
-        }
-    }
-
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .background(SurfaceContainer)
-                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
-            TimelineToolButton(Icons.Outlined.TouchApp, "Select clips", "Select", tool == TimelineTool.SELECT, Primary) {
-                onToolChange(TimelineTool.SELECT)
-            }
-            TimelineToolButton(Icons.Outlined.Delete, "Delete clips", "Delete", tool == TimelineTool.DELETE, StateRecording) {
-                onToolChange(TimelineTool.DELETE)
-            }
-            TimelineToolButton(Icons.Outlined.Dashboard, "Draw pads", "Pads", sourceMode == TimelineTool.DRAW_PAD && tool == TimelineTool.DRAW_PAD, Secondary) {
-                sourceMode = TimelineTool.DRAW_PAD
-                onToolChange(TimelineTool.DRAW_PAD)
-            }
-            TimelineToolButton(Icons.Outlined.GridOn, "Draw patterns", "Patterns", sourceMode == TimelineTool.DRAW_PATTERN && tool == TimelineTool.DRAW_PATTERN, Primary) {
-                sourceMode = TimelineTool.DRAW_PATTERN
-                onToolChange(TimelineTool.DRAW_PATTERN)
-            }
-            Spacer(Modifier.weight(1f))
-            HistoryButton(Icons.AutoMirrored.Outlined.Undo, "Undo (Ctrl+Z)", canUndo, onUndo)
-            HistoryButton(Icons.AutoMirrored.Outlined.Redo, "Redo (Ctrl+Y)", canRedo, onRedo)
-        }
-
-        BoxWithConstraints(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(RadiusSm))
-                    .background(SurfaceContainerLow)
-                    .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                    .padding(horizontal = Spacing.xs, vertical = 2.dp),
-        ) {
-            val itemWidth = (maxWidth - Spacing.xs * 4) / 5
-            val sourceIndexes = if (sourceMode == TimelineTool.DRAW_PAD) (0 until 32).toList() else (0 until 16).toList()
-            LazyRow(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .testTag(
-                            if (sourceMode == TimelineTool.DRAW_PAD) {
-                                "timeline-pad-selector"
-                            } else {
-                                "timeline-pattern-selector"
-                            },
-                        ),
-                state = sourceListState,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            ) {
-                items(sourceIndexes, key = { it }) { index ->
-                    val isPad = sourceMode == TimelineTool.DRAW_PAD
-                    val chipLabel = if (isPad) if (index < 16) "A${index + 1}" else "B${index - 15}" else "P${index + 1}"
-                    SourceChip(
-                        label = chipLabel,
-                        selected =
-                            if (isPad) {
-                                padIndex == index && tool == TimelineTool.DRAW_PAD
-                            } else {
-                                patternId == index && tool == TimelineTool.DRAW_PATTERN
-                            },
-                        accent = if (isPad) Secondary else Primary,
-                        modifier = Modifier
-                            .width(itemWidth)
-                            .testTag("timeline-source-chip-$chipLabel"),
-                        onPreviewStart = { if (isPad) onPadPreviewStart(index) },
-                        onPreviewEnd = { if (isPad) onPadPreviewEnd(index) },
-                    ) {
-                        if (isPad) onPadSelect(index) else onPatternSelect(index)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TimelineToolButton(
-    icon: ImageVector,
-    description: String,
-    tagLabel: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (selected) accent.copy(alpha = 0.18f) else SurfaceContainerLow)
-                .border(1.dp, if (selected) accent else OutlineVariant, RoundedCornerShape(RadiusSm))
-                .testTag(if (tagLabel == "Delete") "timeline-delete-tool-button" else "timeline-tool-$tagLabel")
-                .semantics { this.selected = selected }
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = if (selected) accent else OnSurface,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun HistoryButton(
-    icon: ImageVector,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, if (enabled) OutlineVariant else OutlineVariant.copy(alpha = 0.45f), RoundedCornerShape(RadiusSm))
-                .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = if (enabled) OnSurface else OnSurfaceVariant.copy(alpha = 0.45f),
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun TimelineSelectionToolbar(
-    selectedCount: Int,
-    onCopy: () -> Unit,
-    onPaste: () -> Unit,
-    onDuplicate: () -> Unit,
-    onMute: () -> Unit,
-    onDelete: () -> Unit,
-    onClear: () -> Unit,
-) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .background(SurfaceContainerHigh)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        Text("$selectedCount selected", color = Primary, style = CaptionSmall)
-        SelectionAction("Copy", onCopy)
-        SelectionAction("Paste", onPaste)
-        SelectionAction("Duplicate", onDuplicate)
-        SelectionAction("Mute", onMute)
-        SelectionAction("Delete", onDelete, StateRecording)
-        SelectionAction("Clear", onClear)
-    }
-}
-
-@Composable
-private fun SelectionAction(label: String, onClick: () -> Unit, color: Color = OnSurface) {
-    TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)) {
-        Text(label, color = color, style = CaptionSmall)
-    }
-}
-
-@Composable
-private fun TransportStrip(
-    transport: TransportState,
-    snap: TimelineViewModel.Snap,
-    zoom: Float,
-    compact: Boolean,
-    deletedClipCount: Int,
-    followPlayhead: Boolean,
-    onToggleLoop: () -> Unit,
-    onTogglePunch: () -> Unit,
-    onLoopStart: () -> Unit,
-    onLoopEnd: () -> Unit,
-    onResetLoop: () -> Unit,
-    onPunchIn: () -> Unit,
-    onPunchOut: () -> Unit,
-    onBpmChange: (Float) -> Unit,
-    onSwingChange: (Float) -> Unit,
-    onNudge: (Long) -> Unit,
-    onSnapChange: (TimelineViewModel.Snap) -> Unit,
-    onZoomChange: (Float) -> Unit,
-    onFollowPlayheadChange: (Boolean) -> Unit,
-    onRestoreDeleted: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(RadiusLg))
-                .background(SurfaceContainer)
-                .padding(horizontal = Spacing.md, vertical = Spacing.sm),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-    ) {
-        if (compact) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            ) {
-                TransportButton(
-                    label = if (transport.loopEnabled) "Loop: On" else "Loop: Off",
-                    active = transport.loopEnabled,
-                    activeColor = StateSolo,
-                    onClick = onToggleLoop,
-                    modifier = Modifier.size(width = 64.dp, height = 36.dp),
-                )
-                LabeledTinyButton("Start", onLoopStart, width = 46.dp)
-                LabeledTinyButton("End", onLoopEnd, width = 42.dp)
-                LabeledTinyButton("Reset", onResetLoop, width = 48.dp)
-                TransportButton(
-                    label = if (transport.punchEnabled) "Punch: On" else "Punch: Off",
-                    active = transport.punchEnabled,
-                    activeColor = Secondary,
-                    onClick = onTogglePunch,
-                    modifier = Modifier.size(width = 68.dp, height = 36.dp),
-                )
-                LabeledTinyButton("In", onPunchIn, width = 34.dp)
-                LabeledTinyButton("Out", onPunchOut, width = 38.dp)
-                NudgeArrow(Icons.Outlined.ChevronLeft) { onNudge(-snap.ticks) }
-                NudgeArrow(Icons.Outlined.ChevronRight) { onNudge(snap.ticks) }
-                SnapButton(snap, onSnapChange)
-                SwingButton(transport.swing, onSwingChange)
-                ZoomStepButton(Icons.Outlined.ZoomOut, "Zoom out") { onZoomChange(zoom - 0.2f) }
-                Text(
-                    "${(zoom * 100).toInt()}%",
-                    color = OnSurfaceVariant,
-                    style = CaptionSmall,
-                    modifier = Modifier.testTag("timeline-zoom-indicator"),
-                )
-                ZoomStepButton(Icons.Outlined.ZoomIn, "Zoom in") { onZoomChange(zoom + 0.2f) }
-                FollowPlayheadButton(followPlayhead, onFollowPlayheadChange)
-                RestoreTrashButton(deletedClipCount, onRestoreDeleted)
-            }
-            return@Column
-        }
-
-        // Row 1 — Loop & Punch groups. Horizontally scrollable so the clear
-        // text labels never clip on narrow screens.
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
-            TransportButton(
-                label = if (transport.loopEnabled) "Loop: On" else "Loop: Off",
-                active = transport.loopEnabled,
-                activeColor = StateSolo,
-                onClick = onToggleLoop,
-                modifier = Modifier.size(width = 64.dp, height = 36.dp),
-            )
-            LabeledTinyButton("Loop Start", onLoopStart, width = 64.dp)
-            LabeledTinyButton("Loop End", onLoopEnd, width = 58.dp)
-            LabeledTinyButton("Reset Loop", onResetLoop, width = 66.dp)
-
-            Spacer(Modifier.width(Spacing.md))
-
-            TransportButton(
-                label = if (transport.punchEnabled) "Punch: On" else "Punch: Off",
-                active = transport.punchEnabled,
-                activeColor = Secondary,
-                onClick = onTogglePunch,
-                modifier = Modifier.size(width = 68.dp, height = 36.dp),
-            )
-            LabeledTinyButton("Punch In", onPunchIn, width = 64.dp)
-            LabeledTinyButton("Punch Out", onPunchOut, width = 70.dp)
-        }
-
-        // Row 2 — Playhead nudge + grid controls. Position/BPM are shown in
-        // the always-visible persistent transport bar, so they are not duplicated here.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-        ) {
-            // Nudge playhead by one step. These call onNudge only;
-            // they never switch the active tab/screen.
-            NudgeArrow(Icons.Outlined.ChevronLeft) { onNudge(-snap.ticks) }
-            NudgeArrow(Icons.Outlined.ChevronRight) { onNudge(snap.ticks) }
-
-            Spacer(Modifier.weight(1f))
-
-            SnapButton(snap, onSnapChange)
-            SwingButton(transport.swing, onSwingChange)
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            ) {
-                Text(
-                    "${(zoom * 100).toInt()}%",
-                    color = OnSurfaceVariant,
-                    style = CaptionSmall,
-                    modifier = Modifier.testTag("timeline-zoom-indicator"),
-                )
-                ZoomStepButton(Icons.Outlined.ZoomOut, "Zoom out") { onZoomChange(zoom - 0.2f) }
-                ZoomStepButton(Icons.Outlined.ZoomIn, "Zoom in") { onZoomChange(zoom + 0.2f) }
-            }
-            FollowPlayheadButton(followPlayhead, onFollowPlayheadChange)
-            RestoreTrashButton(deletedClipCount, onRestoreDeleted)
-        }
-    }
-}
-
-@Composable
-private fun FollowPlayheadButton(
-    followPlayhead: Boolean,
-    onChange: (Boolean) -> Unit,
-) {
-    TransportButton(
-        label = if (followPlayhead) "Follow: On" else "Follow: Off",
-        active = followPlayhead,
-        activeColor = Primary,
-        onClick = { onChange(!followPlayhead) },
-        modifier = Modifier.size(width = 88.dp, height = 36.dp).testTag("timeline-follow-playhead"),
-    )
-}
-
-@Composable
-private fun SourceChip(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    modifier: Modifier = Modifier,
-    onPreviewStart: () -> Unit,
-    onPreviewEnd: () -> Unit,
-    onClick: () -> Unit,
-) {
-    val currentOnPreviewStart by rememberUpdatedState(onPreviewStart)
-    val currentOnPreviewEnd by rememberUpdatedState(onPreviewEnd)
-
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(RadiusSm))
-            .background(if (selected) accent.copy(alpha = 0.2f) else SurfaceContainerLow)
-            .border(1.dp, if (selected) accent else OutlineVariant, RoundedCornerShape(RadiusSm))
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    currentOnPreviewStart()
-                    try {
-                        do {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.firstOrNull { it.id == down.id }?.pressed == true
-                        } while (pressed)
-                    } finally {
-                        currentOnPreviewEnd()
-                    }
-                }
-            }
-            .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (selected) accent else OnSurface, style = LabelSmall)
-    }
-}
-
-@Composable
-private fun SnapButton(
-    snap: TimelineViewModel.Snap,
-    onSnapChange: (TimelineViewModel.Snap) -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .height(36.dp)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(Primary.copy(alpha = 0.08f))
-                .border(1.dp, Primary.copy(alpha = 0.55f), RoundedCornerShape(RadiusSm))
-                .testTag("timeline-snap-indicator")
-                .clickable {
-                    val values = TimelineViewModel.Snap.values()
-                    onSnapChange(values[(snap.ordinal + 1) % values.size])
-                }.padding(horizontal = Spacing.md),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("Snap ${snap.label}", color = Primary, style = LabelSmall)
-    }
-}
-
-@Composable
-private fun SwingButton(
-    swing: Float,
-    onSwingChange: (Float) -> Unit,
-) {
-    val next = when {
-        swing < 0.125f -> 0.25f
-        swing < 0.375f -> 0.5f
-        swing < 0.625f -> 0.75f
-        else -> 0f
-    }
-    Box(
-        modifier =
-            Modifier
-                .height(36.dp)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (swing > 0f) Secondary.copy(alpha = 0.14f) else SurfaceContainerLow)
-                .border(1.dp, if (swing > 0f) Secondary else OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable { onSwingChange(next) }
-                .padding(horizontal = Spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text("Swing ${(swing * 100).toInt()}%", color = if (swing > 0f) Secondary else OnSurfaceVariant, style = CaptionSmall)
-    }
-}
-
-@Composable
-private fun RestoreTrashButton(
-    deletedClipCount: Int,
-    onRestoreDeleted: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .height(36.dp)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(enabled = deletedClipCount > 0, onClick = onRestoreDeleted)
-                .padding(horizontal = Spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            Icon(Icons.Outlined.Delete, contentDescription = "Restore last deleted clip", modifier = Modifier.size(16.dp))
-            Text("Trash $deletedClipCount", color = if (deletedClipCount > 0) OnSurface else OnSurfaceVariant, style = CaptionSmall)
-        }
-    }
-}
-
-@Composable
-private fun TransportButton(
-    label: String,
-    active: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier =
-            modifier
-                .clip(RoundedCornerShape(RadiusMd))
-                .background(if (active) activeColor.copy(alpha = 0.25f) else SurfaceContainerLow)
-                .border(
-                    1.dp,
-                    if (active) activeColor else OutlineVariant,
-                    RoundedCornerShape(RadiusMd),
-                ).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color = if (active) activeColor else OnSurface,
-            style = LabelSmall,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun LabeledTinyButton(
-    label: String,
-    onClick: () -> Unit,
-    width: androidx.compose.ui.unit.Dp = 44.dp,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(width = width, height = 28.dp)
-                .clip(RoundedCornerShape(RadiusXs))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusXs))
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color = OnSurfaceVariant,
-            style = CaptionSmall,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun NudgeArrow(
-    icon: ImageVector,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = "Nudge playhead",
-            tint = OnSurface,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun ZoomStepButton(
-    icon: ImageVector,
-    description: String,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainerLow)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = OnSurface,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Track Header
 // ---------------------------------------------------------------------------
 
@@ -1872,46 +1276,58 @@ private fun TrackHeader(
     onSolo: () -> Unit,
     onArm: () -> Unit,
 ) {
+    val colors = SootTheme.colors
+    val trackHue = clipHue(index)
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .background(if (isSelected) Primary.copy(alpha = 0.12f) else Color.Transparent)
+                .background(if (isSelected) colors.amber.copy(alpha = 0.12f) else Color.Transparent)
                 .clickable { onSelect() }
-                .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
+                .padding(end = Spacing.xs, top = Spacing.xs, bottom = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
+        Box(
+            modifier =
+                Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(if (isSelected) trackHue else trackHue.copy(alpha = 0.55f)),
+        )
         Text(
             text = "${index + 1}",
-            color = if (isSelected) Primary else OnSurfaceVariant,
-            style = LabelSmall,
+            color = if (isSelected) colors.amber else colors.textSecondary,
+            style = MonoMedium,
             modifier = Modifier.width(16.dp),
         )
         Column(
             verticalArrangement = Arrangement.spacedBy(Spacing.xs),
             modifier = Modifier.weight(1f),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                TrackButton("M", state.mute, OnSurfaceVariant, OnPrimary, onMute, Modifier.size(22.dp))
-                TrackButton("S", state.solo, StateSolo, OnStateSolo, onSolo, Modifier.size(22.dp))
-                TrackButton("R", state.arm, StateRecording, OnStateRecording, onArm, Modifier.size(22.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                TrackButton("M", state.mute, colors.textSecondary, colors.soot0, onMute, Modifier.weight(1f).height(20.dp))
+                TrackButton("S", state.solo, colors.stateSolo, colors.onStateSolo, onSolo, Modifier.weight(1f).height(20.dp))
+                TrackButton("R", state.arm, colors.stateRecord, colors.onStateRecord, onArm, Modifier.weight(1f).height(20.dp))
             }
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(5.dp)
                         .clip(RoundedCornerShape(RadiusXs))
-                        .background(SurfaceContainerLow),
+                        .background(colors.soot0),
             ) {
                 Box(
                     modifier =
                         Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(state.level)
-                            .background(if (state.level > 0.9f) StateRecording else StateActive),
+                            .background(if (state.level > 0.9f) colors.stateRecord else colors.statePlay),
                 )
             }
         }
@@ -1927,21 +1343,22 @@ private fun TrackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
                 .clip(RoundedCornerShape(RadiusXs))
-                .background(if (active) activeColor else SurfaceContainerLow)
+                .background(if (active) activeColor else colors.soot0)
                 .border(
-                    1.dp,
-                    if (active) activeColor else OutlineVariant,
+                    BorderHairline,
+                    if (active) activeColor else colors.hairline,
                     RoundedCornerShape(RadiusXs),
                 ).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (active) onColor else OnSurfaceVariant,
+            color = if (active) onColor else colors.textSecondary,
             style = LabelSmall,
         )
     }
@@ -1958,17 +1375,18 @@ private fun TimelineRuler(
     lastVisibleBar: Int,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     val density = LocalDensity.current
     Box(modifier = modifier) {
         for (b in firstVisibleBar until lastVisibleBar) {
             Text(
                 text = "${b + 1}",
-                color = OnSurfaceVariant,
-                style = CaptionSmall,
+                color = colors.textSecondary,
+                style = MonoMedium,
                 modifier =
                     Modifier
                         .offset(x = with(density) { transform.tickToViewportPx(b * (PPQ * 4L)).toDp() })
-                        .padding(start = Spacing.xs, top = Spacing.sm),
+                        .padding(start = Spacing.xs, top = Spacing.xs),
             )
         }
     }
@@ -2031,18 +1449,19 @@ private fun ClipItem(
     onResizeEnd: () -> Unit,
     onResizeCancel: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     val density = LocalDensity.current
     val edgeTouchPx = with(density) { 20.dp.toPx() }
     val handleBandPx = with(density) { 24.dp.toPx() }
     val currentSelected by rememberUpdatedState(isSelected)
     val hue = clipBaseHue(clip)
-    val bg = if (clip.mute) hue.copy(alpha = 0.5f) else hue.copy(alpha = if (isDragging) 0.9f else 0.6f)
+    val bg = if (clip.mute) hue.copy(alpha = 0.25f) else hue.copy(alpha = if (isDragging) 0.85f else 0.52f)
     val edge =
         when {
-            isDragging -> Primary
-            isSelected -> Primary
-            clip.mute -> OnSurfaceVariant
-            clip is AudioClip -> Secondary
+            isDragging -> colors.amber
+            isSelected -> colors.amber
+            clip.mute -> colors.hairline
+            clip is AudioClip -> colors.signalTeal
             else -> hue
         }
     var dragMode by remember(clip.id) { mutableStateOf(ClipDragMode.MOVE) }
@@ -2106,7 +1525,7 @@ private fun ClipItem(
                         is PadClip -> "P${clip.padIndex + 1}"
                         is AudioClip -> clip.audioFilePath.substringAfterLast('/').take(12)
                     },
-                color = if (clip.mute) OnSurfaceVariant else OnSurface,
+                color = if (clip.mute) colors.textSecondary else colors.textPrimary,
                 style = CaptionSmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(Spacing.xs).align(Alignment.TopStart),
@@ -2120,7 +1539,7 @@ private fun ClipItem(
                     for (i in 0 until bars) {
                         val h = kotlin.math.abs((hash + i * 71) % 100) / 100f * size.height * 0.7f
                         drawRect(
-                            color = OnSurface.copy(alpha = 0.4f),
+                            color = colors.textPrimary.copy(alpha = 0.45f),
                             topLeft = Offset(i * w + 1f, (size.height - h) / 2),
                             size =
                                 androidx.compose.ui.geometry
@@ -2174,49 +1593,6 @@ private fun BoxScope.TimelineResizeHandle(
                 strokeWidth = 1.5.dp.toPx(),
             )
         }
-    }
-}
-
-@Composable
-private fun ClipContent(
-    clip: Clip,
-    pattern: Pattern?,
-    isGhost: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val hue = clipBaseHue(clip)
-    val bg =
-        if (clip.mute) {
-            hue.copy(alpha = 0.5f)
-        } else {
-            hue.copy(alpha = if (isGhost) 0.9f else 0.6f)
-        }
-    val edge =
-        when {
-            isGhost -> Primary
-            clip.mute -> OnSurfaceVariant
-            clip is AudioClip -> Secondary
-            else -> hue
-        }
-    Box(
-        modifier =
-            modifier
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(bg)
-                .border(1.dp, edge, RoundedCornerShape(RadiusSm)),
-    ) {
-        Text(
-            text =
-                when (clip) {
-                    is PatternClip -> pattern?.name ?: "P${clip.patternId + 1}"
-                    is PadClip -> "Pad ${clip.padIndex + 1}"
-                    is AudioClip -> clip.audioFilePath.substringAfterLast('/').take(12)
-                },
-            color = if (clip.mute) OnSurfaceVariant else OnSurface,
-            style = CaptionSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(Spacing.xs),
-        )
     }
 }
 

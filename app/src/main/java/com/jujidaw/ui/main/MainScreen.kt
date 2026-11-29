@@ -114,8 +114,8 @@ fun MainScreen(modifier: Modifier = Modifier) {
     val chromeHidden = selectedWorkspace == StudioWorkspace.ARRANGE && isTimelineFullscreen
     val timelineViewModel: TimelineViewModel = viewModel { TimelineViewModel() }
 
-    BackHandler(enabled = showUtilityDrawer) {
-        showUtilityDrawer = false
+    BackHandler(enabled = chromeHidden && !showUtilityDrawer) {
+        isTimelineFullscreen = false
     }
 
     Box(
@@ -173,7 +173,13 @@ fun MainScreen(modifier: Modifier = Modifier) {
                         .background(colors.soot0),
             ) {
                 when (selectedWorkspace) {
-                    StudioWorkspace.ARRANGE -> TimelineScreen(viewModel = timelineViewModel)
+                    StudioWorkspace.ARRANGE ->
+                        TimelineScreen(
+                            viewModel = timelineViewModel,
+                            isFullscreen = isTimelineFullscreen,
+                            suppressBackHandling = showUtilityDrawer || showFullHelp,
+                            onToggleFullscreen = { isTimelineFullscreen = !isTimelineFullscreen },
+                        )
                     StudioWorkspace.CREATE ->
                         CreateWorkspaceHost(
                             subMode = createSubMode,
@@ -219,6 +225,11 @@ fun MainScreen(modifier: Modifier = Modifier) {
                     .widthIn(max = 440.dp)
                     .fillMaxWidth(0.92f),
         )
+
+        // Registered after Scaffold/TimelineScreen so top-level utility drawer always wins LIFO Back priority.
+        BackHandler(enabled = showUtilityDrawer) {
+            showUtilityDrawer = false
+        }
 
         if (showFullHelp) {
             HelpScreen(onClose = { showFullHelp = false })
