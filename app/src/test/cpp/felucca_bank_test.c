@@ -28,9 +28,15 @@ typedef struct {
     int32_t (*sample_rate)(void);
     int32_t (*engine_count)(void);
     const char *(*engine_name)(int32_t);
+    const char *(*page_title)(int32_t, int32_t);
+    int32_t (*home_knob)(int32_t, int32_t);
     int32_t (*preset_count)(int32_t);
     const char *(*preset_name)(int32_t, int32_t);
+    int32_t (*preset_fx)(int32_t, int32_t, int32_t);
     const char *(*param_label)(int32_t, int32_t);
+    int32_t (*param_fmt)(int32_t, int32_t);
+    const char *(*param_enum_name)(int32_t, int32_t, int32_t);
+    const char *(*param_unit)(int32_t, int32_t);
     int32_t (*pmin)(int32_t, int32_t);
     int32_t (*pmax)(int32_t, int32_t);
     int32_t (*pdef)(int32_t, int32_t);
@@ -50,10 +56,11 @@ typedef struct {
 
 #define API(P, FS)                                                                               \
     {#FS, FS, P##bank_reset, P##sample_rate, P##engine_count, P##engine_name,                    \
-     P##engine_preset_count, P##engine_preset_name, P##param_label, P##param_min, P##param_max,  \
-     P##param_def, P##part_set_engine, P##part_get_engine, P##part_set_param, P##part_get_param, \
-     P##part_load_preset, P##part_note_on, P##part_note_off, P##part_all_off, P##part_render,     \
-     P##part_active_voices, P##part_voice_note, P##part_voice_gate}
+     P##engine_page_title, P##engine_home_knob, P##engine_preset_count, P##engine_preset_name,   \
+     P##engine_preset_fx, P##param_label, P##param_fmt, P##param_enum_name, P##param_unit,       \
+     P##param_min, P##param_max, P##param_def, P##part_set_engine, P##part_get_engine,           \
+     P##part_set_param, P##part_get_param, P##part_load_preset, P##part_note_on, P##part_note_off,\
+     P##part_all_off, P##part_render, P##part_active_voices, P##part_voice_note, P##part_voice_gate}
 
 static const api_t APIS[] = {API(fe44100_, 44100), API(fe48000_, 48000), API(fe96000_, 96000)};
 #define NAPI ((int)(sizeof APIS / sizeof APIS[0]))
@@ -108,6 +115,73 @@ static void test_engines_are_listed_in_order(const api_t *a)
     CHECK(a->engine_name(-1) == NULL);
     CHECK(a->preset_count(99) == 0);
     CHECK(a->param_label(0, FE_P_COUNT) == NULL);
+}
+
+static void test_metadata_descriptors(const api_t *a)
+{
+    int e, s, p;
+    for (e = 0; e < FE_ENGINE_COUNT; e++) {
+        CHECK(a->page_title(e, 0) != NULL);
+        CHECK(a->page_title(e, 1) != NULL);
+        CHECK(a->page_title(e, -1) == NULL);
+        CHECK(a->page_title(e, 2) == NULL);
+
+        for (s = 0; s < 4; s++) {
+            int32_t k = a->home_knob(e, s);
+            CHECK(k >= 0 && k < FE_P_COUNT);
+        }
+        CHECK(a->home_knob(e, -1) == -1);
+        CHECK(a->home_knob(e, 4) == -1);
+
+        for (p = 0; p < FE_P_COUNT; p++) {
+            int32_t fmt = a->param_fmt(e, p);
+            CHECK(fmt >= 0);
+            if (fmt == FE_FMT_ENUM) {
+                int32_t span = a->pmax(e, p) - a->pmin(e, p);
+                int32_t idx;
+                for (idx = 0; idx <= span; idx++)
+                    CHECK(a->param_enum_name(e, p, idx) != NULL);
+                CHECK(a->param_enum_name(e, p, -1) == NULL);
+                CHECK(a->param_enum_name(e, p, span + 1) == NULL);
+            } else {
+                CHECK(a->param_enum_name(e, p, 0) == NULL);
+            }
+        }
+        CHECK(a->param_fmt(e, -1) == -1);
+        CHECK(a->param_fmt(e, FE_P_COUNT) == -1);
+
+        for (p = 0; p < a->preset_count(e); p++) {
+            for (s = 0; s < 4; s++) {
+                int32_t fx = a->preset_fx(e, p, s);
+                CHECK(fx >= -1 && fx <= 127);
+            }
+            CHECK(a->preset_fx(e, p, -1) == -1);
+            CHECK(a->preset_fx(e, p, 4) == -1);
+        }
+        CHECK(a->preset_fx(e, a->preset_count(e), 0) == -1);
+    }
+
+    /* Spot-check known engine values against felucca_engine.h / eng_*.c */
+    CHECK(strcmp(a->page_title(FE_ENGINE_ANALOG, 0), "OSC") == 0);
+    CHECK(strcmp(a->page_title(FE_ENGINE_ANALOG, 1), "FLT") == 0);
+    CHECK(a->home_knob(FE_ENGINE_ANALOG, 0) == FE_P_E4);
+    CHECK(a->home_knob(FE_ENGINE_ANALOG, 2) == FE_P_ATK);
+    CHECK(a->param_fmt(FE_ENGINE_ANALOG, FE_P_E0) == FE_FMT_ENUM);
+    CHECK(strcmp(a->param_enum_name(FE_ENGINE_ANALOG, FE_P_E0, 0), "SAW") == 0);
+    CHECK(strcmp(a->param_enum_name(FE_ENGINE_ANALOG, FE_P_FTYPE, 2), "HP") == 0);
+    CHECK(strcmp(a->param_unit(FE_ENGINE_ANALOG, FE_P_E1), "ct") == 0);
+    CHECK(a->param_unit(FE_ENGINE_ANALOG, FE_P_E0) == NULL);
+    /* WHEEL FULL ORGAN preset 0: FX(0, 0, 10, 35) */
+    CHECK(a->preset_fx(FE_ENGINE_WHEEL, 0, 0) == 0);
+    CHECK(a->preset_fx(FE_ENGINE_WHEEL, 0, 2) == 10);
+    CHECK(a->preset_fx(FE_ENGINE_WHEEL, 0, 3) == 35);
+    /* Out-of-range engine */
+    CHECK(a->page_title(FE_ENGINE_COUNT, 0) == NULL);
+    CHECK(a->home_knob(-1, 0) == -1);
+    CHECK(a->param_fmt(-1, FE_P_E0) == -1);
+    CHECK(a->param_enum_name(-1, FE_P_E0, 0) == NULL);
+    CHECK(a->param_unit(-1, FE_P_E1) == NULL);
+    CHECK(a->preset_fx(-1, 0, 0) == -1);
 }
 
 static void test_note_on_makes_sound_for_every_engine(const api_t *a)
@@ -648,6 +722,7 @@ static const struct {
     test_fn fn;
 } TESTS[] = {
     {"engines_are_listed_in_order", test_engines_are_listed_in_order},
+    {"metadata_descriptors", test_metadata_descriptors},
     {"note_on_makes_sound_for_every_engine", test_note_on_makes_sound_for_every_engine},
     {"note_off_reaches_silence", test_note_off_reaches_silence},
     {"every_preset_releases", test_every_preset_releases},

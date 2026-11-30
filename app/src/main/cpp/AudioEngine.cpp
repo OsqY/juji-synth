@@ -42,6 +42,8 @@ void AudioEngine::init(double sampleRate) {
     sampler_->init(sampleRate);
     sampler_->setAudioEngine(this);
 
+    feluccaHost_.init(sampleRate);
+
     // Clear the per-pad synth pool; instances are created only when a pad
     // enters synth mode or receives a pad-synth parameter update.
     for (auto& synth : synthForPad_) {
@@ -67,6 +69,7 @@ void AudioEngine::init(double sampleRate) {
 void AudioEngine::panicAllAudio() {
     if (synthInstrument_) synthInstrument_->panic();
     if (sampler_) sampler_->panic();
+    feluccaHost_.panic();
     for (auto& synth : synthForPad_) {
         if (synth) synth->panic();
     }
@@ -126,6 +129,8 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         }
     }
 
+    const bool runFelucca = feluccaHost_.needsProcessing();
+
     for (int i = 0; i < numFrames; i++) {
         instrumentSources_.fill(0.0f);
         if (synthInstrument_) {
@@ -133,6 +138,9 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         }
         if (sampler_) {
             sampler_->processToTracks(instrumentSources_.data(), activeTracks);
+        }
+        if (runFelucca) {
+            feluccaHost_.processToTracks(instrumentSources_.data(), activeTracks);
         }
 
         // Determine if any channel is soloed

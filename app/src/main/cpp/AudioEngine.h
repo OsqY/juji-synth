@@ -16,6 +16,7 @@
 #include "Transport.h"
 #include "AudioClipPlayer.h"
 #include "Filter.h"
+#include "felucca/FeluccaSynthHost.h"
 #include <array>
 #include <memory>
 #include <vector>
@@ -147,6 +148,8 @@ public:
     MasterBus& getMasterBus() { return masterBus_; }
     SamplerInstrument& getSampler() { return *sampler_; }
     SynthInstrument& getSynth() { return *synthInstrument_; }
+    jujidaw::felucca::FeluccaSynthHost& getFelucca() { return feluccaHost_; }
+    const jujidaw::felucca::FeluccaSynthHost& getFelucca() const { return feluccaHost_; }
     float getMasterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
     AudioRecorder& getRecorder() { return recorder_; }
     TimeStretchWorker& getTimeStretchWorker() { return timeStretchWorker_; }
@@ -198,6 +201,7 @@ private:
     MasterBus masterBus_;
     std::unique_ptr<SynthInstrument> synthInstrument_;
     std::unique_ptr<SamplerInstrument> sampler_;
+    jujidaw::felucca::FeluccaSynthHost feluccaHost_;
     // Per-pad synth pool: lazily created SynthInstrument instances,
     // one per sampler pad (0..31). Pads in SYNTH mode route noteOn to these
     // instead of the shared channel-0 synth.

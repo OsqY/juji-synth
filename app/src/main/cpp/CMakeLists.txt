@@ -75,6 +75,8 @@ set(SOURCES
     Transport.cpp
     AudioClipPlayer.cpp
     JniBridge.cpp
+    felucca/FeluccaSynthHost.cpp
+    felucca/FeluccaJni.cpp
 )
 
 set(HEADERS
@@ -108,6 +110,9 @@ set(HEADERS
     SynthVoice.h
     SynthEngine.h
     SynthParams.h
+    felucca/SpscRing.h
+    felucca/FeluccaSynthHost.h
+    felucca/felucca_bank.h
 )
 
 add_library(jujisynth SHARED ${SOURCES} ${HEADERS})

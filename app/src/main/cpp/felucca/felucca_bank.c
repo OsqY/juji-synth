@@ -121,7 +121,15 @@ static drw_vc_t H_ZERO_DRW_V;   /* never written: all-zero (static storage) */
 static const int16_t H_PMIN[H_NHOSTP] = {0, 0, 0, 0, -64, 0, 0};
 static const int16_t H_PMAX[H_NHOSTP] = {127, 127, 127, 127, 63, 2, 1};
 static const int16_t H_PDEF[H_NHOSTP] = {0, 64, 127, 40, 0, 0, 0};
+static const int16_t H_PFMT[H_NHOSTP] = {
+    FE_FMT_TIME, FE_FMT_TIME, FE_FMT_PCT, FE_FMT_TIME, FE_FMT_INT, FE_FMT_ENUM, FE_FMT_ONOFF
+};
 static const char *const H_PLABEL[H_NHOSTP] = {"ATK", "DEC", "SUS", "REL", "FENV", "FTYPE", "MONO"};
+static const char *const H_FTYPE_NAMES[3] = {"LP", "BP", "HP"};
+
+typedef char h_fmt_enum_check[((int)F_INT == (int)FE_FMT_INT && (int)F_ENUM == (int)FE_FMT_ENUM &&
+                               (int)F_ONOFF == (int)FE_FMT_ONOFF &&
+                               (int)F_STEPS == (int)FE_FMT_STEPS) ? 1 : -1];
 
 /* round(10 ^ (v * 4 / 127)) milliseconds: 1 ms .. 10 s */
 static const uint16_t H_TIME_MS[128] = {
@@ -304,6 +312,22 @@ const char *FE_API(engine_name)(int32_t engine)
     return engine >= 0 && engine < FE_ENGINE_COUNT ? H_ENGINES[engine]->name : NULL;
 }
 
+const char *FE_API(engine_page_title)(int32_t engine, int32_t page)
+{
+    if (engine < 0 || engine >= FE_ENGINE_COUNT || page < 0 || page > 1)
+        return NULL;
+    return H_ENGINES[engine]->page_title[page];
+}
+
+int32_t FE_API(engine_home_knob)(int32_t engine, int32_t slot)
+{
+    int32_t p;
+    if (engine < 0 || engine >= FE_ENGINE_COUNT || slot < 0 || slot >= 4)
+        return -1;
+    p = (int32_t)H_ENGINES[engine]->knob[slot];
+    return (p >= 0 && p < P_COUNT) ? p : -1;
+}
+
 int32_t FE_API(engine_preset_count)(int32_t engine)
 {
     return engine >= 0 && engine < FE_ENGINE_COUNT ? (int32_t)H_ENGINES[engine]->npresets : 0;
@@ -316,11 +340,50 @@ const char *FE_API(engine_preset_name)(int32_t engine, int32_t preset)
     return H_ENGINES[engine]->presets[preset].name;
 }
 
+int32_t FE_API(engine_preset_fx)(int32_t engine, int32_t preset, int32_t slot)
+{
+    uint8_t v;
+    if (engine < 0 || engine >= FE_ENGINE_COUNT || preset < 0 ||
+        preset >= (int32_t)H_ENGINES[engine]->npresets || slot < 0 || slot >= 4)
+        return -1;
+    v = H_ENGINES[engine]->presets[preset].fx[slot];
+    return v > 0u ? (int32_t)(v - 1u) : -1;
+}
+
 const char *FE_API(param_label)(int32_t engine, int32_t p)
 {
     if (engine < 0 || engine >= FE_ENGINE_COUNT || p < 0 || p >= P_COUNT)
         return NULL;
     return p < H_NHOSTP ? H_PLABEL[p] : H_ENGINES[engine]->edit[p - P_E0].label;
+}
+
+int32_t FE_API(param_fmt)(int32_t engine, int32_t p)
+{
+    if (engine < 0 || engine >= FE_ENGINE_COUNT || p < 0 || p >= P_COUNT)
+        return -1;
+    return p < H_NHOSTP ? (int32_t)H_PFMT[p] : (int32_t)H_ENGINES[engine]->edit[p - P_E0].fmt;
+}
+
+const char *FE_API(param_enum_name)(int32_t engine, int32_t p, int32_t index)
+{
+    const param_desc_t *d;
+    if (engine < 0 || engine >= FE_ENGINE_COUNT || p < 0 || p >= P_COUNT || index < 0)
+        return NULL;
+    if (p == FE_P_FTYPE)
+        return index < 3 ? H_FTYPE_NAMES[index] : NULL;
+    if (p < H_NHOSTP)
+        return NULL;
+    d = &H_ENGINES[engine]->edit[p - P_E0];
+    if (d->fmt != F_ENUM || !d->names || index > (int32_t)(d->max - d->min))
+        return NULL;
+    return d->names[index];
+}
+
+const char *FE_API(param_unit)(int32_t engine, int32_t p)
+{
+    if (engine < 0 || engine >= FE_ENGINE_COUNT || p < H_NHOSTP || p >= P_COUNT)
+        return NULL;
+    return H_ENGINES[engine]->edit[p - P_E0].unit;
 }
 
 int32_t FE_API(param_min)(int32_t engine, int32_t p)
