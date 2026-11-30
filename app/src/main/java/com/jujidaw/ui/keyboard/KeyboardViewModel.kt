@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.ParamIds
+import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.TrackInstrumentKind
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -410,7 +412,11 @@ class KeyboardViewModel : ViewModel() {
     ) {
         when (val t = _uiState.value.target) {
             is KeyboardTarget.Synth -> {
-                SynthEngine.noteOn(note, velocity)
+                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
+                    FeluccaTrackSessionStore.noteOn(0, note, velocity)
+                } else {
+                    SynthEngine.noteOn(note, velocity)
+                }
             }
 
             is KeyboardTarget.SamplerA -> {
@@ -434,7 +440,11 @@ class KeyboardViewModel : ViewModel() {
     private fun sendNoteOff(note: Int) {
         when (val t = _uiState.value.target) {
             is KeyboardTarget.Synth -> {
-                SynthEngine.noteOff(note)
+                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
+                    FeluccaTrackSessionStore.noteOff(0, note)
+                } else {
+                    SynthEngine.noteOff(note)
+                }
             }
 
             is KeyboardTarget.SamplerA, is KeyboardTarget.SamplerB -> {

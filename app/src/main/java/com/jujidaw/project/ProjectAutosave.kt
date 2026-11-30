@@ -64,8 +64,9 @@ object ProjectAutosave {
     fun buildProjectFromEngine(
         name: String,
         tc: TransportController,
-    ): Project =
-        Project(
+    ): Project {
+        val (feluccaInstruments, feluccaStates) = FeluccaTrackSessionStore.snapshotPair()
+        return Project(
             name = name,
             bpm = tc.transportState.tempoBpm,
             timeSignature = tc.transportState.timeSignature,
@@ -82,7 +83,10 @@ object ProjectAutosave {
             // store is the bridge that keeps them available here.
             pads = normalizePads(PadSessionStore.snapshot()),
             padSynthStates = PadSynthSessionStore.snapshot(),
+            trackInstruments = feluccaInstruments,
+            trackFeluccaStates = feluccaStates,
         )
+    }
 
     /** Apply a [Project] to the live engine (BPM, patterns, arrangement, mixer, audio clips). */
     fun applyProjectToEngine(
@@ -108,6 +112,7 @@ object ProjectAutosave {
         applyMixerState(project.mixerState)
         JujiDawApp.instance.midiRouter.replaceMappings(project.midiMappings)
         applyTrackSynthStates(project.trackSynthStates)
+        FeluccaTrackSessionStore.restore(project.trackInstruments, project.trackFeluccaStates)
         for (clip in project.arrangement.clips) {
             if (clip is AudioClip) {
                 val full = ProjectPathPolicy.audioFile(projectsBase, clip.audioFilePath)

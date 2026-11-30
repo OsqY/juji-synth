@@ -359,6 +359,68 @@ void testZeroAllocationsOnAudioThreadPaths() {
     CHECK(after == before);
 }
 
+void testAudioPartForTrackLookupAndRebind() {
+    FeluccaSynthHost host;
+    host.init(48000.0);
+    CHECK(host.audioPartForTrack(-1) == -1);
+    CHECK(host.audioPartForTrack(0) == -1);
+    CHECK(host.audioPartForTrack(FeluccaSynthHost::kMaxTracks) == -1);
+
+    uint64_t h0 = host.acquirePart(2);
+    uint64_t h1 = host.acquirePart(5);
+    CHECK(h0 != 0 && h1 != 0);
+
+    {
+        AllocGuard guard;
+        host.prepareForBlock();
+        CHECK(host.audioPartForTrack(2) == 0);
+        CHECK(host.audioPartForTrack(5) == 1);
+        CHECK(host.audioPartForTrack(0) == -1);
+    }
+
+    // Rebinding part 0 from track 2 -> track 7 clears track 2 cleanly.
+    CHECK(host.bindTrack(h0, 7));
+    {
+        AllocGuard guard;
+        host.prepareForBlock();
+        CHECK(host.audioPartForTrack(2) == -1);
+        CHECK(host.audioPartForTrack(7) == 0);
+        CHECK(host.audioPartForTrack(5) == 1);
+
+        // Trigger audio-thread note on track 7 and verify it sounds on track 7 only.
+        host.noteOnFromAudioThread(0, 60, 127, 7);
+        float tracks[8]{};
+        double e7 = 0.0;
+        double eOther = 0.0;
+        for (int i = 0; i < 256; ++i) {
+            for (float& x : tracks) x = 0.0f;
+            host.processToTracks(tracks, 8);
+            e7 += static_cast<double>(tracks[7]) * tracks[7];
+            for (int t = 0; t < 8; ++t) {
+                if (t != 7) eOther += static_cast<double>(tracks[t]) * tracks[t];
+            }
+        }
+        CHECK(e7 > 0.01);
+        CHECK(eOther == 0.0);
+    }
+
+    // Stream restart preserves trackToPart_ mapping.
+    host.init(44100.0);
+    CHECK(host.audioPartForTrack(7) == 0);
+    CHECK(host.audioPartForTrack(5) == 1);
+
+    // Releasing part clears its track mapping.
+    host.releasePart(h0);
+    host.prepareForBlock();
+    CHECK(host.audioPartForTrack(7) == -1);
+    CHECK(host.audioPartForTrack(5) == 1);
+
+    // Panic preserves remaining active track mappings.
+    host.panic();
+    host.prepareForBlock();
+    CHECK(host.audioPartForTrack(5) == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -370,6 +432,7 @@ int main() {
     testEngineSwitchFadeSmoothness();
     testStreamRestartPreservesLeasesAndPatches();
     testZeroAllocationsOnAudioThreadPaths();
+    testAudioPartForTrackLookupAndRebind();
     std::printf("felucca_host_test: %d checks, %d failures (forbidden allocs=%llu)\n",
                 g_checks, g_fail,
                 static_cast<unsigned long long>(g_forbiddenAllocCount.load()));

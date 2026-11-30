@@ -106,11 +106,22 @@ void Transport::firePendingEvents(AudioEngine& engine, int64_t bufferStartSample
         switch (event.type) {
             case ScheduledEventType::NOTE_ON: {
                 int vel = static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f);
-                engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
+                const int feluccaPart = engine.getFelucca().audioPartForTrack(track);
+                if (feluccaPart >= 0) {
+                    engine.getFelucca().noteOnFromAudioThread(
+                        feluccaPart, event.data.noteEvent.note, vel, track);
+                } else {
+                    engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
+                }
                 break;
             }
             case ScheduledEventType::NOTE_OFF: {
-                engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
+                const int feluccaPart = engine.getFelucca().audioPartForTrack(track);
+                if (feluccaPart >= 0) {
+                    engine.getFelucca().noteOffFromAudioThread(feluccaPart, event.data.noteEvent.note);
+                } else {
+                    engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
+                }
                 break;
             }
             case ScheduledEventType::PAD_TRIGGER: {

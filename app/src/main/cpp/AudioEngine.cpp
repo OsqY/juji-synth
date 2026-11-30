@@ -112,6 +112,7 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         transport_.clearPendingEvents();
     }
     transport_.drainEvents(eventQueue_);
+    feluccaHost_.prepareForBlock();
     transport_.firePendingEvents(*this, sampleBeforeAdvance, numFrames);
 
     // Events can activate a previously unused row during this callback.

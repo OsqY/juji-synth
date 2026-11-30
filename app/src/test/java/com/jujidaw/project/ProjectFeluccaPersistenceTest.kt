@@ -1,0 +1,69 @@
+package com.jujidaw.project
+
+import com.jujidaw.audio.felucca.FeluccaEngine
+import com.jujidaw.audio.felucca.FeluccaParam
+import com.jujidaw.model.MidiTarget
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProjectFeluccaPersistenceTest {
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+        classDiscriminator = "type"
+    }
+
+    @Test
+    fun projectRoundTripsFeluccaTrackInstrumentsAndStates() {
+        val project = Project(
+            name = "FeluccaDemo",
+            trackInstruments = mapOf(
+                0 to TrackInstrumentKind.SUBTRACTIVE,
+                2 to TrackInstrumentKind.FELUCCA,
+                5 to TrackInstrumentKind.FELUCCA,
+            ),
+            trackFeluccaStates = mapOf(
+                2 to FeluccaTrackState(
+                    engine = FeluccaEngine.LOFI,
+                    presetIndex = 1,
+                    presetName = "WAVE BASS",
+                    params = mapOf(FeluccaParam.E2.nativeId to 0.35f, FeluccaParam.REL.nativeId to 0.8f),
+                ),
+                5 to FeluccaTrackState(
+                    engine = FeluccaEngine.PHASE,
+                    presetIndex = 0,
+                    presetName = "BRASS",
+                ),
+            ),
+        )
+
+        val encoded = json.encodeToString(project)
+        val decoded = json.decodeFromString<Project>(encoded)
+
+        assertEquals(project.trackInstruments, decoded.trackInstruments)
+        assertEquals(project.trackFeluccaStates, decoded.trackFeluccaStates)
+    }
+
+    @Test
+    fun legacyProjectJsonWithoutFeluccaFieldsDefaultsToSubtractive() {
+        val legacyJson = """{"name":"LegacySong","bpm":128.0}"""
+        val decoded = json.decodeFromString<Project>(legacyJson)
+
+        assertEquals("LegacySong", decoded.name)
+        assertTrue(decoded.trackInstruments.isEmpty())
+        assertTrue(decoded.trackFeluccaStates.isEmpty())
+    }
+
+    @Test
+    fun feluccaMidiTargetSerializesAndFormatsLabelCleanly() {
+        val target: MidiTarget = MidiTarget.FeluccaParamTarget(track = 2, paramId = FeluccaParam.E4.nativeId)
+        val encoded = json.encodeToString(target)
+        val decoded = json.decodeFromString<MidiTarget>(encoded)
+
+        assertEquals(target, decoded)
+        assertEquals("Track 3 Felucca P11", decoded.displayLabel)
+    }
+}

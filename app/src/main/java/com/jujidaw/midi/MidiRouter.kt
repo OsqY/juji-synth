@@ -1,11 +1,14 @@
 package com.jujidaw.midi
 
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.felucca.FeluccaParam
 import com.jujidaw.data.MidiMapping
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.ParamIds
+import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.MixerSessionStore
+import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.project.TrackSynthSessionStore
 import com.jujidaw.ui.keyboard.KeyboardTarget
 import kotlinx.coroutines.CoroutineScope
@@ -128,7 +131,11 @@ class MidiRouter(
         val t = keyboardTarget
         when (t) {
             is KeyboardTarget.Synth -> {
-                SynthEngine.noteOn(note, velocity)
+                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
+                    FeluccaTrackSessionStore.noteOn(0, note, velocity)
+                } else {
+                    SynthEngine.noteOn(note, velocity)
+                }
             }
 
             is KeyboardTarget.SamplerA -> {
@@ -154,7 +161,11 @@ class MidiRouter(
         val t = keyboardTarget
         when (t) {
             is KeyboardTarget.Synth -> {
-                SynthEngine.noteOff(note)
+                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
+                    FeluccaTrackSessionStore.noteOff(0, note)
+                } else {
+                    SynthEngine.noteOff(note)
+                }
             }
 
             is KeyboardTarget.SamplerA, is KeyboardTarget.SamplerB -> {
@@ -344,6 +355,11 @@ class MidiRouter(
             is MidiTarget.PerformFx -> {
                 // Perform FX are toggled through MixerViewModel;
                 // direct MIDI control is a future enhancement.
+            }
+
+            is MidiTarget.FeluccaParamTarget -> {
+                val param = FeluccaParam.fromNativeId(target.paramId) ?: return
+                FeluccaTrackSessionStore.setParam(target.track, param, value.coerceIn(0f, 1f))
             }
         }
     }

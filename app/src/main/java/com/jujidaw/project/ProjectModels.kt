@@ -1,5 +1,6 @@
 package com.jujidaw.project
 
+import com.jujidaw.audio.felucca.FeluccaEngine
 import com.jujidaw.data.MidiMapping
 import com.jujidaw.model.Arrangement
 import com.jujidaw.model.Pattern
@@ -151,4 +152,25 @@ data class Project(
     val pads: List<PadSettings> = emptyList(),
     /** Full independent synth snapshots for pads in synth mode, keyed 0..31. */
     val padSynthStates: Map<Int, SynthState> = emptyMap(),
+    /** Per-track instrument host assignment (missing keys default to [TrackInstrumentKind.SUBTRACTIVE]). */
+    val trackInstruments: Map<Int, TrackInstrumentKind> = emptyMap(),
+    /** Per-track Felucca engine, preset, and parameter overrides for tracks using [TrackInstrumentKind.FELUCCA]. */
+    val trackFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
+)
+
+/** Instrument host kind assigned to a mixer/timeline track (0..15). */
+@Serializable
+enum class TrackInstrumentKind {
+    SUBTRACTIVE,
+    FELUCCA,
+}
+
+/** Serializable snapshot of a track hosting a Felucca engine. */
+@Serializable
+data class FeluccaTrackState(
+    val engine: FeluccaEngine = FeluccaEngine.ANALOG,
+    val presetIndex: Int = 0,
+    val presetName: String = "",
+    /** Post-preset normalized parameter overrides keyed by `FeluccaParam.nativeId`. */
+    val params: Map<Int, Float> = emptyMap(),
 )

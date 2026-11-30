@@ -1,11 +1,13 @@
 package com.jujidaw.audio.felucca
 
+import kotlinx.serialization.Serializable
 import kotlin.math.floor
 
 /**
  * Six MIT-licensed synthesis engines from hugelton/Felucca-Engines.
  * `nativeId` matches `FE_ENGINE_*` in `felucca_bank.h`.
  */
+@Serializable
 enum class FeluccaEngine(val nativeId: Int, val displayName: String) {
     ANALOG(0, "ANALOG"),
     LOFI(1, "LOFI"),

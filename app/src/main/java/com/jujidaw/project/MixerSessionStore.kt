@@ -19,6 +19,17 @@ object MixerSessionStore {
         _state.update(transform)
     }
 
+    /** Atomically updates the store via CAS and returns `(previous, next)` snapshots. */
+    fun updateAndGetTransition(transform: (MixerState) -> MixerState): Pair<MixerState, MixerState> {
+        while (true) {
+            val prev = _state.value
+            val next = transform(prev)
+            if (_state.compareAndSet(prev, next)) {
+                return prev to next
+            }
+        }
+    }
+
     fun updateTrack(
         trackIndex: Int,
         transform: (TrackState) -> TrackState,

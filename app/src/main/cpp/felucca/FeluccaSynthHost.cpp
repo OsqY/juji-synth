@@ -42,6 +42,7 @@ FeluccaSynthHost::BankVTable FeluccaSynthHost::makeBankVTable(int32_t rate) noex
 }
 
 FeluccaSynthHost::FeluccaSynthHost() noexcept : bank_(makeBankVTable(48000)) {
+    trackToPart_.fill(-1);
     for (int p = 0; p < kMaxParts; ++p) {
         paramDirtyMask_[p].store(0u, std::memory_order_relaxed);
         for (int k = 0; k < FE_P_COUNT; ++k) {
@@ -88,6 +89,7 @@ void FeluccaSynthHost::init(double sampleRate) {
     pendingPanic_.store(false, std::memory_order_release);
     anySounding_.store(false, std::memory_order_release);
 
+    trackToPart_.fill(-1);
     for (int part = 0; part < kMaxParts; ++part) {
         paramDirtyMask_[part].store(0u, std::memory_order_release);
         auto& audio = audioParts_[part];
@@ -96,6 +98,9 @@ void FeluccaSynthHost::init(double sampleRate) {
         const auto& prod = producerParts_[part];
         if (prod.leased) {
             audio.trackIndex = prod.trackIndex;
+            if (isValidTrack(prod.trackIndex)) {
+                trackToPart_[prod.trackIndex] = static_cast<int8_t>(part);
+            }
             bank_.part_set_engine(part, prod.engineId);
             if (prod.lastPreset >= 0) {
                 bank_.part_load_preset(part, prod.lastPreset);
@@ -328,6 +333,7 @@ void FeluccaSynthHost::executePanic() noexcept {
             audioParts_[discarded.part].trackIndex = discarded.arg1;
         }
     }
+    trackToPart_.fill(-1);
     for (int part = 0; part < kMaxParts; ++part) {
         bank_.part_all_off(part, 1);
         auto& st = audioParts_[part];
@@ -340,6 +346,9 @@ void FeluccaSynthHost::executePanic() noexcept {
         st.lastOutput = 0.0f;
         st.fadeStart = 0.0f;
         st.fadeRemaining = 0;
+        if (isValidTrack(st.trackIndex)) {
+            trackToPart_[st.trackIndex] = static_cast<int8_t>(part);
+        }
     }
     anySounding_.store(false, std::memory_order_release);
 }
@@ -374,7 +383,13 @@ void FeluccaSynthHost::drainEvents() noexcept {
 
         switch (ev.type) {
             case EventType::BindTrack:
+                if (isValidTrack(st.trackIndex) && trackToPart_[st.trackIndex] == part) {
+                    trackToPart_[st.trackIndex] = -1;
+                }
                 st.trackIndex = ev.arg1;
+                if (isValidTrack(st.trackIndex)) {
+                    trackToPart_[st.trackIndex] = static_cast<int8_t>(part);
+                }
                 break;
 
             case EventType::SelectEngine:
@@ -485,6 +500,18 @@ float FeluccaSynthHost::renderPartSample(int part) noexcept {
     return sample;
 }
 
+void FeluccaSynthHost::prepareForBlock() noexcept {
+    if (pendingPanic_.exchange(false, std::memory_order_acq_rel)) {
+        executePanic();
+    }
+    drainEvents();
+}
+
+int FeluccaSynthHost::audioPartForTrack(int trackIndex) const noexcept {
+    if (!isValidTrack(trackIndex)) return -1;
+    return static_cast<int>(trackToPart_[trackIndex]);
+}
+
 float FeluccaSynthHost::process() {
     float out = 0.0f;
     processToTracks(&out, 1);
@@ -494,11 +521,7 @@ float FeluccaSynthHost::process() {
 void FeluccaSynthHost::processToTracks(float* outputs, int trackCount) noexcept {
     if (outputs == nullptr || trackCount <= 0) return;
 
-    if (pendingPanic_.exchange(false, std::memory_order_acq_rel)) {
-        executePanic();
-    }
-
-    drainEvents();
+    prepareForBlock();
 
     bool sounding = false;
     for (int part = 0; part < kMaxParts; ++part) {

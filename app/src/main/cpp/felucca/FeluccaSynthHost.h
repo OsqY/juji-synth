@@ -44,6 +44,10 @@ public:
     bool isActive() const override;
 
     // ---- Audio-thread / mixer integration ----
+    /** Drain pending panic and ring events once per audio buffer before Transport dispatches notes. */
+    void prepareForBlock() noexcept;
+    /** O(1) audio-thread lookup of the Felucca part bound to `trackIndex`, or -1 if none. */
+    int audioPartForTrack(int trackIndex) const noexcept;
     void processToTracks(float* outputs, int trackCount) noexcept;
     void noteOnFromAudioThread(int part, int note, int velocity, int trackIndex = -1) noexcept;
     void noteOffFromAudioThread(int part, int note) noexcept;
@@ -200,6 +204,7 @@ private:
 
     // Audio-thread-only rendering state
     std::array<AudioPartState, kMaxParts> audioParts_{};
+    std::array<int8_t, kMaxTracks> trackToPart_{};
     std::array<int32_t, FE_CTL> scratchBlock_{};
 };
 
