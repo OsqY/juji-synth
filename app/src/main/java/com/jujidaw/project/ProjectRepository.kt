@@ -239,34 +239,45 @@ class ProjectRepository(private val context: Context) {
      *
      * @return the project-relative file path on success.
      */
-    suspend fun importAudioClip(uri: Uri, projectName: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun importAudioClip(
+        uri: Uri,
+        projectName: String,
+        clipId: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val projectDir =
                 ProjectPathPolicy.projectDirectory(projectsDir, projectName)
                     ?: return@withContext Result.failure(IOException("Invalid project name"))
             val samplesDir = projectDir.resolve("samples").apply { mkdirs() }
-            val ext = context.contentResolver.getType(uri)?.let { type ->
-                when {
-                    type.contains("wav", ignoreCase = true) -> ".wav"
-                    type.contains("mp3", ignoreCase = true) -> ".mp3"
-                    type.contains("flac", ignoreCase = true) -> ".flac"
-                    type.contains("ogg", ignoreCase = true) -> ".ogg"
-                    type.contains("aiff", ignoreCase = true) -> ".aiff"
-                    else -> ".wav"
+            val mimeType = context.contentResolver.getType(uri).orEmpty()
+            val isWav = mimeType.contains("wav", ignoreCase = true)
+            val stamp = System.currentTimeMillis()
+            val outFile =
+                if (isWav) {
+                    File(samplesDir, "clip_${stamp}.wav").also { dest ->
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        } ?: return@withContext Result.failure(IOException("Cannot open content URI"))
+                    }
+                } else {
+                    File(samplesDir, "clip_${stamp}.wav").also { dest ->
+                        if (!AudioConverter.convertToWav(context, uri, dest.absolutePath)) {
+                            dest.delete()
+                            return@withContext Result.failure(IOException("Cannot decode audio format"))
+                        }
+                    }
                 }
-            } ?: ".wav"
 
-            val outFile = File(samplesDir, "clip_${System.currentTimeMillis()}$ext")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                outFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return@withContext Result.failure(IOException("Cannot open content URI"))
+            val resolvedClipId = clipId ?: outFile.nameWithoutExtension
+            if (!SynthEngine.loadAudioClip(resolvedClipId, outFile.absolutePath)) {
+                outFile.delete()
+                return@withContext Result.failure(IOException("Audio clip could not be loaded"))
+            }
 
-            // Notify the engine about the new audio clip.
-            SynthEngine.loadAudioClip(outFile.nameWithoutExtension, outFile.absolutePath)
-
-            Result.success(ProjectPathPolicy.relativeAudioPath(projectDir, outFile.absolutePath) ?: return@withContext Result.failure(IOException("Cannot normalize imported audio path")))
+            Result.success(
+                ProjectPathPolicy.relativeAudioPath(projectDir, outFile.absolutePath)
+                    ?: return@withContext Result.failure(IOException("Cannot normalize imported audio path")),
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }

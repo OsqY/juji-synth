@@ -39,7 +39,7 @@ double Filter::cutoffCoefficient(double normalizedCutoff) const {
 void Filter::recalcCoefficients() {
     targetF_ = cutoffCoefficient(cutoff_);
     effectiveF_ = targetF_;
-    const double q = 0.5 + 19.5 * resonance_;
+    const double q = 0.5 + 11.5 * resonance_;
     damping_ = 1.0 / q;
 }
 
@@ -53,13 +53,14 @@ void Filter::applyEnvelope(double envValue) {
 
 float Filter::process(float input) {
     f_ += (effectiveF_ - f_) * 0.1;
+    const double compInput = static_cast<double>(input) / (1.0 + 0.18 * resonance_);
     const double a1 = 1.0 / (1.0 + f_ * (f_ + damping_));
     const double a2 = f_ * a1;
     const double a3 = f_ * a2;
-    const double v3 = input - ic2eq_;
+    const double v3 = compInput - ic2eq_;
     const double band = a1 * ic1eq_ + a2 * v3;
     const double low = ic2eq_ + a2 * ic1eq_ + a3 * v3;
-    const double high = input - damping_ * band - low;
+    const double high = compInput - damping_ * band - low;
     ic1eq_ = 2.0 * band - ic1eq_;
     ic2eq_ = 2.0 * low - ic2eq_;
 

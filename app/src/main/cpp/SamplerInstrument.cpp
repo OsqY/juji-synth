@@ -135,7 +135,7 @@ void SamplerInstrument::releasePadInternal(int padIndex, int trackIndex, bool fr
     for (auto& voice : voices_) {
         if (voice.isActive() && voice.note == note && voice.trackIndex == trackIndex &&
             (triggerId == 0 || voice.triggerId == triggerId)) {
-            voice.stop();
+            voice.stop(triggerId != 0);
         }
     }
 }

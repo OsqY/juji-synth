@@ -176,7 +176,7 @@ class MixerViewModel : ViewModel() {
                 }
                 val rawMaster =
                     try {
-                        SynthEngine.getChannelLevel(16)
+                        SynthEngine.getMasterLevel()
                     } catch (_: Exception) {
                         0f
                     }

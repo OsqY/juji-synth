@@ -149,7 +149,10 @@ void Transport::firePendingEvents(AudioEngine& engine, int64_t bufferStartSample
                     cmd.track = static_cast<uint8_t>(track);
                     cmd.value = val;
                     switch (pi) {
-                        case AUTOMATION_FADER:  cmd.type = MixerCommandType::SetFader; break;
+                        case AUTOMATION_FADER:
+                            cmd.type = MixerCommandType::SetFader;
+                            cmd.value = -60.0f + std::clamp(val, 0.0f, 1.0f) * 72.0f;
+                            break;
                         case AUTOMATION_PAN:    cmd.type = MixerCommandType::SetPan; break;
                         case AUTOMATION_MUTE:   cmd.type = MixerCommandType::SetMute; cmd.booleanValue = val > 0.5f; break;
                         case AUTOMATION_SOLO:   cmd.type = MixerCommandType::SetSolo; cmd.booleanValue = val > 0.5f; break;

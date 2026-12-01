@@ -61,6 +61,8 @@ import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.AutomationPoint
+import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootFader
 import com.jujidaw.ui.components.SootToggle
@@ -122,6 +124,7 @@ fun MixerScreen(
     // Intentional non-delegated State<FloatArray> holder so peakLevel lambdas read values
     // strictly inside Canvas draw scope without triggering MixerScreen recomposition.
     val peakLevelsState = viewModel.peakLevels.collectAsStateWithLifecycle()
+    val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showPerformFx by rememberSaveable { mutableStateOf(false) }
@@ -191,8 +194,19 @@ fun MixerScreen(
                         key = { index -> index },
                     ) { index ->
                         val ch = state.channels[index]
+                        val roleLabel =
+                            when (trackInstruments[index] ?: TrackInstrumentKind.SUBTRACTIVE) {
+                                TrackInstrumentKind.FELUCCA -> "FELUCCA"
+                                TrackInstrumentKind.SUBTRACTIVE ->
+                                    when (index) {
+                                        0 -> "SYNTH"
+                                        1 -> "PADS"
+                                        else -> "TRK"
+                                    }
+                            }
                         ChannelStrip(
                             trackIndex = index,
+                            roleLabel = roleLabel,
                             channel = ch,
                             isSelected = state.selectedChannel == index,
                             midiLearnTarget = state.midiLearnTarget,
@@ -372,6 +386,7 @@ private fun MixerPillButton(
 @Composable
 private fun ChannelStrip(
     trackIndex: Int,
+    roleLabel: String,
     channel: ChannelState,
     isSelected: Boolean,
     midiLearnTarget: MidiTarget?,
@@ -422,10 +437,12 @@ private fun ChannelStrip(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "T${trackIndex + 1}",
+                text = "T${trackIndex + 1}·$roleLabel",
                 color = if (isSelected) colors.amber else colors.textPrimary,
                 style = LabelSmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             Text(
                 text = formatDb(channel.faderDb),

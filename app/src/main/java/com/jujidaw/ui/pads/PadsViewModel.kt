@@ -84,6 +84,7 @@ data class PadsUiState(
     val timeStretchBpm: String = "120",
     val timeStretchOriginalBpm: String = "120",
     val isTimeStretching: Boolean = false,
+    val fullVelocity: Boolean = false,
     val toastMessage: String? = null,
     val padParams: List<PadParams> = List(32) { PadParams() },
 )
@@ -279,15 +280,26 @@ class PadsViewModel :
         if (!current) showEditSheet()
     }
 
+    fun toggleFullVelocity() {
+        val next = !_uiState.value.fullVelocity
+        _uiState.update { it.copy(fullVelocity = next) }
+        showToast(if (next) "Full Velocity (127) ON" else "Touch Velocity ON")
+    }
+
     /**
-     * Pad touch down with Y-position for velocity.
+     * Pad touch down with Y-position for velocity (or fixed 127 when Full Velocity is enabled).
      * @param normalizedY 0.0 = top, 1.0 = bottom
      */
     fun onPadDown(
         padIndex: Int,
         normalizedY: Float,
     ) {
-        val velocity = ((1f - normalizedY.coerceIn(0f, 1f)) * 127).toInt().coerceIn(1, 127)
+        val velocity =
+            if (_uiState.value.fullVelocity) {
+                127
+            } else {
+                ((1f - normalizedY.coerceIn(0f, 1f)) * 127).toInt().coerceIn(1, 127)
+            }
         triggerPad(padIndex, velocity)
     }
 

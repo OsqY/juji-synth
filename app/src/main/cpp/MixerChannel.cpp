@@ -132,13 +132,13 @@ float MixerChannel::processInput(float input, float& sendA, float& sendB) {
     float left = 1.0f, right = 1.0f;
     panLaw(pan_, left, right);
 
-    // Mono-to-stereo panning then downmix to mono for the main path
-    float stereo = sample * linear;
-    float mainOut = stereo * 0.5f * (left + right);
+    // Mono-normalized pan sum so center (pan == 0) delivers true unity gain (1.0f)
+    float postFader = sample * linear;
+    float mainOut = postFader * 0.70710678f * (left + right);
 
-    // Sends are pre-fader (post-insert) for now
-    sendA = sample * sendALevel_;
-    sendB = sample * sendBLevel_;
+    // Post-fader sends: lowering fader to -inf dB silences wet sends as well
+    sendA = postFader * sendALevel_;
+    sendB = postFader * sendBLevel_;
 
     // Peak level: attack=immediate, decay=~10ms exponential decayFactor
     float absSample = std::abs(mainOut);

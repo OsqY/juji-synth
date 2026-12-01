@@ -113,11 +113,15 @@ float MasterBus::applyInserts(float sample) {
 }
 
 float MasterBus::limit(float sample) {
-    // Simple soft clip / brick-wall limiter
+    // Smooth soft-knee saturation above ~0.707 * threshold asymptotically capped at threshold
     float threshold = dbToLinear(limiterThreshold_);
-    if (sample > threshold) sample = threshold;
-    if (sample < -threshold) sample = -threshold;
-    return sample;
+    float knee = threshold * 0.707f;
+    float absS = std::abs(sample);
+    if (absS <= knee) return sample;
+    float excess = absS - knee;
+    float headroom = threshold - knee;
+    float shaped = knee + headroom * std::tanh(excess / std::max(headroom, 1e-5f));
+    return (sample < 0.0f) ? -shaped : shaped;
 }
 
 float MasterBus::dbToLinear(float db) {

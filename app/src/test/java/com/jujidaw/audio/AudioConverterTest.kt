@@ -1,5 +1,6 @@
 package com.jujidaw.audio
 
+import android.media.AudioFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -142,9 +143,8 @@ class AudioConverterTest {
             input.read(data, 0, data.size)
         }
 
-        // After downmix + peak normalization to -1 dBFS (target peak = 29127):
-        // Frame 0: avg(0x4000,0x4000)=0x4000 → normalized to near 29127
-        // Frame 1: avg(-0x4000,-0x4000)=-0x4000 → normalized to near -29127
+        // Default normalizePeak = false preserves original loudness/dynamics:
+        // Frame 0: avg(0x4000,0x4000)=0x4000 (16384), Frame 1: -0x4000 (-16384)
         val frame0 =
             ByteBuffer
                 .wrap(data, 0, 2)
@@ -157,9 +157,52 @@ class AudioConverterTest {
                 .order(ByteOrder.LITTLE_ENDIAN)
                 .short
                 .toInt()
-        assertTrue("Frame 0 should be normalized near -1 dBFS ($frame0)", frame0 >= 29000 && frame0 <= 30000)
-        assertTrue("Frame 1 should be normalized near -1 dBFS ($frame1)", frame1 <= -29000 && frame1 >= -30000)
+        assertEquals("Frame 0 should preserve exact 0x4000 amplitude", 0x4000, frame0)
+        assertEquals("Frame 1 should preserve exact -0x4000 amplitude", -0x4000, frame1)
+
+        // Explicit normalizePeak = true boosts toward -1 dBFS (29127)
+        AudioConverter.writeWavFile(pcmData, sampleRate = 44100, channels = 2, path = outFile.absolutePath, normalizePeak = true)
+        val boostedData = ByteArray(outFile.length().toInt() - 44)
+        outFile.inputStream().use { input ->
+            input.skip(44)
+            input.read(boostedData, 0, boostedData.size)
+        }
+        val boosted0 = ByteBuffer.wrap(boostedData, 0, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
+        assertTrue("Optional normalizePeak should boost near -1 dBFS ($boosted0)", boosted0 in 29000..30000)
 
         outFile.delete()
+    }
+
+    @Test
+    fun convertPcmToInt16Le_decodesFloat24BitAnd32BitAccurately() {
+        // Float32 LE: +0.5f, -1.0f, NaN (must clamp safely)
+        val floatBytes = ByteArray(12)
+        ByteBuffer.wrap(floatBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0.5f)
+            putFloat(-1.0f)
+            putFloat(Float.NaN)
+        }
+        val fromFloat = AudioConverter.convertPcmToInt16Le(floatBytes, AudioFormat.ENCODING_PCM_FLOAT)
+        val floatBuf = ByteBuffer.wrap(fromFloat).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(16384, floatBuf.short.toInt())
+        assertEquals(-32767, floatBuf.short.toInt())
+        assertEquals(0, floatBuf.short.toInt())
+
+        // 24-bit packed LE: 0x400000 (+0.5), 0x800000 (-1.0)
+        val pcm24 =
+            byteArrayOf(
+                0x00, 0x00, 0x40,
+                0x00, 0x00, 0x80.toByte(),
+            )
+        val from24 = AudioConverter.convertPcmToInt16Le(pcm24, AudioFormat.ENCODING_PCM_24BIT_PACKED)
+        val buf24 = ByteBuffer.wrap(from24).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0x4000, buf24.short.toInt())
+        assertEquals(-32768, buf24.short.toInt())
+
+        // 32-bit int LE: 0x20000000 (+0.25)
+        val pcm32 = byteArrayOf(0x00, 0x00, 0x00, 0x20)
+        val from32 = AudioConverter.convertPcmToInt16Le(pcm32, AudioFormat.ENCODING_PCM_32BIT)
+        val buf32 = ByteBuffer.wrap(from32).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0x2000, buf32.short.toInt())
     }
 }

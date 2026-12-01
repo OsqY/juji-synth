@@ -151,7 +151,9 @@ fun PadsScreen(
             PadsToolbar(
                 currentBank = state.currentBank,
                 selectedPad = state.selectedPad,
+                fullVelocity = state.fullVelocity,
                 onBankChange = viewModel::setBank,
+                onToggleFullVelocity = viewModel::toggleFullVelocity,
                 toolsVisible = showEditTools,
                 onToggleTools = { showEditTools = !showEditTools },
             )
@@ -259,7 +261,9 @@ fun PadsScreen(
 private fun PadsToolbar(
     currentBank: Int,
     selectedPad: Int,
+    fullVelocity: Boolean,
     onBankChange: (Int) -> Unit,
+    onToggleFullVelocity: () -> Unit,
     toolsVisible: Boolean,
     onToggleTools: () -> Unit,
 ) {
@@ -300,13 +304,25 @@ private fun PadsToolbar(
             style = MonoLarge,
         )
 
-        ToolbarButton(
-            icon = Icons.Outlined.Tune,
-            contentDescription = if (toolsVisible) "Hide pad tools" else "Show pad tools",
-            onClick = onToggleTools,
-            active = toolsVisible,
-            modifier = Modifier.testTag("pads-tools-toggle"),
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BankButton(
+                label = "127",
+                selected = fullVelocity,
+                accentColor = colors.amber,
+                onClick = onToggleFullVelocity,
+                modifier = Modifier.testTag("pads-full-vel"),
+            )
+            ToolbarButton(
+                icon = Icons.Outlined.Tune,
+                contentDescription = if (toolsVisible) "Hide pad tools" else "Show pad tools",
+                onClick = onToggleTools,
+                active = toolsVisible,
+                modifier = Modifier.testTag("pads-tools-toggle"),
+            )
+        }
     }
 }
 

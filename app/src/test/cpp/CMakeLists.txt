@@ -43,6 +43,64 @@ if(FELUCCA_SANITIZE)
 endif()
 add_test(NAME felucca_host COMMAND felucca_host_test)
 
+set(SOUNDTOUCH_HOST_DIR ${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/soundtouch)
+add_library(soundtouch_host STATIC
+    ${SOUNDTOUCH_HOST_DIR}/source/AAFilter.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/BPMDetect.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/FIFOSampleBuffer.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/FIRFilter.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/InterpolateCubic.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/InterpolateLinear.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/InterpolateShannon.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/PeakFinder.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/RateTransposer.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/SoundTouch.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/TDStretch.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/cpu_detect_x86.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/mmx_optimized.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/sse_optimized.cpp
+)
+target_include_directories(soundtouch_host PUBLIC
+    ${SOUNDTOUCH_HOST_DIR}/include
+    ${SOUNDTOUCH_HOST_DIR}/source
+)
+target_compile_definitions(soundtouch_host PRIVATE SOUNDTOUCH_FLOAT_SAMPLES)
+target_compile_options(soundtouch_host PRIVATE -Wno-unused-parameter)
+set_target_properties(soundtouch_host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+add_executable(juji_dsp_host_test
+    SynthVoiceGainTest.cpp
+    ../../main/cpp/SynthVoice.cpp
+    ../../main/cpp/SynthInstrument.cpp
+    ../../main/cpp/Oscillator.cpp
+    ../../main/cpp/Filter.cpp
+    ../../main/cpp/Envelope.cpp
+    ../../main/cpp/LFO.cpp
+    ../../main/cpp/ModulationMatrix.cpp
+    ../../main/cpp/Sequencer.cpp
+    ../../main/cpp/Reverb.cpp
+    ../../main/cpp/Delay.cpp
+    ../../main/cpp/Distortion.cpp
+    ../../main/cpp/Chorus.cpp
+    ../../main/cpp/SamplerVoice.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/MixerChannel.cpp
+    ../../main/cpp/MasterBus.cpp
+    ../../main/cpp/AudioClipPlayer.cpp
+)
+target_include_directories(juji_dsp_host_test PRIVATE ../../main/cpp)
+target_link_libraries(juji_dsp_host_test PRIVATE soundtouch_host)
+set_target_properties(juji_dsp_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(juji_dsp_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(juji_dsp_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(juji_dsp_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME juji_dsp_host COMMAND juji_dsp_host_test)
+
 foreach(RATE 44100 48000 96000)
     add_test(NAME no_heap_or_io_symbols_${RATE}
         COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_no_heap_symbols.sh $<TARGET_FILE:felucca_${RATE}>)

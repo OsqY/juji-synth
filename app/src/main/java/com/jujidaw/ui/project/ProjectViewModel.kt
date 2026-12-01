@@ -366,11 +366,12 @@ class ProjectViewModel(
         }
         viewModelScope.launch {
             val repo = repository ?: return@launch
-            repo.importAudioClip(uri, projectName)
+            val clipId = "clip_${System.nanoTime()}"
+            repo.importAudioClip(uri, projectName, clipId = clipId)
                 .onSuccess { relativePath ->
                     val tick = transportController.transportState.position.toTicks()
                     val clip = AudioClip(
-                        id = "clip_${System.nanoTime()}",
+                        id = clipId,
                         trackIndex = _uiState.value.recordingTrackIndex,
                         startTick = tick,
                         durationTicks = PPQ * 4L,

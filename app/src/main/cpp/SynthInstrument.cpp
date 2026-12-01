@@ -90,19 +90,15 @@ void SynthInstrument::processToTracks(float* outputs, int trackCount) {
 
     const int usableTrackCount = std::min(trackCount, MAX_ROUTING_TRACKS);
     std::array<float, MAX_ROUTING_TRACKS> dryOutputs{};
-    bool hasActiveVoice = false;
+    constexpr float kPolyHeadroom = 0.5f;
     for (int v = 0; v < MAX_VOICES; v++) {
         if (!voiceActive_[v]) continue;
-        float sample = voices_[v].process();
+        float sample = voices_[v].process() * kPolyHeadroom;
         int track = voices_[v].trackIndex;
         if (track >= 0 && track < usableTrackCount) {
             dryOutputs[track] += sample;
         }
-        hasActiveVoice = true;
     }
-
-    noiseSmooth_ += (((noiseLevel_ > 0.001f && hasActiveVoice) ? noiseLevel_ : 0.0f)
-        - noiseSmooth_) * 0.02f;
 
     int effectsTrack = std::clamp(lastEffectsTrack_, 0, std::max(usableTrackCount - 1, 0));
     float largestDrySignal = 0.0f;
@@ -117,7 +113,6 @@ void SynthInstrument::processToTracks(float* outputs, int trackCount) {
 
     // The synth owns one shared effects chain. Preserve that behavior while
     // returning its wet signal to the timeline row producing the sound.
-    dryOutputs[effectsTrack] += generateNoise() * noiseSmooth_;
     float drySum = 0.0f;
     for (int track = 0; track < usableTrackCount; ++track) {
         drySum += dryOutputs[track];
@@ -179,17 +174,11 @@ float SynthInstrument::processSynthSample() {
     }
 
     float sample = 0.0f;
+    constexpr float kPolyHeadroom = 0.5f;
     for (int v = 0; v < MAX_VOICES; v++) {
         if (voiceActive_[v]) {
-            sample += voices_[v].process();
+            sample += voices_[v].process() * kPolyHeadroom;
         }
-    }
-
-    float noiseTarget = (noiseLevel_ > 0.001f && activeVoiceCount_.load(std::memory_order_relaxed) > 0)
-        ? noiseLevel_ : 0.0f;
-    noiseSmooth_ += (noiseTarget - noiseSmooth_) * 0.02f;
-    if (noiseSmooth_ > 0.001f) {
-        sample += generateNoise() * noiseSmooth_;
     }
 
     if (!currentParams_.effects.bypass) {
@@ -274,9 +263,11 @@ void SynthInstrument::handleNoteOn(int midiNote, int velocity, int trackIndex, u
         voices_[voiceIdx].setFilterCutoff(currentParams_.filter.cutoff);
         voices_[voiceIdx].setFilterResonance(currentParams_.filter.resonance);
         voices_[voiceIdx].setFilterMode(currentParams_.filter.mode);
+        voices_[voiceIdx].setFilterEnvAmount(currentParams_.filter.envelopeAmount);
         voices_[voiceIdx].setOscMix(oscMix_);
         voices_[voiceIdx].setOscSyncEnabled(oscSync_);
         voices_[voiceIdx].setSubOscLevel(subOscLevel_);
+        voices_[voiceIdx].setNoiseLevel(noiseLevel_);
         voices_[voiceIdx].setModWheel(modWheel_);
         voices_[voiceIdx].setPitchBend(pitchBend_);
 
@@ -604,9 +595,11 @@ void SynthInstrument::applyModulationMatrix() {
             voices_[i].setFilterCutoff(p.filter.cutoff);
             voices_[i].setFilterResonance(p.filter.resonance);
             voices_[i].setFilterMode(p.filter.mode);
+            voices_[i].setFilterEnvAmount(p.filter.envelopeAmount);
             voices_[i].setOscMix(oscMix_);
             voices_[i].setOscSyncEnabled(oscSync_);
-            voices_[i].setSubOscLevel(subOscLevel_);
+            voices_[i].setSubOscLevel(p.oscillators.subOscLevel);
+            voices_[i].setNoiseLevel(p.oscillators.noiseLevel);
             voices_[i].setModWheel(modWheel_);
         }
     }
@@ -666,17 +659,6 @@ void SynthInstrument::syncVoiceActiveStates() {
     }
 }
 
-float SynthInstrument::generateNoise() {
-    // xorshift64* with thread-local state — deterministic, re-entrant, no shared global.
-    thread_local uint64_t state = 123456789;
-    state ^= state << 13;
-    state ^= state >> 7;
-    state ^= state << 17;
-    // Upper 23 bits of the state → float in [0, 1) → map to [-1, 1]
-    const float val = static_cast<float>((state >> 8) & 0x7FFFFF) / 8388607.0f;
-    return val * 2.0f - 1.0f;
-}
-
 namespace {
 
 inline void addIfFinite(float& dst, float offset) {
@@ -700,11 +682,14 @@ void SynthInstrument::processBlockAutomation() {
         return;
     }
     // Read snapshot with sequence lock. Retry if the writer was mid-update.
-    SynthAutomation local;
-    uint32_t gen0, gen1;
+    SynthAutomation local{};
+    uint32_t gen0 = 0, gen1 = 1;
     do {
         gen0 = automationGen_.load(std::memory_order_acquire);
-        if (gen0 & 1u) continue; // writer in progress
+        if (gen0 & 1u) {
+            gen1 = gen0 ^ 1u;
+            continue; // writer in progress
+        }
         std::memcpy(&local, &blockAutomation_, sizeof(SynthAutomation));
         gen1 = automationGen_.load(std::memory_order_acquire);
     } while (gen0 != gen1);

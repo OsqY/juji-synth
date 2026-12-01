@@ -38,7 +38,7 @@ struct SamplerVoice {
 
     void init(double sr);
     void start(const SampleBuffer* buf, int midiNote, int vel);
-    void stop();
+    void stop(bool force = false);
     void reset();
 
     // Process one sample. Returns mono output.

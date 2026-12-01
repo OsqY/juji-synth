@@ -1,25 +1,28 @@
 package com.jujidaw.audio
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.roundToInt
 
 /**
  * Converts any audio URI (MP3, AAC, FLAC, WAV, etc.) to a 16-bit PCM WAV file
  * that the C++ engine's [SampleBuffer.loadFromWav] can read.
  *
- * Uses [MediaExtractor] + [MediaCodec] to decode the source to PCM, then
- * writes a standard RIFF/WAVE header.
+ * Uses [MediaExtractor] + [MediaCodec] to decode the source to PCM (tracking
+ * runtime [MediaCodec.INFO_OUTPUT_FORMAT_CHANGED] and PCM encoding), then
+ * writes a standard RIFF/WAVE header without altering sample dynamics.
  */
 object AudioConverter {
     /**
-     * Decode [uri] to a 16-bit mono WAV file at [targetPath].
+     * Decode [uri] to a 16-bit WAV file at [targetPath].
      * Returns true on success, false with logged reason on failure.
      */
     fun convertToWav(
@@ -33,7 +36,6 @@ object AudioConverter {
                     setDataSource(context, uri, null)
                 }
 
-            // Find the first audio track
             var trackIndex = -1
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
@@ -52,13 +54,40 @@ object AudioConverter {
             val inputFormat = extractor.getTrackFormat(trackIndex)
             val mime = inputFormat.getString(MediaFormat.KEY_MIME) ?: "audio/raw"
 
+            var sampleRate =
+                if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                } else {
+                    44100
+                }
+            var channelCount =
+                if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else {
+                    1
+                }
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+
+            fun updateFromOutputFormat(fmt: MediaFormat) {
+                if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    sampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 192000)
+                }
+                if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    channelCount = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                }
+                if (fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    pcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                }
+            }
+
             val decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(inputFormat, null, null, 0)
             decoder.start()
 
             val bufferInfo = MediaCodec.BufferInfo()
-            val pcmData = mutableListOf<Byte>()
+            val pcmStream = ByteArrayOutputStream(65536)
             var isInputEOS = false
+            var formatCaptured = false
 
             while (true) {
                 if (!isInputEOS) {
@@ -77,17 +106,29 @@ object AudioConverter {
                 }
 
                 val outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
-                if (outputIndex >= 0) {
-                    val outputBuf = decoder.getOutputBuffer(outputIndex)!!
-                    val chunk = ByteArray(bufferInfo.size)
-                    outputBuf.position(bufferInfo.offset)
-                    outputBuf.get(chunk)
-                    pcmData.addAll(chunk.toList())
+                when {
+                    outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        updateFromOutputFormat(decoder.outputFormat)
+                        formatCaptured = true
+                    }
+                    outputIndex >= 0 -> {
+                        if (!formatCaptured) {
+                            runCatching { updateFromOutputFormat(decoder.outputFormat) }
+                            formatCaptured = true
+                        }
+                        if (bufferInfo.size > 0) {
+                            val outputBuf = decoder.getOutputBuffer(outputIndex)!!
+                            val chunk = ByteArray(bufferInfo.size)
+                            outputBuf.position(bufferInfo.offset)
+                            outputBuf.get(chunk)
+                            val chunk16 = convertPcmToInt16Le(chunk, pcmEncoding)
+                            pcmStream.write(chunk16)
+                        }
+                        decoder.releaseOutputBuffer(outputIndex, false)
 
-                    decoder.releaseOutputBuffer(outputIndex, false)
-
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        break
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            break
+                        }
                     }
                 }
             }
@@ -96,15 +137,17 @@ object AudioConverter {
             decoder.release()
             extractor.release()
 
-            // Write WAV: 16-bit mono at whatever sample rate the decoder gave
-            val sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE, 44100)
-            val channelCount = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 1)
-            writeWavFile(pcmData.toByteArray(), sampleRate, channelCount, targetPath)
+            writeWavFile(
+                pcmData = pcmStream.toByteArray(),
+                sampleRate = sampleRate,
+                channels = channelCount,
+                path = targetPath,
+                normalizePeak = false,
+            )
             android.util.Log.i(
                 "JujiDaw",
-                "AudioConverter: converted URI -> WAV ($sampleRate Hz, $channelCount ch, ${pcmData.size} bytes)",
+                "AudioConverter: converted URI -> WAV ($sampleRate Hz, $channelCount ch, enc=$pcmEncoding, ${pcmStream.size()} bytes)",
             )
-
             true
         } catch (e: Exception) {
             android.util.Log.e("JujiDaw", "AudioConverter: error converting $uri", e)
@@ -113,22 +156,73 @@ object AudioConverter {
     }
 
     /**
-     * Write a 16-bit mono WAV. For stereo input, downmix to mono FIRST
-     * so the RIFF/WAVE header fields match the actual data on disk.
-     * Visible as [internal] so JVM unit tests can exercise it directly.
+     * Converts raw little-endian MediaCodec PCM frames (`ENCODING_PCM_16BIT`,
+     * `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, or `ENCODING_PCM_32BIT`)
+     * into signed 16-bit LE PCM bytes without changing timing or pitch.
+     */
+    internal fun convertPcmToInt16Le(
+        rawBytes: ByteArray,
+        pcmEncoding: Int,
+    ): ByteArray {
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val sampleCount = rawBytes.size / 4
+                val inBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+                val out = ByteArray(sampleCount * 2)
+                for (i in 0 until sampleCount) {
+                    val f = inBuf.float
+                    val scaled =
+                        if (f.isFinite()) {
+                            (f.coerceIn(-1f, 1f) * Short.MAX_VALUE.toFloat()).roundToInt()
+                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        } else {
+                            0
+                        }
+                    out[i * 2] = (scaled and 0xFF).toByte()
+                    out[i * 2 + 1] = ((scaled shr 8) and 0xFF).toByte()
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val sampleCount = rawBytes.size / 3
+                val out = ByteArray(sampleCount * 2)
+                for (i in 0 until sampleCount) {
+                    // Upper 16 bits of 24-bit signed little-endian sample are bytes [1..2].
+                    out[i * 2] = rawBytes[i * 3 + 1]
+                    out[i * 2 + 1] = rawBytes[i * 3 + 2]
+                }
+                out
+            }
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                val sampleCount = rawBytes.size / 4
+                val out = ByteArray(sampleCount * 2)
+                for (i in 0 until sampleCount) {
+                    // Upper 16 bits of 32-bit signed little-endian sample are bytes [2..3].
+                    out[i * 2] = rawBytes[i * 4 + 2]
+                    out[i * 2 + 1] = rawBytes[i * 4 + 3]
+                }
+                out
+            }
+            else -> rawBytes // ENCODING_PCM_16BIT
+        }
+    }
+
+    /**
+     * Write a 16-bit mono WAV. Multi-channel input is averaged to mono before writing
+     * the RIFF/WAVE header. Set [normalizePeak] to true only if explicit -1 dBFS gain boost is desired.
      */
     internal fun writeWavFile(
         pcmData: ByteArray,
         sampleRate: Int,
         channels: Int,
         path: String,
+        normalizePeak: Boolean = false,
     ) {
-        // ── Downmix to mono before writing the header ──
         val monoData: ByteArray =
-            if (channels == 1) {
+            if (channels <= 1) {
                 pcmData
             } else {
-                val frameSize = channels * 2 // 16-bit per channel
+                val frameSize = channels * 2
                 val frameCount = pcmData.size / frameSize
                 val downmixed = ByteArray(frameCount * 2)
                 for (f in 0 until frameCount) {
@@ -149,15 +243,13 @@ object AudioConverter {
                 downmixed
             }
 
-        // ── Peak normalize to -1 dBFS (prevents imported samples sounding too quiet) ──
-        val normalizedData = normalizeMonoInt16(monoData)
+        val finalData = if (normalizePeak) normalizeMonoInt16(monoData) else monoData
 
-        // ── Write header (mono fields) then data ──
         FileOutputStream(path).use { out ->
-            val dataSize = normalizedData.size
+            val dataSize = finalData.size
             val fileSize = 36 + dataSize
-            val byteRate = sampleRate * 1 * 2 // 16-bit mono
-            val blockAlign = 1 * 2 // mono
+            val byteRate = sampleRate * 1 * 2
+            val blockAlign = 1 * 2
 
             val header =
                 ByteBuffer.allocate(44).apply {
@@ -166,30 +258,25 @@ object AudioConverter {
                     putInt(fileSize)
                     put("WAVE".toByteArray())
                     put("fmt ".toByteArray())
-                    putInt(16) // subchunk1 size (PCM)
-                    putShort(1) // audio format (PCM)
-                    putShort(1) // always mono after downmix
+                    putInt(16)
+                    putShort(1)
+                    putShort(1)
                     putInt(sampleRate)
                     putInt(byteRate)
                     putShort(blockAlign.toShort())
-                    putShort(16) // bits per sample
+                    putShort(16)
                     put("data".toByteArray())
                     putInt(dataSize)
                 }
             out.write(header.array())
-            out.write(normalizedData)
+            out.write(finalData)
         }
     }
 
-    /**
-     * Scan mono 16-bit PCM data for peak amplitude and normalize to -1 dBFS.
-     * Leaves silence (peak == 0) untouched.
-     */
     private fun normalizeMonoInt16(monoData: ByteArray): ByteArray {
         val sampleCount = monoData.size / 2
         if (sampleCount == 0) return monoData
 
-        // Find peak absolute int16 value
         var peakAbs = 0
         for (i in 0 until sampleCount) {
             val lo = monoData[i * 2].toInt() and 0xFF
@@ -199,9 +286,9 @@ object AudioConverter {
             if (absValue > peakAbs) peakAbs = absValue
         }
 
-        if (peakAbs == 0 || peakAbs >= 29127) return monoData // silence or already hot enough
+        if (peakAbs == 0 || peakAbs >= 29127) return monoData
 
-        val gain = 29127f / peakAbs.toFloat() // target -1 dBFS
+        val gain = 29127f / peakAbs.toFloat()
         val out = ByteArray(monoData.size)
         for (i in 0 until sampleCount) {
             val lo = monoData[i * 2].toInt() and 0xFF

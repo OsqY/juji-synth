@@ -31,11 +31,16 @@ void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel) {
 
     envelope.init(sampleRate);
     envelope.setAttack(static_cast<double>(attack));
+    envelope.setDecay(0.0);
+    envelope.setSustain(1.0);
     envelope.setRelease(static_cast<double>(release));
     envelope.noteOn();
 }
 
-void SamplerVoice::stop() {
+void SamplerVoice::stop(bool force) {
+    if (oneShot && !force) {
+        return;
+    }
     envelope.noteOff();
 }
 
