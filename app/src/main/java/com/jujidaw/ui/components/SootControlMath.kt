@@ -103,6 +103,23 @@ fun normalizedFaderToDb(
 fun meterFillFraction(level: Float): Float = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
 
 /**
+ * Maps a tap coordinate along a fader track of [totalLengthPx] (with symmetric [insetPx]
+ * end caps) to a normalized `[0f..1f]` value. Inverted for vertical faders so top = `1f`.
+ */
+fun faderValueFromTap(
+    positionPx: Float,
+    totalLengthPx: Float,
+    insetPx: Float = 0f,
+    vertical: Boolean = true,
+): Float {
+    if (!positionPx.isFinite() || !totalLengthPx.isFinite() || !insetPx.isFinite()) return 0f
+    val usableSpan = totalLengthPx - insetPx * 2f
+    if (usableSpan <= 0f) return 0f
+    val raw = ((positionPx - insetPx) / usableSpan).coerceIn(0f, 1f)
+    return if (vertical) 1f - raw else raw
+}
+
+/**
  * Maps a vertical hit coordinate on a drum pad to MIDI-style velocity `[0.05f..1f]`.
  * Hitting near the top yields maximum velocity (`1f`); hitting near the bottom yields `0.05f`.
  * Invalid coordinates or non-positive height fall back to `0.85f`.

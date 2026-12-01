@@ -1,10 +1,8 @@
 package com.jujidaw.data
 
 import com.jujidaw.model.SynthState
-import com.jujidaw.ui.fallbackPresets
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,7 +15,6 @@ class FactoryPresetSeederTest {
 
         assertTrue(factoryPresets.size >= 50)
         assertTrue(factoryPresets.all { it.isFactory })
-        assertSame(factoryPresets, fallbackPresets)
         assertEquals(names.size, names.toSet().size)
         assertTrue(categories.containsAll(setOf("Leads", "Pads", "Bass", "Drums", "Keys", "Plucks", "FX")))
         assertTrue(

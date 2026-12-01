@@ -2,44 +2,58 @@ package com.jujidaw.ui.mixer
 
 import android.content.res.Configuration
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEvent
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -47,25 +61,55 @@ import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.AutomationPoint
-import com.jujidaw.ui.DraggableValueController
-import com.jujidaw.ui.SynthKnob
+import com.jujidaw.ui.components.SootDial
+import com.jujidaw.ui.components.SootFader
+import com.jujidaw.ui.components.SootToggle
+import com.jujidaw.ui.components.SootToggleRole
+import com.jujidaw.ui.components.dbToNormalizedFader
+import com.jujidaw.ui.components.normalizedFaderToDb
 import com.jujidaw.ui.sequencer.AutomationLaneOverlay
-import com.jujidaw.ui.theme.*
+import com.jujidaw.ui.theme.BodyMedium
+import com.jujidaw.ui.theme.BorderHairline
+import com.jujidaw.ui.theme.CaptionSmall
+import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.MonoLarge
+import com.jujidaw.ui.theme.MonoMedium
+import com.jujidaw.ui.theme.RadiusLg
+import com.jujidaw.ui.theme.RadiusMd
+import com.jujidaw.ui.theme.RadiusSm
+import com.jujidaw.ui.theme.RadiusXs
+import com.jujidaw.ui.theme.SootTheme
+import com.jujidaw.ui.theme.SootTrackHues
+import com.jujidaw.ui.theme.Spacing
+import com.jujidaw.ui.theme.TitleLarge
+import com.jujidaw.ui.theme.TouchTargetMin
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val MixerStripShape = RoundedCornerShape(RadiusSm)
+private val MixerPanelShape = RoundedCornerShape(RadiusMd)
+private val MixerButtonShape = RoundedCornerShape(RadiusSm)
+private val MixerSmallShape = RoundedCornerShape(RadiusXs)
+private val MixerSheetShape = RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg)
+private val PerformFxRows = PerformFxType.entries.chunked(4)
+private val AutomationParams =
+    listOf(
+        "fader_0" to "Track 1 Fader",
+        "pan_0" to "Track 1 Pan",
+        "cutoff_0" to "Cutoff",
+        "res_0" to "Resonance",
+        "master" to "Master Vol",
+    )
+
+private val UNITY_FADER_NORMALIZED = dbToNormalizedFader(0f)
 
 /**
- * Mixer / FX screen.
+ * Deep Soot + Warm Amber channel-first Mix Console.
  *
- * - 16 horizontally-scrollable channel strips + master strip.
- * - Per-channel: fader, pan, mute/solo/arm, sends A/B, level meter, insert FX.
- * - Bottom perform FX grid (8 pads).
- * - Bottom sheets for insert FX management and automation placeholder.
- *
- * Visual style: Ableton-inspired dark, compact DAW. Flat 4dp `Outline` fader track with
- * a 24dp `SurfaceContainerHighest` cap (`OnSurface` 1dp border). Level meter is a
- * `SurfaceContainerLow` bar with `StateActive` + `StateRecording` (clip) segments.
- * M/S/R badges are text badges colored by state (`StateSolo`/`StateRecording`/neutral mute).
- * Pan + send knobs use the `Secondary` (audio signal-flow) accent. Sheets sit on
- * `SurfaceContainerHigh`. No audio/MIDI/scheduling logic is touched.
+ * - 16 `LazyRow` channel strips + pinned `MasterStrip` separated by a 1dp hairline.
+ * - Uses `SootFader` with draw-phase-only `peakLevel` reads so 20fps metering never recomposes strips.
+ * - Uses `SootDial` for Pan / Send A / Send B and `SootToggle` for M / S / R.
+ * - Supports collapsible Perform FX pad bay and Insert FX / Automation bottom sheets.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,25 +117,26 @@ fun MixerScreen(
     modifier: Modifier = Modifier,
     viewModel: MixerViewModel = viewModel(),
 ) {
+    val colors = SootTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Intentional non-delegated State<FloatArray> holder so peakLevel lambdas read values
+    // strictly inside Canvas draw scope without triggering MixerScreen recomposition.
+    val peakLevelsState = viewModel.peakLevels.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showPerformFx by rememberSaveable { mutableStateOf(false) }
-    val horizontalStripScroll = rememberScrollState()
     val verticalStripScroll = rememberScrollState()
 
-    // Wire the app-wide MIDI router into the ViewModel
     val app = remember { context.applicationContext as JujiDawApp }
     val router = remember { app.midiRouter }
     LaunchedEffect(router) {
         viewModel.midiRouter = router
-        // When a MIDI learn capture happens, show a toast and exit learn mode
         router.onLearnCaptured = { ccNumber, target, _ ->
             viewModel.stopLearn()
             Toast
                 .makeText(
                     context,
-                    "MIDI learned: CC $ccNumber → ${target.displayLabel}",
+                    "MIDI learned: CC $ccNumber -> ${target.displayLabel}",
                     Toast.LENGTH_SHORT,
                 ).show()
         }
@@ -108,12 +153,12 @@ fun MixerScreen(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(Bg1)
+                .background(colors.soot0)
                 .padding(Spacing.sm)
                 .testTag("mixer-root"),
     ) {
         MixerToolbar(
-            masterState = state.master,
+            masterFaderDb = state.master.faderDb,
             selectedChannel = state.selectedChannel,
             channelCount = state.channels.size,
             performFxVisible = showPerformFx,
@@ -125,7 +170,6 @@ fun MixerScreen(
 
         Spacer(Modifier.height(Spacing.sm))
 
-        // Horizontally-scrollable strips
         Box(
             modifier =
                 Modifier
@@ -135,55 +179,54 @@ fun MixerScreen(
                     .then(if (isLandscape) Modifier.verticalScroll(verticalStripScroll) else Modifier),
         ) {
             Row(
-                modifier =
-                    (if (isLandscape) Modifier.height(460.dp) else Modifier.fillMaxHeight())
-                        .horizontalScroll(horizontalStripScroll),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                modifier = if (isLandscape) Modifier.fillMaxWidth().height(480.dp) else Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.Top,
             ) {
-                state.channels.forEachIndexed { index, ch ->
-                    ChannelStrip(
-                        trackIndex = index,
-                        channel = ch,
-                        isSelected = state.selectedChannel == index,
-                        onSelect = { viewModel.selectChannel(index) },
-                        onFaderChange = { viewModel.setChannelFader(index, it) },
-                        onPanChange = { viewModel.setChannelPan(index, it) },
-                        onMuteToggle = { viewModel.toggleMute(index) },
-                        onSoloToggle = { viewModel.toggleSolo(index) },
-                        onArmToggle = { viewModel.toggleArm(index) },
-                        onSendAChange = { viewModel.setSendLevel(index, 0, it) },
-                        onSendBChange = { viewModel.setSendLevel(index, 1, it) },
-                        onShowInsertSheet = viewModel::showInsertSheet,
-                        onMidiLearnFader = {
-                            viewModel.startLearn(MidiTarget.ChannelFader(index))
-                        },
-                        onMidiLearnPan = {
-                            viewModel.startLearn(MidiTarget.ChannelPan(index))
-                        },
-                        onMidiLearnMute = {
-                            viewModel.startLearn(MidiTarget.ChannelMute(index))
-                        },
-                        onMidiLearnSolo = {
-                            viewModel.startLearn(MidiTarget.ChannelSolo(index))
-                        },
-                        onMidiLearnArm = {
-                            viewModel.startLearn(MidiTarget.ChannelArm(index))
-                        },
-                        onMidiLearnSendA = {
-                            viewModel.startLearn(MidiTarget.SendLevel(index, 0))
-                        },
-                        onMidiLearnSendB = {
-                            viewModel.startLearn(MidiTarget.SendLevel(index, 1))
-                        },
-                        modifier = Modifier.fillMaxHeight(),
-                    )
+                LazyRow(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    items(
+                        count = state.channels.size,
+                        key = { index -> index },
+                    ) { index ->
+                        val ch = state.channels[index]
+                        ChannelStrip(
+                            trackIndex = index,
+                            channel = ch,
+                            isSelected = state.selectedChannel == index,
+                            midiLearnTarget = state.midiLearnTarget,
+                            peakLevel = { peakLevelsState.value.getOrElse(index) { 0f } },
+                            onSelect = { viewModel.selectChannel(index) },
+                            onFaderChange = { viewModel.setChannelFader(index, it) },
+                            onPanChange = { viewModel.setChannelPan(index, it) },
+                            onMuteToggle = { viewModel.toggleMute(index) },
+                            onSoloToggle = { viewModel.toggleSolo(index) },
+                            onArmToggle = { viewModel.toggleArm(index) },
+                            onSendAChange = { viewModel.setSendLevel(index, 0, it) },
+                            onSendBChange = { viewModel.setSendLevel(index, 1, it) },
+                            onShowInsertSheet = {
+                                viewModel.selectChannel(index)
+                                viewModel.showInsertSheet()
+                            },
+                            modifier = Modifier.fillParentMaxHeight(),
+                        )
+                    }
                 }
+
+                Box(
+                    modifier =
+                        Modifier
+                            .padding(horizontal = Spacing.xs)
+                            .width(BorderHairline)
+                            .fillMaxHeight()
+                            .background(colors.hairline),
+                )
+
                 MasterStrip(
-                    master = state.master,
+                    masterFaderDb = state.master.faderDb,
+                    peakLevel = { peakLevelsState.value.getOrElse(16) { 0f } },
                     onFaderChange = viewModel::setMasterFader,
-                    onMidiLearn = {
-                        viewModel.startLearn(MidiTarget.MasterFader)
-                    },
                     modifier = Modifier.fillMaxHeight(),
                 )
             }
@@ -199,13 +242,12 @@ fun MixerScreen(
         }
     }
 
-    // Insert FX bottom sheet — raised popover surface
     if (state.showInsertSheet) {
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissInsertSheet,
-            containerColor = SurfaceContainerHigh,
+            containerColor = colors.soot2,
             tonalElevation = 0.dp,
-            shape = RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg),
+            shape = MixerSheetShape,
         ) {
             InsertFxSheet(
                 trackIndex = state.selectedChannel,
@@ -218,13 +260,12 @@ fun MixerScreen(
         }
     }
 
-    // Automation placeholder sheet — raised popover surface
     if (state.showAutomationSheet) {
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissAutomationSheet,
-            containerColor = SurfaceContainerHigh,
+            containerColor = colors.soot2,
             tonalElevation = 0.dp,
-            shape = RoundedCornerShape(topStart = RadiusLg, topEnd = RadiusLg),
+            shape = MixerSheetShape,
         ) {
             AutomationMixerContent(
                 selectedParam = state.selectedAutomationParam,
@@ -237,13 +278,9 @@ fun MixerScreen(
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════
-// TOOLBAR
-// ═══════════════════════════════════════════════════════════════════
-
 @Composable
 private fun MixerToolbar(
-    masterState: MasterState,
+    masterFaderDb: Float,
     selectedChannel: Int,
     channelCount: Int,
     performFxVisible: Boolean,
@@ -252,10 +289,13 @@ private fun MixerToolbar(
     midiLearnTarget: MidiTarget?,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Row(
         modifier =
             modifier
-                .background(SurfaceContainer)
+                .clip(MixerPanelShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, MixerPanelShape)
                 .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
                 .testTag("mixer-toolbar"),
         verticalAlignment = Alignment.CenterVertically,
@@ -263,14 +303,16 @@ private fun MixerToolbar(
     ) {
         Text(
             text = "CH ${(selectedChannel + 1).toString().padStart(2, '0')}/$channelCount",
-            color = Primary,
+            color = colors.amber,
             style = MonoLarge,
+            maxLines = 1,
         )
 
         Text(
-            text = "MST ${"%.1f".format(masterState.faderDb)} dB",
-            color = TextSecondary,
-            style = CaptionSmall,
+            text = "MST ${formatDb(masterFaderDb)}",
+            color = colors.textSecondary,
+            style = MonoMedium,
+            maxLines = 1,
         )
 
         Spacer(Modifier.weight(1f))
@@ -278,19 +320,20 @@ private fun MixerToolbar(
         if (midiLearnTarget != null) {
             Text(
                 text = "LEARN ${midiLearnTarget.displayLabel}",
-                color = MidiLearn,
+                color = colors.midiLearn,
                 style = CaptionSmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
-        ToolbarActionButton(
+        MixerPillButton(
             label = "FX",
             onClick = onTogglePerformFx,
             active = performFxVisible,
             modifier = Modifier.testTag("mixer-perform-toggle"),
         )
-        ToolbarActionButton(
+        MixerPillButton(
             label = "AUTO",
             onClick = onShowAutomation,
             modifier = Modifier.testTag("mixer-automation-toggle"),
@@ -299,41 +342,40 @@ private fun MixerToolbar(
 }
 
 @Composable
-private fun ToolbarActionButton(
+private fun MixerPillButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     active: Boolean = false,
 ) {
+    val colors = SootTheme.colors
     Box(
         modifier =
             modifier
-                .height(TouchTargetMin)
-                .widthIn(min = TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (active) Primary.copy(alpha = 0.18f) else SurfaceContainerLow)
-                .border(1.dp, if (active) Primary else OutlineVariant, RoundedCornerShape(RadiusSm))
-                .clickable(onClick = onClick)
+                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                .clip(MixerButtonShape)
+                .background(if (active) colors.amberSubtle else colors.soot0)
+                .border(BorderHairline, if (active) colors.amber else colors.hairline, MixerButtonShape)
+                .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = Spacing.md),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (active) Primary else OnSurface,
+            color = if (active) colors.amber else colors.textPrimary,
             style = LabelSmall,
+            maxLines = 1,
         )
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════
-// CHANNEL STRIP
-// ═══════════════════════════════════════════════════════════════════
 
 @Composable
 private fun ChannelStrip(
     trackIndex: Int,
     channel: ChannelState,
     isSelected: Boolean,
+    midiLearnTarget: MidiTarget?,
+    peakLevel: () -> Float,
     onSelect: () -> Unit,
     onFaderChange: (Float) -> Unit,
     onPanChange: (Float) -> Unit,
@@ -343,30 +385,37 @@ private fun ChannelStrip(
     onSendAChange: (Float) -> Unit,
     onSendBChange: (Float) -> Unit,
     onShowInsertSheet: () -> Unit,
-    onMidiLearnFader: (() -> Unit)? = null,
-    onMidiLearnPan: (() -> Unit)? = null,
-    onMidiLearnMute: (() -> Unit)? = null,
-    onMidiLearnSolo: (() -> Unit)? = null,
-    onMidiLearnArm: (() -> Unit)? = null,
-    onMidiLearnSendA: (() -> Unit)? = null,
-    onMidiLearnSendB: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
+    val trackHue = SootTrackHues[trackIndex % SootTrackHues.size]
+    val faderNorm = dbToNormalizedFader(channel.faderDb)
+
     Column(
         modifier =
             modifier
-                .width(156.dp)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (isSelected) SurfaceContainerHighest else SurfaceContainer)
+                .width(164.dp)
+                .clip(MixerStripShape)
+                .background(if (isSelected) colors.soot2 else colors.soot1)
                 .border(
-                    width = 1.dp,
-                    color = if (isSelected) Primary else OutlineVariant,
-                    shape = RoundedCornerShape(RadiusSm),
+                    width = BorderHairline,
+                    color = if (isSelected) colors.amber else colors.hairlineSubtle,
+                    shape = MixerStripShape,
                 ).clickable(onClick = onSelect)
                 .padding(Spacing.sm)
                 .testTag("mixer-channel-$trackIndex"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(trackHue),
+        )
+
+        Spacer(Modifier.height(Spacing.xs))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -374,128 +423,166 @@ private fun ChannelStrip(
         ) {
             Text(
                 text = "T${trackIndex + 1}",
-                color = if (isSelected) Primary else OnSurface,
+                color = if (isSelected) colors.amber else colors.textPrimary,
                 style = LabelSmall,
-                fontWeight = FontWeight.Bold,
+                maxLines = 1,
             )
             Text(
-                text = "%.1f dB".format(channel.faderDb),
-                color = TextSecondary,
-                style = CaptionSmall,
+                text = formatDb(channel.faderDb),
+                color = colors.textSecondary,
+                style = MonoMedium,
+                maxLines = 1,
             )
         }
 
-        Spacer(Modifier.height(Spacing.sm))
+        Spacer(Modifier.height(Spacing.xs))
 
-        // Meter + Fader
-        Row(
-            modifier = Modifier.weight(1f).heightIn(min = 120.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            LevelMeter(
-                level = channel.level,
-                modifier =
-                    Modifier
-                        .width(10.dp)
-                        .fillMaxHeight(),
-            )
-            Spacer(Modifier.width(Spacing.xs))
-            VerticalFader(
-                value = channel.faderDb,
-                onValueChange = onFaderChange,
-                onMidiLearn = onMidiLearnFader,
-                modifier =
-                    Modifier
-                        .width(44.dp)
-                        .fillMaxHeight()
-                        .testTag("mixer-fader-$trackIndex"),
-            )
-        }
-
-        Spacer(Modifier.height(Spacing.sm))
-
-        // Mute / Solo / Arm — text badges colored by state
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-            // Mute: neutral muted treatment (mute never invents a new color)
-            SmallToggle("M", channel.mute, onMuteToggle, OnSurfaceVariant, onMidiLearn = onMidiLearnMute)
-            // Solo: warm amber state
-            SmallToggle("S", channel.solo, onSoloToggle, StateSolo, onMidiLearn = onMidiLearnSolo)
-            // Record arm: red state
-            SmallToggle("R", channel.arm, onArmToggle, StateRecording, onMidiLearn = onMidiLearnArm)
-        }
-
-        Spacer(Modifier.height(Spacing.sm))
-
-        // Pan knob — audio signal-flow accent
-        SynthKnob(
-            value = (channel.pan + 1f) / 2f,
-            onValueChange = { onPanChange(it * 2f - 1f) },
-            modifier = Modifier.testTag("mixer-pan-$trackIndex"),
-            label = "Pan",
-            valueDisplay = "%.0f".format(channel.pan * 100),
-            accentColor = Secondary,
-            size = KnobDefaultSize,
+        SootFader(
+            value = faderNorm,
+            onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
+            defaultValue = UNITY_FADER_NORMALIZED,
+            peakLevel = peakLevel,
+            label = "Track ${trackIndex + 1} fader",
+            valueText = formatDb(channel.faderDb),
+            accentColor = trackHue,
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp)
+                    .testTag("mixer-fader-$trackIndex"),
         )
 
-        Spacer(Modifier.height(Spacing.sm))
+        Spacer(Modifier.height(Spacing.xs))
 
-        // Send A / B knobs — audio signal-flow accent
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            SynthKnob(
-                value = channel.sendA.coerceIn(0f, 1f),
-                onValueChange = onSendAChange,
-                label = "A",
-                valueDisplay = "%.0f".format(channel.sendA * 100),
-                accentColor = Secondary,
-                size = 44.dp,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            SootToggle(
+                checked = channel.mute,
+                onCheckedChange = { onMuteToggle() },
+                label = "M",
+                role = SootToggleRole.Mute,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Mute"
+                            stateDescription = if (channel.mute) "On" else "Off"
+                        },
             )
-            SynthKnob(
-                value = channel.sendB.coerceIn(0f, 1f),
-                onValueChange = onSendBChange,
-                label = "B",
-                valueDisplay = "%.0f".format(channel.sendB * 100),
-                accentColor = Secondary,
-                size = 44.dp,
+            SootToggle(
+                checked = channel.solo,
+                onCheckedChange = { onSoloToggle() },
+                label = "S",
+                role = SootToggleRole.Solo,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Solo"
+                            stateDescription = if (channel.solo) "On" else "Off"
+                        },
+            )
+            SootToggle(
+                checked = channel.arm,
+                onCheckedChange = { onArmToggle() },
+                label = "R",
+                role = SootToggleRole.Record,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Record arm"
+                            stateDescription = if (channel.arm) "On" else "Off"
+                        },
             )
         }
 
-        Spacer(Modifier.height(Spacing.sm))
+        Spacer(Modifier.height(Spacing.xs))
+
+        SootDial(
+            value = ((channel.pan + 1f) / 2f).coerceIn(0f, 1f),
+            onValueChange = { onPanChange(it * 2f - 1f) },
+            label = "Pan",
+            valueText = formatPan(channel.pan),
+            defaultValue = 0.5f,
+            size = 54.dp,
+            accentColor = colors.signalTeal,
+            isMidiLearning = midiLearnTarget == MidiTarget.ChannelPan(trackIndex),
+            modifier = Modifier.testTag("mixer-pan-$trackIndex"),
+        )
+
+        Spacer(Modifier.height(Spacing.xs))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            SootDial(
+                value = channel.sendA.coerceIn(0f, 1f),
+                onValueChange = onSendAChange,
+                label = "Send A",
+                valueText = "${(channel.sendA.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                defaultValue = 0f,
+                size = TouchTargetMin,
+                accentColor = colors.signalTeal,
+                isMidiLearning = midiLearnTarget == MidiTarget.SendLevel(trackIndex, 0),
+            )
+            SootDial(
+                value = channel.sendB.coerceIn(0f, 1f),
+                onValueChange = onSendBChange,
+                label = "Send B",
+                valueText = "${(channel.sendB.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                defaultValue = 0f,
+                size = TouchTargetMin,
+                accentColor = colors.signalTeal,
+                isMidiLearning = midiLearnTarget == MidiTarget.SendLevel(trackIndex, 1),
+            )
+        }
+
+        Spacer(Modifier.height(Spacing.xs))
 
         val activeInsertCount = channel.inserts.count { it.type != SynthEngine.EffectType.None }
-        ToolbarActionButton(
-            label = if (activeInsertCount == 0) "FX" else "FX $activeInsertCount",
-            onClick = {
-                onSelect()
-                onShowInsertSheet()
-            },
-            modifier = Modifier.fillMaxWidth().testTag("mixer-channel-fx-$trackIndex"),
+        MixerPillButton(
+            label = if (activeInsertCount == 0) "FX" else "FX ($activeInsertCount)",
+            onClick = onShowInsertSheet,
             active = activeInsertCount > 0,
+            modifier = Modifier.fillMaxWidth().testTag("mixer-channel-fx-$trackIndex"),
         )
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════
-// MASTER STRIP
-// ═══════════════════════════════════════════════════════════════════
-
 @Composable
 private fun MasterStrip(
-    master: MasterState,
+    masterFaderDb: Float,
+    peakLevel: () -> Float,
     onFaderChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    onMidiLearn: (() -> Unit)? = null,
 ) {
+    val colors = SootTheme.colors
     Column(
         modifier =
             modifier
-                .width(112.dp)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(SurfaceContainer)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
+                .width(108.dp)
+                .clip(MixerStripShape)
+                .background(colors.soot2)
+                .border(BorderHairline, colors.hairline, MixerStripShape)
                 .padding(Spacing.sm)
                 .testTag("mixer-master"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(colors.amber),
+        )
+
+        Spacer(Modifier.height(Spacing.xs))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -503,273 +590,36 @@ private fun MasterStrip(
         ) {
             Text(
                 text = "MST",
-                color = OnSurface,
+                color = colors.amber,
                 style = LabelSmall,
-                fontWeight = FontWeight.Bold,
+                maxLines = 1,
             )
             Text(
-                text = "%.1f dB".format(master.faderDb),
-                color = TextPrimary,
-                style = CaptionSmall,
+                text = formatDb(masterFaderDb),
+                color = colors.textPrimary,
+                style = MonoMedium,
+                maxLines = 1,
             )
         }
 
         Spacer(Modifier.height(Spacing.sm))
 
-        Row(
-            modifier = Modifier.weight(1f).heightIn(min = 120.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            LevelMeter(
-                level = master.level,
-                modifier =
-                    Modifier
-                        .width(12.dp)
-                        .fillMaxHeight(),
-            )
-            Spacer(Modifier.width(Spacing.sm))
-            VerticalFader(
-                value = master.faderDb,
-                onValueChange = onFaderChange,
-                onMidiLearn = onMidiLearn,
-                modifier =
-                    Modifier
-                        .width(48.dp)
-                        .fillMaxHeight(),
-            )
-        }
-
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// VERTICAL FADER — flat line track + 24dp cap
-// ═══════════════════════════════════════════════════════════════════
-
-@Composable
-private fun VerticalFader(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-    valueRange: ClosedFloatingPointRange<Float> = -60f..12f,
-    onMidiLearn: (() -> Unit)? = null,
-) {
-    val min = valueRange.start
-    val max = valueRange.endInclusive
-    val range = max - min
-
-    val density = LocalDensity.current
-    val touchSlopPx = with(density) { DraggableValueController.touchSlop.toPx() }
-
-    Box(
-        modifier =
-            modifier
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val downY = down.position.y
-                            var dragging = false
-                            var longPressTriggered = false
-                            var event: PointerEvent
-
-                            do {
-                                event = awaitPointerEvent()
-                                val change = event.changes.first()
-                                if (!dragging) {
-                                    val distance =
-                                        (change.position - down.position).getDistance()
-                                    if (distance > touchSlopPx) {
-                                        dragging = true
-                                    } else if (
-                                        distance > touchSlopPx * 2 &&
-                                        !longPressTriggered
-                                    ) {
-                                        longPressTriggered = true
-                                        onMidiLearn?.invoke()
-                                    }
-                                }
-                                if (dragging) {
-                                    val fractionDelta = -change.position.y / size.height
-                                    val newValue =
-                                        DraggableValueController.quantizeDb(
-                                            (value + fractionDelta * range)
-                                                .coerceIn(min, max),
-                                        )
-                                    onValueChange(newValue)
-                                    change.consume()
-                                }
-                            } while (event.changes.any { it.pressed })
-
-                            if (!dragging && !longPressTriggered) {
-                                val fraction =
-                                    1f - (downY / size.height).coerceIn(0f, 1f)
-                                onValueChange(
-                                    DraggableValueController.quantizeDb(
-                                        min + fraction * range,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                },
-    ) {
-        val thumbHeight = 24.dp
-        val fraction = ((value - min) / range).coerceIn(0f, 1f)
-
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val trackW = FaderTrackWidth.toPx() // 4dp flat Outline track
-            val thumbH = thumbHeight.toPx()
-            val halfThumb = thumbH / 2f
-            val topY = halfThumb
-            val bottomY = size.height - halfThumb
-
-            // Flat track — single Outline line, value shown by cap position
-            drawLine(
-                color = Outline,
-                start = Offset(cx, topY),
-                end = Offset(cx, bottomY),
-                strokeWidth = trackW,
-                cap = StrokeCap.Round,
-            )
-
-            val thumbY = bottomY - (bottomY - topY) * fraction
-            val thumbW = FaderCapWidth.toPx() // 24dp cap
-            val thumbLeft = cx - thumbW / 2f
-            val thumbTop = thumbY - halfThumb
-
-            // Cap fill — SurfaceContainerHighest
-            drawRoundRect(
-                color = SurfaceContainerHighest,
-                topLeft = Offset(thumbLeft, thumbTop),
-                size = Size(thumbW, thumbH),
-                cornerRadius = CornerRadius(RadiusSm.toPx(), RadiusSm.toPx()),
-            )
-            // Cap border — OnSurface 1dp
-            drawRoundRect(
-                color = OnSurface,
-                topLeft = Offset(thumbLeft, thumbTop),
-                size = Size(thumbW, thumbH),
-                cornerRadius = CornerRadius(RadiusSm.toPx(), RadiusSm.toPx()),
-                style = Stroke(width = 1.dp.toPx()),
-            )
-
-            // Cap grip line
-            drawLine(
-                color = OnSurfaceVariant,
-                start = Offset(cx - 6.dp.toPx(), thumbY),
-                end = Offset(cx + 6.dp.toPx(), thumbY),
-                strokeWidth = 1.5f,
-            )
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// LEVEL METER — SurfaceContainerLow bar + StateActive/StateRecording segments
-// ═══════════════════════════════════════════════════════════════════
-
-@Composable
-private fun LevelMeter(
-    level: Float,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier.clip(RoundedCornerShape(RadiusSm))) {
-        val w = size.width
-        val h = size.height
-
-        // Background bar
-        drawRect(color = SurfaceContainerLow)
-
-        val levelCoerced = level.coerceIn(0f, 1f)
-        // Top ~12% is the clip zone
-        val clipThreshold = 0.88f
-
-        // Normal level segment — StateActive
-        val activeH = h * levelCoerced.coerceAtMost(clipThreshold)
-        if (activeH > 0f) {
-            drawRect(
-                color = StateActive,
-                topLeft = Offset(0f, h - activeH),
-                size = Size(w, activeH),
-            )
-        }
-
-        // Clip segment — StateRecording (only when level reaches the clip zone)
-        if (levelCoerced > clipThreshold) {
-            val clipH = h * (levelCoerced - clipThreshold)
-            drawRect(
-                color = StateRecording,
-                topLeft = Offset(0f, h * (1f - levelCoerced)),
-                size = Size(w, clipH),
-            )
-        }
-
-        // LED segment dividers (subtle)
-        val segCount = 10
-        val segH = h / segCount
-        for (i in 1 until segCount) {
-            val y = i * segH
-            drawLine(
-                color = OutlineVariant,
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = 1f,
-            )
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// SMALL TOGGLE (M / S / R) — text badges colored by state
-// ═══════════════════════════════════════════════════════════════════
-
-@Composable
-private fun SmallToggle(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: () -> Unit,
-    activeColor: Color,
-    modifier: Modifier = Modifier,
-    onMidiLearn: (() -> Unit)? = null,
-) {
-    val bg = if (checked) activeColor.copy(alpha = 0.25f) else Color.Transparent
-    val bd = if (checked) activeColor else OutlineVariant
-    val fg = if (checked) activeColor else OnSurface
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(bg)
-                .border(1.dp, bd, RoundedCornerShape(RadiusSm))
-                .semantics {
-                    contentDescription =
-                        when (label) {
-                            "M" -> "Mute"
-                            "S" -> "Solo"
-                            "R" -> "Record arm"
-                            "Byp" -> "Bypass effect"
-                            else -> label
-                        }
-                    stateDescription = if (checked) "On" else "Off"
-                }
-                .clickable(onClick = onCheckedChange),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = fg,
-            style = LabelSmall,
-            fontWeight = FontWeight.Bold,
+        SootFader(
+            value = dbToNormalizedFader(masterFaderDb),
+            onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
+            defaultValue = UNITY_FADER_NORMALIZED,
+            peakLevel = peakLevel,
+            label = "Master fader",
+            valueText = formatDb(masterFaderDb),
+            accentColor = colors.amber,
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp),
         )
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════
-// PERFORM FX GRID
-// ═══════════════════════════════════════════════════════════════════
 
 @Composable
 private fun PerformFxGrid(
@@ -777,70 +627,51 @@ private fun PerformFxGrid(
     onToggle: (PerformFxType) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SootTheme.colors
     Column(
         modifier =
             modifier
-                .clip(RoundedCornerShape(RadiusLg))
-                .background(SurfaceContainer)
-                .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusLg))
-                .padding(Spacing.md)
+                .clip(MixerPanelShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairline, MixerPanelShape)
+                .padding(Spacing.sm)
                 .testTag("mixer-perform-fx-grid"),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        val rows = PerformFxType.entries.chunked(4)
-        rows.forEach { row ->
+        PerformFxRows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
             ) {
                 row.forEach { fx ->
                     val active = fx in activeFx
-                    PerformFxButton(
-                        label = fx.label,
-                        active = active,
-                        onClick = { onToggle(fx) },
-                        modifier = Modifier.weight(1f),
-                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .height(TouchTargetMin)
+                                .clip(MixerButtonShape)
+                                .background(if (active) colors.amberSubtle else colors.soot0)
+                                .border(
+                                    BorderHairline,
+                                    if (active) colors.amber else colors.hairline,
+                                    MixerButtonShape,
+                                ).clickable(role = Role.Switch) { onToggle(fx) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = fx.label,
+                            color = if (active) colors.amber else colors.textSecondary,
+                            style = LabelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
     }
 }
-
-@Composable
-private fun PerformFxButton(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier =
-            modifier
-                .padding(horizontal = Spacing.xs)
-                .height(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusMd))
-                .background(if (active) Primary.copy(alpha = 0.15f) else SurfaceContainerLow)
-                .border(
-                    1.dp,
-                    if (active) Primary else OutlineVariant,
-                    RoundedCornerShape(RadiusMd),
-                ).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (active) Primary else TextSecondary,
-            style = CaptionSmall,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-        )
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════
-// INSERT FX BOTTOM SHEET
-// ═══════════════════════════════════════════════════════════════════
 
 @Composable
 private fun InsertFxSheet(
@@ -851,16 +682,17 @@ private fun InsertFxSheet(
     onToggleBypass: (Int, Int) -> Unit,
     onReorder: (Int, Int, Int) -> Unit,
 ) {
+    val colors = SootTheme.colors
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(Spacing.xl),
-        verticalArrangement = Arrangement.spacedBy(Spacing.lg),
+                .padding(Spacing.lg),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         Text(
             text = "Inserts – Track ${trackIndex + 1}",
-            color = OnSurface,
+            color = colors.textPrimary,
             style = TitleLarge,
         )
 
@@ -871,18 +703,8 @@ private fun InsertFxSheet(
                 onAdd = { type -> onAddEffect(trackIndex, slot, type) },
                 onRemove = { onRemoveEffect(trackIndex, slot) },
                 onBypass = { onToggleBypass(trackIndex, slot) },
-                onMoveUp =
-                    if (slot > 0) {
-                        { onReorder(trackIndex, slot, slot - 1) }
-                    } else {
-                        null
-                    },
-                onMoveDown =
-                    if (slot < 3) {
-                        { onReorder(trackIndex, slot, slot + 1) }
-                    } else {
-                        null
-                    },
+                onMoveUp = if (slot > 0) ({ onReorder(trackIndex, slot, slot - 1) }) else null,
+                onMoveDown = if (slot < 3) ({ onReorder(trackIndex, slot, slot + 1) }) else null,
             )
         }
     }
@@ -898,6 +720,7 @@ private fun InsertSlotRow(
     onMoveUp: (() -> Unit)?,
     onMoveDown: (() -> Unit)?,
 ) {
+    val colors = SootTheme.colors
     var expanded by remember { mutableStateOf(false) }
 
     Row(
@@ -907,47 +730,47 @@ private fun InsertSlotRow(
     ) {
         Text(
             text = "${slot + 1}",
-            color = TextSecondary,
-            style = CaptionSmall,
-            fontWeight = FontWeight.Bold,
+            color = colors.textSecondary,
+            style = MonoMedium,
             modifier = Modifier.width(20.dp),
         )
 
         if (insert.type == SynthEngine.EffectType.None) {
-            // Empty slot – add button
             Box(
                 modifier =
                     Modifier
                         .weight(1f)
                         .height(TouchTargetMin)
-                        .clip(RoundedCornerShape(RadiusSm))
-                        .background(SurfaceContainerLow)
-                        .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusSm))
-                        .clickable { expanded = true }
+                        .clip(MixerButtonShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.hairline, MixerButtonShape)
+                        .clickable(role = Role.Button) { expanded = true }
                         .padding(horizontal = Spacing.sm),
                 contentAlignment = Alignment.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
                         contentDescription = "Add FX",
-                        tint = OnSurfaceVariant,
+                        tint = colors.amber,
                         modifier = Modifier.size(16.dp),
                     )
-                    Spacer(Modifier.width(Spacing.xs))
-                    Text("Add FX", color = OnSurfaceVariant, style = CaptionSmall)
+                    Text("Add FX", color = colors.textPrimary, style = LabelSmall)
                 }
             }
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                containerColor = SurfaceContainerHigh,
+                containerColor = colors.soot2,
             ) {
                 SynthEngine.EffectType.entries
                     .filter { it != SynthEngine.EffectType.None }
                     .forEach { type ->
                         DropdownMenuItem(
-                            text = { Text(type.name, color = OnSurface, style = BodyMedium) },
+                            text = { Text(type.name, color = colors.textPrimary, style = BodyMedium) },
                             onClick = {
                                 onAdd(type)
                                 expanded = false
@@ -956,57 +779,60 @@ private fun InsertSlotRow(
                     }
             }
         } else {
-            // Occupied slot
             Text(
                 text = insert.type.name,
-                color = if (insert.bypass) TextDisabled else OnSurface,
+                color = if (insert.bypass) colors.textDisabled else colors.textPrimary,
                 style = BodyMedium,
-                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
 
-            // Bypass toggle — muted/neutral state
-            SmallToggle(
-                label = "Byp",
+            SootToggle(
                 checked = insert.bypass,
-                onCheckedChange = onBypass,
-                activeColor = OnSurfaceVariant,
+                onCheckedChange = { onBypass() },
+                label = "Byp",
+                role = SootToggleRole.Mute,
+                modifier =
+                    Modifier.semantics {
+                        contentDescription = "Bypass effect"
+                        stateDescription = if (insert.bypass) "On" else "Off"
+                    },
             )
 
-            // Remove
             Box(
                 modifier =
                     Modifier
                         .size(TouchTargetMin)
-                        .clip(RoundedCornerShape(RadiusXs))
-                        .background(SurfaceContainerLow)
-                        .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusXs))
-                        .clickable(onClick = onRemove),
+                        .clip(MixerSmallShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.hairline, MixerSmallShape)
+                        .clickable(role = Role.Button, onClick = onRemove),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Remove",
-                    tint = OnSurfaceVariant,
+                    tint = colors.textSecondary,
                     modifier = Modifier.size(16.dp),
                 )
             }
 
-            // Reorder arrows
             if (onMoveUp != null) {
                 Box(
                     modifier =
                         Modifier
                             .size(TouchTargetMin)
-                            .clip(RoundedCornerShape(RadiusXs))
-                            .background(SurfaceContainerLow)
-                            .clickable(onClick = onMoveUp),
+                            .clip(MixerSmallShape)
+                            .background(colors.soot0)
+                            .border(BorderHairline, colors.hairline, MixerSmallShape)
+                            .clickable(role = Role.Button, onClick = onMoveUp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowUp,
                         contentDescription = "Move up",
-                        tint = OnSurfaceVariant,
+                        tint = colors.textSecondary,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -1016,15 +842,16 @@ private fun InsertSlotRow(
                     modifier =
                         Modifier
                             .size(TouchTargetMin)
-                            .clip(RoundedCornerShape(RadiusXs))
-                            .background(SurfaceContainerLow)
-                            .clickable(onClick = onMoveDown),
+                            .clip(MixerSmallShape)
+                            .background(colors.soot0)
+                            .border(BorderHairline, colors.hairline, MixerSmallShape)
+                            .clickable(role = Role.Button, onClick = onMoveDown),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowDown,
                         contentDescription = "Move down",
-                        tint = OnSurfaceVariant,
+                        tint = colors.textSecondary,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -1032,10 +859,6 @@ private fun InsertSlotRow(
         }
     }
 }
-
-// ═══════════════════════════════════════════════════════════════════
-// AUTOMATION PLACEHOLDER SHEET
-// ═══════════════════════════════════════════════════════════════════
 
 @Composable
 private fun AutomationMixerContent(
@@ -1045,48 +868,39 @@ private fun AutomationMixerContent(
     onPointsUpdate: (List<AutomationPoint>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val paramList =
-        listOf(
-            "fader_0" to "Track 1 Fader",
-            "pan_0" to "Track 1 Pan",
-            "cutoff_0" to "Cutoff",
-            "res_0" to "Resonance",
-            "master" to "Master Vol",
-        )
-
+    val colors = SootTheme.colors
     var chosen by remember { mutableStateOf(selectedParam) }
 
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(Spacing.xl),
+                .padding(Spacing.lg),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         Text(
             text = "Automation",
-            color = OnSurface,
+            color = colors.textPrimary,
             style = TitleLarge,
         )
 
-        // Param chips — selected = Primary (selection convention)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            paramList.forEach { (id, label) ->
+            AutomationParams.forEach { (id, label) ->
                 val isSelected = chosen == id
                 Box(
                     modifier =
                         Modifier
                             .height(TouchTargetMin)
-                            .clip(RoundedCornerShape(RadiusMd))
-                            .background(if (isSelected) Primary.copy(alpha = 0.12f) else SurfaceContainerLow)
+                            .clip(MixerPanelShape)
+                            .background(if (isSelected) colors.amberSubtle else colors.soot0)
                             .border(
-                                1.dp,
-                                if (isSelected) Primary else OutlineVariant,
-                                RoundedCornerShape(RadiusMd),
-                            ).clickable {
+                                BorderHairline,
+                                if (isSelected) colors.amber else colors.hairline,
+                                MixerPanelShape,
+                            ).clickable(role = Role.Tab) {
                                 chosen = id
                                 onParamSelect(id)
                             }.padding(horizontal = Spacing.md),
@@ -1094,8 +908,8 @@ private fun AutomationMixerContent(
                 ) {
                     Text(
                         text = label,
-                        color = if (isSelected) Primary else TextSecondary,
-                        style = CaptionSmall,
+                        color = if (isSelected) colors.amber else colors.textSecondary,
+                        style = LabelSmall,
                         maxLines = 1,
                     )
                 }
@@ -1112,20 +926,32 @@ private fun AutomationMixerContent(
             )
         }
 
-        Spacer(Modifier.height(Spacing.md))
-
         Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .height(TouchTargetMin)
-                    .clip(RoundedCornerShape(RadiusLg))
-                    .background(SurfaceContainerLow)
-                    .border(1.dp, OutlineVariant, RoundedCornerShape(RadiusLg))
-                    .clickable(onClick = onDismiss),
+                    .clip(MixerPanelShape)
+                    .background(colors.soot0)
+                    .border(BorderHairline, colors.hairline, MixerPanelShape)
+                    .clickable(role = Role.Button, onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
-            Text("Close", color = OnSurface, style = LabelSmall)
+            Text("Close", color = colors.textPrimary, style = LabelSmall)
         }
+    }
+}
+
+private fun formatDb(db: Float): String {
+    if (!db.isFinite()) return "0.0 dB"
+    return if (db <= -59.95f) "-inf dB" else String.format(Locale.US, "%.1f dB", db)
+}
+
+private fun formatPan(pan: Float): String {
+    val pct = (pan.coerceIn(-1f, 1f) * 100f).roundToInt()
+    return when {
+        pct == 0 -> "C"
+        pct < 0 -> "L${-pct}"
+        else -> "R$pct"
     }
 }

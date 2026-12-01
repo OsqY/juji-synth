@@ -123,6 +123,10 @@ class MixerViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(mixerUiState(MixerSessionStore.snapshot()))
     val uiState: StateFlow<MixerUiState> = _uiState.asStateFlow()
 
+    /** High-frequency peak meter levels (0..15 channels, 16 master) read in draw phase. */
+    private val _peakLevels = MutableStateFlow(FloatArray(17))
+    val peakLevels: StateFlow<FloatArray> = _peakLevels.asStateFlow()
+
     /** Application-wide MIDI router reference.  null until app is initialised. */
     var midiRouter: MidiRouter? = null
 
@@ -131,12 +135,9 @@ class MixerViewModel : ViewModel() {
             MixerSessionStore.state.collect { state ->
                 val current = _uiState.value
                 val restored = mixerUiState(state)
-                _uiState.value = current.copy(
-                    channels = restored.channels.mapIndexed { index, channel ->
-                        channel.copy(level = current.channels.getOrNull(index)?.level ?: 0f)
-                    },
-                    master = restored.master.copy(level = current.master.level),
-                )
+                if (restored.channels != current.channels || restored.master != current.master) {
+                    _uiState.value = current.copy(channels = restored.channels, master = restored.master)
+                }
             }
         }
         startLevelPolling()
@@ -144,39 +145,49 @@ class MixerViewModel : ViewModel() {
 
     private fun startLevelPolling() {
         viewModelScope.launch {
+            var lastEmitted = _peakLevels.value
+            val scratch = FloatArray(17)
             while (isActive) {
-                val newChannels =
-                    if (SynthEngine.isLoaded) {
-                        _uiState.value.channels.mapIndexed { index, ch ->
-                            val level =
-                                try {
-                                    SynthEngine.getChannelLevel(index)
-                                } catch (_: Exception) {
-                                    0f
-                                }
-                            ch.copy(level = level.coerceIn(0f, 1f))
+                if (!SynthEngine.isLoaded) {
+                    var anyNonZero = false
+                    for (i in 0 until 17) {
+                        if (lastEmitted[i] != 0f) {
+                            anyNonZero = true
+                            break
                         }
-                    } else {
-                        _uiState.value.channels
                     }
-                // TODO: engine does not expose a dedicated master level getter;
-                // index 16 is a guess. Replace when nativeGetMasterLevel is added.
-                val masterLevel =
-                    if (SynthEngine.isLoaded) {
+                    if (anyNonZero) {
+                        val zeroed = FloatArray(17)
+                        lastEmitted = zeroed
+                        _peakLevels.value = zeroed
+                    }
+                    delay(250)
+                    continue
+                }
+
+                for (index in 0 until 16) {
+                    val level =
                         try {
-                            SynthEngine.getChannelLevel(16)
+                            SynthEngine.getChannelLevel(index)
                         } catch (_: Exception) {
                             0f
                         }
-                    } else {
+                    scratch[index] = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+                }
+                val rawMaster =
+                    try {
+                        SynthEngine.getChannelLevel(16)
+                    } catch (_: Exception) {
                         0f
                     }
-                _uiState.value =
-                    _uiState.value.copy(
-                        channels = newChannels,
-                        master = _uiState.value.master.copy(level = masterLevel.coerceIn(0f, 1f)),
-                    )
-                delay(300)
+                scratch[16] = if (rawMaster.isFinite()) rawMaster.coerceIn(0f, 1f) else 0f
+
+                if (!scratch.contentEquals(lastEmitted)) {
+                    val snapshot = scratch.copyOf()
+                    lastEmitted = snapshot
+                    _peakLevels.value = snapshot
+                }
+                delay(50)
             }
         }
     }

@@ -19,9 +19,12 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -102,6 +105,18 @@ class MixerScreenLayoutTest {
 
         composeRule.onNodeWithTag("mixer-channel-fx-0").performClick()
         composeRule.onNodeWithText("Inserts – Track 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun masterStripRemainsPinnedAndUnclippedWhileScrollingChannels() {
+        setMixerContent()
+
+        val rootBounds = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(15)
+        composeRule.waitForIdle()
+        val masterBounds = composeRule.onNodeWithTag("mixer-master").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Master strip clipped right: $masterBounds vs $rootBounds", masterBounds.right <= rootBounds.right + 1f)
+        composeRule.onNodeWithTag("mixer-channel-15").assertIsDisplayed()
     }
 
     private fun setMixerContent(

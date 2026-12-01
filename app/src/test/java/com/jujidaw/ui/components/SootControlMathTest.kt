@@ -68,4 +68,15 @@ class SootControlMathTest {
         assertEquals(0.85f, padVelocityFromY(touchY = Float.NaN, padHeightPx = 100f), 1e-4f)
         assertEquals(0.85f, padVelocityFromY(touchY = 50f, padHeightPx = 0f), 1e-4f)
     }
+
+    @Test
+    fun `faderValueFromTap maps vertical and horizontal taps and clamps non-finite bounds`() {
+        assertEquals(1f, faderValueFromTap(positionPx = 10f, totalLengthPx = 120f, insetPx = 10f, vertical = true), 1e-4f)
+        assertEquals(0.5f, faderValueFromTap(positionPx = 60f, totalLengthPx = 120f, insetPx = 10f, vertical = true), 1e-4f)
+        assertEquals(0f, faderValueFromTap(positionPx = 110f, totalLengthPx = 120f, insetPx = 10f, vertical = true), 1e-4f)
+        assertEquals(0f, faderValueFromTap(positionPx = 10f, totalLengthPx = 120f, insetPx = 10f, vertical = false), 1e-4f)
+        assertEquals(1f, faderValueFromTap(positionPx = 110f, totalLengthPx = 120f, insetPx = 10f, vertical = false), 1e-4f)
+        assertEquals(0f, faderValueFromTap(positionPx = Float.NaN, totalLengthPx = 120f, insetPx = 10f), 1e-4f)
+        assertEquals(0f, faderValueFromTap(positionPx = 50f, totalLengthPx = 10f, insetPx = 10f), 1e-4f)
+    }
 }

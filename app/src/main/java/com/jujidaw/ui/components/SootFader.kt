@@ -1,8 +1,9 @@
 package com.jujidaw.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,6 +89,8 @@ fun SootFader(
     val latestValue by rememberUpdatedState(clampedValue)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestDefault by rememberUpdatedState(safeDefault)
+    val latestOrientation by rememberUpdatedState(orientation)
+    var canvasAxisPx by remember { mutableFloatStateOf(160f) }
     var trackSpanPx by remember { mutableFloatStateOf(160f) }
 
     val effectiveDefaultLength = trackLength.coerceAtLeast(FADER_MIN_TRACK_LENGTH)
@@ -111,17 +114,65 @@ fun SootFader(
                                 } else {
                                     measured.width.toFloat()
                                 }
+                            canvasAxisPx = axisPx
                             trackSpanPx = (axisPx - totalInsetPx).coerceAtLeast(1f)
                         }
                         .then(
                             if (enabled) {
                                 Modifier
                                     .pointerInput(Unit) {
-                                        detectTapGestures(
-                                            onDoubleTap = {
-                                                latestOnValueChange(latestDefault)
-                                            },
-                                        )
+                                        val tapSlop = viewConfiguration.touchSlop
+                                        val doubleTapSlop = tapSlop * 2f
+                                        val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
+                                        var lastTapUptime = -1L
+                                        var lastTapPos = Offset.Zero
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = true)
+                                            val startPos = down.position
+                                            var cancelled = false
+                                            var upPos = startPos
+                                            var upTime = down.uptimeMillis
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                if (change == null) {
+                                                    cancelled = true
+                                                    break
+                                                }
+                                                if (change.isConsumed || (change.position - startPos).getDistance() > tapSlop) {
+                                                    cancelled = true
+                                                    break
+                                                }
+                                                if (!change.pressed) {
+                                                    upPos = change.position
+                                                    upTime = change.uptimeMillis
+                                                    break
+                                                }
+                                            }
+                                            if (!cancelled) {
+                                                val isDoubleTap =
+                                                    lastTapUptime >= 0L &&
+                                                        (upTime - lastTapUptime) <= doubleTapTimeout &&
+                                                        (upPos - lastTapPos).getDistance() <= doubleTapSlop
+                                                if (isDoubleTap) {
+                                                    lastTapUptime = -1L
+                                                    latestOnValueChange(latestDefault)
+                                                } else {
+                                                    lastTapUptime = upTime
+                                                    lastTapPos = upPos
+                                                    val isVertical = latestOrientation == SootFaderOrientation.Vertical
+                                                    val pos = if (isVertical) upPos.y else upPos.x
+                                                    latestOnValueChange(
+                                                        faderValueFromTap(
+                                                            positionPx = pos,
+                                                            totalLengthPx = canvasAxisPx,
+                                                            insetPx = totalInsetPx / 2f,
+                                                            vertical = isVertical,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     .pointerInput(orientation) {
                                         var dragAccumulator = 0f

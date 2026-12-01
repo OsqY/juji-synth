@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -263,5 +264,39 @@ class SootContinuousControlsTest {
 
         composeTestRule.onNodeWithTag("fader-in-scroll").assertHeightIsAtLeast(140.dp)
         composeTestRule.onNodeWithTag("fader-tall").assertHeightIsAtLeast(239.dp)
+    }
+
+    @Test
+    fun sootFader_singleTapMovesToPosition_whileDoubleTapResetsToUnity() {
+        var latestValue = 5f / 6f
+
+        composeTestRule.setContent {
+            JujiDawTheme {
+                var value by remember { mutableFloatStateOf(5f / 6f) }
+                SootFader(
+                    value = value,
+                    onValueChange = {
+                        value = it
+                        latestValue = it
+                    },
+                    defaultValue = 5f / 6f,
+                    label = "CH 1",
+                    modifier = Modifier.height(200.dp).testTag("fader-tap"),
+                )
+            }
+        }
+
+        val node = composeTestRule.onNodeWithTag("fader-tap")
+        node.performTouchInput { click(position = Offset(centerX, height * 0.75f)) }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle {
+            assertTrue("Expected lower-half tap to move below unity (5/6), got $latestValue", latestValue < 0.5f)
+        }
+
+        node.performTouchInput { doubleClick(position = Offset(centerX, centerY)) }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle {
+            assertEquals(5f / 6f, latestValue, 1e-3f)
+        }
     }
 }
