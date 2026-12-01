@@ -7,9 +7,10 @@ void SamplerVoice::init(double sr) {
     envelope.init(sr);
 }
 
-void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel) {
+void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel, int padIdx) {
     buffer = buf;
     note = midiNote;
+    padIndex = padIdx;
     velocity = vel;
     active = true;
 
@@ -48,6 +49,7 @@ void SamplerVoice::reset() {
     active = false;
     buffer = nullptr;
     position = 0.0f;
+    padIndex = -1;
     trackIndex = 1;
     envelope.reset();
 }

@@ -11,6 +11,7 @@ import com.jujidaw.project.NotePerformanceEventBus
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.ProjectSessionEpoch
 import com.jujidaw.project.ResolvedNoteDestination
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.project.resolveNoteDestination
@@ -167,6 +168,11 @@ class KeyboardViewModel : ViewModel() {
                 if (_uiState.value.target == KeyboardTarget.Synth || _uiState.value.target is KeyboardTarget.Track) {
                     releaseAllActiveNotes()
                 }
+            }
+        }
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                setTarget(KeyboardTarget.Synth)
             }
         }
     }

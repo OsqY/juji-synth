@@ -604,7 +604,7 @@ Java_com_jujidaw_audio_SynthEngine_nativeWritePadToWav(JNIEnv* env, jclass /*cla
     bool ok = false;
     auto& sampler = SynthEngine::getInstance().getAudioEngine().getSampler();
     if (padIndex >= 0 && padIndex < NUM_PADS) {
-        const auto& buf = sampler.getPad(padIndex).buffer;
+        const auto buf = sampler.getPadBuffer(padIndex);
         if (buf && buf->isLoaded()) {
             ok = WavWriter::write(*buf, cpath);
         }

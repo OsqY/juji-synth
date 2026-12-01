@@ -4,9 +4,12 @@ import android.content.Context
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.SettingsDataStore
+import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.engine.TransportController
+import com.jujidaw.model.Arrangement
 import com.jujidaw.model.AudioClip
 import com.jujidaw.model.SynthState
+import com.jujidaw.model.TimeSignature
 import com.jujidaw.model.defaultTrackSynthState
 import com.jujidaw.model.toParamsArray
 import com.jujidaw.ui.pads.PadParamIds
@@ -99,6 +102,12 @@ object ProjectAutosave {
                 (context.getExternalFilesDir(null) ?: context.filesDir).resolve("projects"),
                 project.name,
             ) ?: return
+        LivePatternRecorder.reset()
+        if (SynthEngine.isLoaded) {
+            tc.arrangement.clips.filterIsInstance<AudioClip>().forEach { oldClip ->
+                SynthEngine.unloadAudioClip(oldClip.id)
+            }
+        }
         (context.applicationContext as? JujiDawApp)?.currentProjectName = project.name
         tc.setTempo(project.bpm)
         tc.setTimeSignature(project.timeSignature)
@@ -126,6 +135,91 @@ object ProjectAutosave {
         // Re-hydrate pad samplers + cached params so pads survive restart.
         applyPadSettings(project.pads, projectsBase)
         applyPadSynthStates(project.padSynthStates)
+        ProjectSessionEpoch.bump()
+    }
+
+    /**
+     * Stop transport, unload every audio buffer and native pad, wipe all UI/session stores,
+     * and persist a genuinely blank project named [name] without cloning the prior session.
+     */
+    suspend fun resetToBlankProject(
+        name: String,
+        tc: TransportController,
+        context: Context,
+    ): Result<Unit> {
+        val appContext = context.applicationContext
+        cancelPendingAutoSave()
+        loadInProgress.set(true)
+        return try {
+            withContext(Dispatchers.IO) {
+                projectIoMutex.withLock {
+                    val blankProject =
+                        Project(
+                            name = name,
+                            bpm = 120f,
+                            timeSignature = TimeSignature(),
+                            swing = 0f,
+                            patterns = List(16) { com.jujidaw.model.Pattern(id = it) },
+                            arrangement = Arrangement(),
+                            automation = emptyList(),
+                            mixerState = MixerState(),
+                            midiMappings = emptyList(),
+                            pads = List(NUM_PADS) { PadSettings() },
+                            padSynthStates = emptyMap(),
+                            trackSynthStates = emptyMap(),
+                            trackInstruments = emptyMap(),
+                            trackFeluccaStates = emptyMap(),
+                        )
+
+                    // Validate target name & persist blank project BEFORE wiping live engine/session state.
+                    val repo = ProjectRepository(appContext)
+                    val saveRes = repo.saveProject(blankProject, sourceProjectName = null)
+                    if (saveRes.isFailure) return@withLock saveRes
+
+                    LivePatternRecorder.reset()
+                    tc.restart()
+                    tc.clearPatternLauncher()
+                    tc.setTempo(120f)
+                    tc.setTimeSignature(TimeSignature())
+                    tc.setSwing(0f)
+
+                    if (SynthEngine.isLoaded) {
+                        tc.arrangement.clips.filterIsInstance<AudioClip>().forEach { clip ->
+                            SynthEngine.unloadAudioClip(clip.id)
+                        }
+                        SynthEngine.panic()
+                        SynthEngine.resetEffects()
+                        SynthEngine.setLoop(false, 0L, 0L)
+                        for (i in 0 until NUM_PADS) {
+                            SynthEngine.releasePad(i)
+                            SynthEngine.clearPad(i)
+                            SynthEngine.setPadSynthEnabled(i, false)
+                            SynthEngine.setPadParam(i, PadParamIds.SYNTH_MODE, 0f)
+                        }
+                    }
+
+                    PadSessionStore.clear()
+                    PadSynthSessionStore.clear()
+                    TrackSynthSessionStore.clear()
+                    MixerSessionStore.set(MixerState())
+                    FeluccaTrackSessionStore.clear()
+                    PadSelectionStore.select(0)
+                    PatternSelectionStore.select(0)
+                    ActiveTrackStore.reset()
+                    try {
+                        JujiDawApp.instance.midiRouter.replaceMappings(emptyList())
+                    } catch (_: UninitializedPropertyAccessException) {
+                        // Safe when initialized outside JujiDawApp
+                    }
+
+                    applyProjectToEngine(blankProject, tc, appContext)
+                    SettingsDataStore(appContext).setLastProjectName(name)
+                    Result.success(Unit)
+                }
+            }
+        } finally {
+            loadInProgress.set(false)
+        }
     }
 
     /**

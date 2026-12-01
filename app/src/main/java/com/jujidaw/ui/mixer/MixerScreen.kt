@@ -63,10 +63,12 @@ import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.AutomationPoint
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.ui.components.SootConfirmDialog
 import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootFader
 import com.jujidaw.ui.components.SootToggle
 import com.jujidaw.ui.components.SootToggleRole
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.components.dbToNormalizedFader
 import com.jujidaw.ui.components.normalizedFaderToDb
 import com.jujidaw.ui.sequencer.AutomationLaneOverlay
@@ -128,6 +130,7 @@ fun MixerScreen(
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showPerformFx by rememberSaveable { mutableStateOf(false) }
+    var pendingRemoveInsert by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val verticalStripScroll = rememberScrollState()
 
     val app = remember { context.applicationContext as JujiDawApp }
@@ -267,9 +270,27 @@ fun MixerScreen(
                 trackIndex = state.selectedChannel,
                 channel = state.channels[state.selectedChannel],
                 onAddEffect = viewModel::addInsertEffect,
-                onRemoveEffect = viewModel::removeInsertEffect,
+                onRemoveEffect = { t, s -> pendingRemoveInsert = t to s },
                 onToggleBypass = viewModel::toggleInsertBypass,
                 onReorder = viewModel::reorderInsert,
+            )
+        }
+    }
+
+    pendingRemoveInsert?.let { (trackIndex, slot) ->
+        val effectType = state.channels.getOrNull(trackIndex)?.inserts?.getOrNull(slot)?.type
+        if (effectType == null) {
+            pendingRemoveInsert = null
+        } else {
+            SootConfirmDialog(
+                title = "Remove ${effectType.name}?",
+                message = "Remove ${effectType.name} from Track ${trackIndex + 1} slot ${slot + 1}?",
+                confirmLabel = "Remove",
+                onConfirm = {
+                    viewModel.removeInsertEffect(trackIndex, slot)
+                    pendingRemoveInsert = null
+                },
+                onDismiss = { pendingRemoveInsert = null },
             )
         }
     }
@@ -345,11 +366,13 @@ private fun MixerToolbar(
             label = "FX",
             onClick = onTogglePerformFx,
             active = performFxVisible,
+            tooltipText = "Toggle Perform FX bay",
             modifier = Modifier.testTag("mixer-perform-toggle"),
         )
         MixerPillButton(
             label = "AUTO",
             onClick = onShowAutomation,
+            tooltipText = "Open mixer automation",
             modifier = Modifier.testTag("mixer-automation-toggle"),
         )
     }
@@ -361,25 +384,33 @@ private fun MixerPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    tooltipText: String? = null,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                .clip(MixerButtonShape)
-                .background(if (active) colors.amberSubtle else colors.soot0)
-                .border(BorderHairline, if (active) colors.amber else colors.hairline, MixerButtonShape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = Spacing.md),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (active) colors.amber else colors.textPrimary,
-            style = LabelSmall,
-            maxLines = 1,
-        )
+    val button: @Composable () -> Unit = {
+        Box(
+            modifier =
+                modifier
+                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                    .clip(MixerButtonShape)
+                    .background(if (active) colors.amberSubtle else colors.soot0)
+                    .border(BorderHairline, if (active) colors.amber else colors.hairline, MixerButtonShape)
+                    .clickable(role = Role.Button, onClick = onClick)
+                    .padding(horizontal = Spacing.md),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (active) colors.amber else colors.textPrimary,
+                style = LabelSmall,
+                maxLines = 1,
+            )
+        }
+    }
+    if (tooltipText != null) {
+        SootTooltipBox(tooltipText = tooltipText, content = button)
+    } else {
+        button()
     }
 }
 
@@ -476,45 +507,51 @@ private fun ChannelStrip(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            SootToggle(
-                checked = channel.mute,
-                onCheckedChange = { onMuteToggle() },
-                label = "M",
-                role = SootToggleRole.Mute,
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .semantics {
-                            contentDescription = "Mute"
-                            stateDescription = if (channel.mute) "On" else "Off"
-                        },
-            )
-            SootToggle(
-                checked = channel.solo,
-                onCheckedChange = { onSoloToggle() },
-                label = "S",
-                role = SootToggleRole.Solo,
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .semantics {
-                            contentDescription = "Solo"
-                            stateDescription = if (channel.solo) "On" else "Off"
-                        },
-            )
-            SootToggle(
-                checked = channel.arm,
-                onCheckedChange = { onArmToggle() },
-                label = "R",
-                role = SootToggleRole.Record,
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .semantics {
-                            contentDescription = "Record arm"
-                            stateDescription = if (channel.arm) "On" else "Off"
-                        },
-            )
+            SootTooltipBox(tooltipText = "Mute track", modifier = Modifier.weight(1f)) {
+                SootToggle(
+                    checked = channel.mute,
+                    onCheckedChange = { onMuteToggle() },
+                    label = "M",
+                    role = SootToggleRole.Mute,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = "Mute"
+                                stateDescription = if (channel.mute) "On" else "Off"
+                            },
+                )
+            }
+            SootTooltipBox(tooltipText = "Solo track", modifier = Modifier.weight(1f)) {
+                SootToggle(
+                    checked = channel.solo,
+                    onCheckedChange = { onSoloToggle() },
+                    label = "S",
+                    role = SootToggleRole.Solo,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = "Solo"
+                                stateDescription = if (channel.solo) "On" else "Off"
+                            },
+                )
+            }
+            SootTooltipBox(tooltipText = "Record arm track", modifier = Modifier.weight(1f)) {
+                SootToggle(
+                    checked = channel.arm,
+                    onCheckedChange = { onArmToggle() },
+                    label = "R",
+                    role = SootToggleRole.Record,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = "Record arm"
+                                stateDescription = if (channel.arm) "On" else "Off"
+                            },
+                )
+            }
         }
 
         Spacer(Modifier.height(Spacing.xs))
@@ -805,37 +842,21 @@ private fun InsertSlotRow(
                 modifier = Modifier.weight(1f),
             )
 
-            SootToggle(
-                checked = insert.bypass,
-                onCheckedChange = { onBypass() },
-                label = "Byp",
-                role = SootToggleRole.Mute,
-                modifier =
-                    Modifier.semantics {
-                        contentDescription = "Bypass effect"
-                        stateDescription = if (insert.bypass) "On" else "Off"
-                    },
-            )
-
-            Box(
-                modifier =
-                    Modifier
-                        .size(TouchTargetMin)
-                        .clip(MixerSmallShape)
-                        .background(colors.soot0)
-                        .border(BorderHairline, colors.hairline, MixerSmallShape)
-                        .clickable(role = Role.Button, onClick = onRemove),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Remove",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp),
+            SootTooltipBox(tooltipText = "Bypass effect") {
+                SootToggle(
+                    checked = insert.bypass,
+                    onCheckedChange = { onBypass() },
+                    label = "Byp",
+                    role = SootToggleRole.Mute,
+                    modifier =
+                        Modifier.semantics {
+                            contentDescription = "Bypass effect"
+                            stateDescription = if (insert.bypass) "On" else "Off"
+                        },
                 )
             }
 
-            if (onMoveUp != null) {
+            SootTooltipBox(tooltipText = "Remove effect") {
                 Box(
                     modifier =
                         Modifier
@@ -843,34 +864,58 @@ private fun InsertSlotRow(
                             .clip(MixerSmallShape)
                             .background(colors.soot0)
                             .border(BorderHairline, colors.hairline, MixerSmallShape)
-                            .clickable(role = Role.Button, onClick = onMoveUp),
+                            .clickable(role = Role.Button, onClick = onRemove),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowUp,
-                        contentDescription = "Move up",
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Remove",
                         tint = colors.textSecondary,
                         modifier = Modifier.size(16.dp),
                     )
                 }
             }
+
+            if (onMoveUp != null) {
+                SootTooltipBox(tooltipText = "Move effect up") {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(TouchTargetMin)
+                                .clip(MixerSmallShape)
+                                .background(colors.soot0)
+                                .border(BorderHairline, colors.hairline, MixerSmallShape)
+                                .clickable(role = Role.Button, onClick = onMoveUp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowUp,
+                            contentDescription = "Move up",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
             if (onMoveDown != null) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(TouchTargetMin)
-                            .clip(MixerSmallShape)
-                            .background(colors.soot0)
-                            .border(BorderHairline, colors.hairline, MixerSmallShape)
-                            .clickable(role = Role.Button, onClick = onMoveDown),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "Move down",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
+                SootTooltipBox(tooltipText = "Move effect down") {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(TouchTargetMin)
+                                .clip(MixerSmallShape)
+                                .background(colors.soot0)
+                                .border(BorderHairline, colors.hairline, MixerSmallShape)
+                                .clickable(role = Role.Button, onClick = onMoveDown),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Move down",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }

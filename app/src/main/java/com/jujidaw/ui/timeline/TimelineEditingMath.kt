@@ -133,6 +133,22 @@ internal data class TimelineTransform(
 }
 
 /** Pure timeline math kept separate so gesture behaviour can be tested without Compose. */
+internal fun normalizeLoopRange(
+    startTick: Long,
+    endTick: Long,
+    minSpanTicks: Long = com.jujidaw.model.TICKS_PER_STEP.toLong(),
+): Pair<Long, Long> {
+    val safeMin = minSpanTicks.coerceAtLeast(1L)
+    val safeStart = startTick.coerceIn(0L, Long.MAX_VALUE - safeMin)
+    val safeEnd =
+        if (endTick > safeStart) {
+            maxOf(endTick, safeStart + safeMin)
+        } else {
+            safeStart + safeMin
+        }
+    return safeStart to safeEnd
+}
+
 internal fun snapTimelineTick(tick: Long, resolution: Long): Long {
     val safeResolution = resolution.coerceAtLeast(1L)
     val safeTick = tick.coerceAtLeast(0L)

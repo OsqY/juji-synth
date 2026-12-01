@@ -14,17 +14,105 @@ import com.jujidaw.project.PadSettings
 import com.jujidaw.project.PadSynthSessionStore
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.ProjectRepository
+import com.jujidaw.project.ProjectSessionEpoch
 import com.jujidaw.JujiDawApp
 import kotlinx.serialization.json.Json
 import com.jujidaw.model.defaultTrackSynthState
 import com.jujidaw.model.toParamsArray
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 private const val NUM_PADS = 32
 private val padPresetJson = Json { ignoreUnknownKeys = true }
+
+internal data class ReconciledPadsResult(
+    val changed: Boolean,
+    val padLoaded: List<Boolean>,
+    val padNames: List<String>,
+    val synthPresetNames: List<String>,
+    val padParams: List<PadParams>,
+)
+
+internal fun fromPadParamValues(v: PadParamValues): PadParams =
+    PadParams(
+        pitch = v.pitch,
+        pan = v.pan,
+        volume = v.volume,
+        attack = v.attack,
+        release = v.release,
+        filterCutoff = v.filterCutoff,
+        filterResonance = v.filterResonance,
+        reverse = v.reverse,
+        loop = v.loop,
+        oneShot = v.oneShot,
+        useFilter = v.useFilter,
+        synthMode = v.synthMode,
+        synthRootNote = v.synthRootNote,
+        sliceStart = v.sliceStart,
+        sliceEnd = v.sliceEnd,
+        chokeGroup = v.chokeGroup,
+    )
+
+/**
+ * Pure reconciliation helper shared between [PadsViewModel] and unit tests.
+ * Resets `padLoaded[i]` back to `false` whenever both `samplePath` and `name` are empty.
+ */
+internal fun computeReconciledPadsState(
+    currentLoaded: List<Boolean>,
+    currentNames: List<String>,
+    currentPresets: List<String>,
+    currentParams: List<PadParams>,
+    incomingStore: List<PadSettings>,
+    loadNativeSample: (path: String, globalIndex: Int) -> Unit = { _, _ -> },
+): ReconciledPadsResult {
+    var changed = false
+    val loaded = currentLoaded.toMutableList()
+    val names = currentNames.toMutableList()
+    val presetNames = currentPresets.toMutableList()
+    val params = currentParams.toMutableList()
+    for (i in 0 until NUM_PADS) {
+        val s = incomingStore.getOrNull(i) ?: PadSettings()
+        if (s.samplePath.isNotEmpty()) {
+            if (!loaded[i]) {
+                loadNativeSample(s.samplePath, i)
+                loaded[i] = true
+                names[i] = s.name.ifEmpty { "Pad ${i + 1}" }
+                changed = true
+            } else if (names[i] != s.name && s.name.isNotEmpty()) {
+                names[i] = s.name
+                changed = true
+            }
+        } else if (s.name.isEmpty()) {
+            if (loaded[i]) {
+                loaded[i] = false
+                changed = true
+            }
+            val defaultName = "Pad ${i + 1}"
+            if (names[i] != defaultName) {
+                names[i] = defaultName
+                changed = true
+            }
+        } else if (!loaded[i] || names[i] != s.name) {
+            // In-memory slice without persisted samplePath keeps loaded flag & name.
+            loaded[i] = true
+            names[i] = s.name
+            changed = true
+        }
+        if (presetNames[i] != s.synthPresetName) {
+            presetNames[i] = s.synthPresetName
+            changed = true
+        }
+        val newParams = fromPadParamValues(s.params)
+        if (params[i] != newParams) {
+            params[i] = newParams
+            changed = true
+        }
+    }
+    return ReconciledPadsResult(changed, loaded, names, presetNames, params)
+}
 
 /**
  * Pad parameter IDs (must match JniBridge.cpp nativeSetPadParam switch).
@@ -114,43 +202,55 @@ class PadsViewModel :
                 reconcilePadStore(pads)
             }
         }
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                val fresh = PadsUiState()
+                val storeSnapshot = PadSessionStore.snapshot()
+                // ProjectAutosave.applyProjectToEngine already decoded and loaded WAVs on Dispatchers.IO.
+                val result =
+                    computeReconciledPadsState(
+                        currentLoaded = fresh.padLoaded,
+                        currentNames = fresh.padNames,
+                        currentPresets = fresh.synthPresetNames,
+                        currentParams = fresh.padParams,
+                        incomingStore = storeSnapshot,
+                        loadNativeSample = { _, _ -> true },
+                    )
+                _uiState.value =
+                    if (result.changed) {
+                        fresh.copy(
+                            padLoaded = result.padLoaded,
+                            padNames = result.padNames,
+                            synthPresetNames = result.synthPresetNames,
+                            padParams = result.padParams,
+                        )
+                    } else {
+                        fresh
+                    }
+            }
+        }
     }
 
     private fun reconcilePadStore(pads: List<PadSettings>) {
         val cur = _uiState.value
-        var changed = false
-        val loaded = cur.padLoaded.toMutableList()
-        val names = cur.padNames.toMutableList()
-        val presetNames = cur.synthPresetNames.toMutableList()
-        val params = cur.padParams.toMutableList()
-        for (i in 0 until NUM_PADS) {
-            val s = pads.getOrNull(i) ?: PadSettings()
-            if (s.samplePath.isNotEmpty()) {
-                if (!loaded[i]) {
-                    SynthEngine.loadSampleToPad(s.samplePath, i)
-                    loaded[i] = true
-                    names[i] = s.name.ifEmpty { "Pad ${i + 1}" }
-                    changed = true
-                } else if (names[i] != s.name && s.name.isNotEmpty()) {
-                    names[i] = s.name
-                    changed = true
-                }
-            } else if (loaded[i] && s.name.isEmpty()) {
-                // Persisted as unloaded but UI thinks loaded: keep UI (user may
-                // have imported during this session without a store write yet).
+        val result =
+            computeReconciledPadsState(
+                currentLoaded = cur.padLoaded,
+                currentNames = cur.padNames,
+                currentPresets = cur.synthPresetNames,
+                currentParams = cur.padParams,
+                incomingStore = pads,
+                loadNativeSample = { path, idx -> SynthEngine.loadSampleToPad(path, idx) },
+            )
+        if (result.changed) {
+            _uiState.update {
+                it.copy(
+                    padLoaded = result.padLoaded,
+                    padNames = result.padNames,
+                    synthPresetNames = result.synthPresetNames,
+                    padParams = result.padParams,
+                )
             }
-            if (presetNames[i] != s.synthPresetName) {
-                presetNames[i] = s.synthPresetName
-                changed = true
-            }
-            val newParams = fromValues(s.params)
-            if (params[i] != newParams) {
-                params[i] = newParams
-                changed = true
-            }
-        }
-        if (changed) {
-            _uiState.update { it.copy(padLoaded = loaded, padNames = names, synthPresetNames = presetNames, padParams = params) }
         }
     }
 
@@ -186,25 +286,7 @@ class PadsViewModel :
             chokeGroup = p.chokeGroup,
         )
 
-    private fun fromValues(v: PadParamValues): PadParams =
-        PadParams(
-            pitch = v.pitch,
-            pan = v.pan,
-            volume = v.volume,
-            attack = v.attack,
-            release = v.release,
-            filterCutoff = v.filterCutoff,
-            filterResonance = v.filterResonance,
-            reverse = v.reverse,
-            loop = v.loop,
-            oneShot = v.oneShot,
-            useFilter = v.useFilter,
-            synthMode = v.synthMode,
-            synthRootNote = v.synthRootNote,
-            sliceStart = v.sliceStart,
-            sliceEnd = v.sliceEnd,
-            chokeGroup = v.chokeGroup,
-        )
+    private fun fromValues(v: PadParamValues): PadParams = fromPadParamValues(v)
 
     override fun onCleared() {
         SynthEngine.setTimeStretchListener(null)
@@ -358,10 +440,11 @@ class PadsViewModel :
     }
 
     /**
-     * Chop the selected pad's sample into 16 equal slices across the current bank.
-     * Delegates to the C++ engine's chopSample implementation.
+     * Chop the selected pad's sample into [numSlices] equal slices (4, 8, or 16) across the current bank.
+     * Clears any previous synthMode on overwritten pads and syncs names to [PadSessionStore].
      */
-    fun chopSelectedPad() {
+    fun chopSelectedPad(numSlices: Int = 16) {
+        val safeSlices = numSlices.coerceIn(1, 16)
         val state = _uiState.value
         val globalIndex = state.currentBank * 16 + state.selectedPad
         if (!state.padLoaded[globalIndex]) {
@@ -369,15 +452,117 @@ class PadsViewModel :
             return
         }
         val startPad = state.currentBank * 16
-        SynthEngine.chopSample(globalIndex, startPad, 16)
-        _uiState.update { s ->
-            val loaded =
-                s.padLoaded.toMutableList().apply {
-                    for (i in 0 until 16) set(startPad + i, true)
-                }
-            s.copy(padLoaded = loaded)
+        if (SynthEngine.isLoaded) {
+            SynthEngine.chopSample(globalIndex, startPad, safeSlices)
         }
-        showToast("Sample chopped into 16 slices")
+        val loaded = state.padLoaded.toMutableList()
+        val names = state.padNames.toMutableList()
+        val presets = state.synthPresetNames.toMutableList()
+        val clearedParams = state.padParams.toMutableList()
+        for (i in 0 until safeSlices) {
+            val dest = startPad + i
+            if (dest < NUM_PADS) {
+                loaded[dest] = true
+                names[dest] = "Slice ${i + 1}"
+                presets[dest] = ""
+                clearedParams[dest] = clearedParams[dest].copy(synthMode = false)
+            }
+        }
+        _uiState.update { s ->
+            s.copy(
+                padLoaded = loaded,
+                padNames = names,
+                synthPresetNames = presets,
+                padParams = clearedParams,
+            )
+        }
+        for (i in 0 until safeSlices) {
+            val dest = startPad + i
+            if (dest < NUM_PADS) {
+                if (SynthEngine.isLoaded) {
+                    SynthEngine.setPadParam(dest, PadParamIds.SYNTH_MODE, 0f)
+                    SynthEngine.setPadSynthEnabled(dest, false)
+                }
+                PadSelectionStore.notifySynthDisabled(dest)
+                PadSessionStore.setPad(
+                    dest,
+                    PadSettings(
+                        samplePath = "",
+                        name = "Slice ${i + 1}",
+                        params = toValues(clearedParams[dest]),
+                        synthPresetName = "",
+                    ),
+                )
+            }
+        }
+        showToast("Sample chopped into $safeSlices slices")
+    }
+
+    /** Clear a single pad in the active bank (sample + synth voice + params). */
+    fun clearPad(padIndex: Int) {
+        val localIndex = padIndex.coerceIn(0, 15)
+        val globalIndex = _uiState.value.currentBank * 16 + localIndex
+        if (SynthEngine.isLoaded) {
+            SynthEngine.releasePad(globalIndex)
+            SynthEngine.clearPad(globalIndex)
+            SynthEngine.setPadSynthEnabled(globalIndex, false)
+            SynthEngine.setPadParam(globalIndex, PadParamIds.SYNTH_MODE, 0f)
+        }
+        PadSelectionStore.notifySynthDisabled(globalIndex)
+        _uiState.update { s ->
+            val loaded = s.padLoaded.toMutableList().apply { set(globalIndex, false) }
+            val names = s.padNames.toMutableList().apply { set(globalIndex, "Pad ${globalIndex + 1}") }
+            val presets = s.synthPresetNames.toMutableList().apply { set(globalIndex, "") }
+            val params = s.padParams.toMutableList().apply { set(globalIndex, PadParams()) }
+            s.copy(
+                padLoaded = loaded,
+                padNames = names,
+                synthPresetNames = presets,
+                padParams = params,
+                activePads = s.activePads - localIndex,
+            )
+        }
+        PadSessionStore.setPad(globalIndex, PadSettings())
+        val bankLabel = if (_uiState.value.currentBank == 0) "A" else "B"
+        showToast("Cleared Pad $bankLabel${localIndex + 1}")
+    }
+
+    /** Clear every pad in the active bank (16 pads). */
+    fun clearBank() {
+        val bank = _uiState.value.currentBank
+        val startPad = bank * 16
+        for (i in 0 until 16) {
+            val globalIndex = startPad + i
+            if (SynthEngine.isLoaded) {
+                SynthEngine.releasePad(globalIndex)
+                SynthEngine.clearPad(globalIndex)
+                SynthEngine.setPadSynthEnabled(globalIndex, false)
+                SynthEngine.setPadParam(globalIndex, PadParamIds.SYNTH_MODE, 0f)
+            }
+            PadSelectionStore.notifySynthDisabled(globalIndex)
+            PadSessionStore.setPad(globalIndex, PadSettings())
+        }
+        _uiState.update { s ->
+            val loaded = s.padLoaded.toMutableList()
+            val names = s.padNames.toMutableList()
+            val presets = s.synthPresetNames.toMutableList()
+            val params = s.padParams.toMutableList()
+            for (i in 0 until 16) {
+                val globalIndex = startPad + i
+                loaded[globalIndex] = false
+                names[globalIndex] = "Pad ${globalIndex + 1}"
+                presets[globalIndex] = ""
+                params[globalIndex] = PadParams()
+            }
+            s.copy(
+                padLoaded = loaded,
+                padNames = names,
+                synthPresetNames = presets,
+                padParams = params,
+                activePads = emptySet(),
+            )
+        }
+        showToast("Cleared Bank ${if (bank == 0) "A" else "B"}")
     }
 
     /** Show the time-stretch BPM dialog. */
@@ -413,7 +598,7 @@ class PadsViewModel :
         }
         val ratio = bpm / origBpm
         val tempoChangePercent = (ratio - 1f) * 100.0
-        _uiState.update { it.copy(isTimeStretching = true) }
+        _uiState.update { it.copy(isTimeStretching = true, showTimeStretchDialog = false) }
         // Pitch preserved (0.0 semitones), rate follows tempo.
         SynthEngine.timeStretchPadAsync(globalIndex, tempoChangePercent, 0.0, 0.0)
     }

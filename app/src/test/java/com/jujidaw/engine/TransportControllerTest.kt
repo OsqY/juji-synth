@@ -1197,6 +1197,24 @@ class TransportControllerTest {
         assertEquals(-1, controller.queuedPatternId)
     }
 
+    @Test
+    fun stopOrReturnToStartStopsOnFirstCallAndRewindsToZeroOnSecondCall() {
+        controller.seek(TransportPosition(bar = 3, beat = 2, tick = 240))
+        controller.play()
+        fakeScheduler.controlledPlayheadSample = controller.tickToSample(2000L, 120f)
+
+        val rewoundFirst = controller.stopOrReturnToStart()
+        assertFalse(rewoundFirst)
+        assertFalse(controller.transportState.playing)
+        // Playhead should NOT jump to 0 on first stop
+        assertTrue(fakeScheduler.lastSetPlayheadSample > 0L)
+
+        val rewoundSecond = controller.stopOrReturnToStart()
+        assertTrue(rewoundSecond)
+        assertEquals(TransportPosition(0, 0, 0), controller.transportState.position)
+        assertEquals(0L, fakeScheduler.lastSetPlayheadSample)
+    }
+
     // ================================================================
     //  Helpers
     // ================================================================

@@ -128,6 +128,10 @@ fun TimelineScreen(
     var showSourceDrawer by rememberSaveable { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(persistedZoom) }
     var pinchActive by remember { mutableStateOf(false) }
+    var loopPreviewStartTick by remember { mutableStateOf<Long?>(null) }
+    var loopPreviewEndTick by remember { mutableStateOf<Long?>(null) }
+    val displayLoopStartTick = loopPreviewStartTick ?: arrangement.loopStartTick
+    val displayLoopEndTick = loopPreviewEndTick ?: arrangement.loopEndTick
     val focusRequester = remember { FocusRequester() }
 
     BackHandler(enabled = showSourceDrawer && !suppressBackHandling) {
@@ -384,6 +388,8 @@ fun TimelineScreen(
                 if (showTransportControls && showControls) {
                     TimelineControlsBand(
                         transport = transport,
+                        loopStartTick = displayLoopStartTick,
+                        loopEndTick = displayLoopEndTick,
                         snap = snap,
                         zoom = zoom,
                         deletedClipCount = deletedClipCount,
@@ -490,6 +496,12 @@ fun TimelineScreen(
                                         is TimelineGestureState.ResizingStart,
                                         is TimelineGestureState.ResizingEnd,
                                         -> resizePreview = null
+                                        TimelineGestureState.DraggingLoopStart,
+                                        TimelineGestureState.DraggingLoopEnd,
+                                        -> {
+                                            loopPreviewStartTick = null
+                                            loopPreviewEndTick = null
+                                        }
                                         else -> Unit
                                     }
                                     transitionGesture(TimelineGestureEvent.BeginPinch)
@@ -599,6 +611,26 @@ fun TimelineScreen(
                     ) {
                         // Grid + track dividers
                         Canvas(modifier = Modifier.fillMaxSize()) {
+                            val loopLeftPx = timelineTransform.tickToViewportPx(displayLoopStartTick)
+                            val loopRightPx = timelineTransform.tickToViewportPx(displayLoopEndTick)
+                            if (loopRightPx > 0f && loopLeftPx < size.width && loopRightPx > loopLeftPx) {
+                                val clampedLeft = loopLeftPx.coerceAtLeast(0f)
+                                val clampedRight = loopRightPx.coerceAtMost(size.width)
+                                if (arrangement.loopEnabled || loopPreviewStartTick != null || loopPreviewEndTick != null) {
+                                    drawRect(
+                                        color = colors.amber.copy(alpha = 0.07f),
+                                        topLeft = Offset(clampedLeft, rulerPx + scrubPx),
+                                        size = androidx.compose.ui.geometry.Size(clampedRight - clampedLeft, size.height - rulerPx - scrubPx),
+                                    )
+                                }
+                                val edgeColor = if (arrangement.loopEnabled) colors.amber.copy(alpha = 0.45f) else colors.hairline
+                                if (loopLeftPx in 0f..size.width) {
+                                    drawLine(edgeColor, Offset(loopLeftPx, rulerPx), Offset(loopLeftPx, size.height), strokeWidth = 1.5f)
+                                }
+                                if (loopRightPx in 0f..size.width) {
+                                    drawLine(edgeColor, Offset(loopRightPx, rulerPx), Offset(loopRightPx, size.height), strokeWidth = 1.5f)
+                                }
+                            }
                             for (t in 0 until 16) {
                                 if (t % 2 == 1) {
                                     drawRect(
@@ -679,11 +711,32 @@ fun TimelineScreen(
                             }
                         }
 
-                        // Bar ruler
+                        // Bar ruler + viewport-virtualized loop bracket & draggable handles
                         TimelineRuler(
                             transform = timelineTransform,
                             firstVisibleBar = firstVisibleBar,
                             lastVisibleBar = lastVisibleBar,
+                            loopEnabled = arrangement.loopEnabled,
+                            loopStartTick = displayLoopStartTick,
+                            loopEndTick = displayLoopEndTick,
+                            snapResolutionTicks = currentSnap.ticks,
+                            gestureStateHolder = gestureStateHolder,
+                            onTransitionGesture = ::transitionGesture,
+                            onPreviewLoopRange = { start, end ->
+                                loopPreviewStartTick = start
+                                loopPreviewEndTick = end
+                            },
+                            onCommitLoopRange = {
+                                val commitStart = loopPreviewStartTick ?: arrangement.loopStartTick
+                                val commitEnd = loopPreviewEndTick ?: arrangement.loopEndTick
+                                loopPreviewStartTick = null
+                                loopPreviewEndTick = null
+                                viewModel.setLoopRange(commitStart, commitEnd)
+                            },
+                            onCancelLoopDrag = {
+                                loopPreviewStartTick = null
+                                loopPreviewEndTick = null
+                            },
                             modifier = Modifier.height(rulerHeight).fillMaxWidth().testTag("timeline-ruler"),
                         )
 
@@ -1387,11 +1440,48 @@ private fun TimelineRuler(
     transform: TimelineTransform,
     firstVisibleBar: Int,
     lastVisibleBar: Int,
+    loopEnabled: Boolean,
+    loopStartTick: Long,
+    loopEndTick: Long,
+    snapResolutionTicks: Long,
+    gestureStateHolder: androidx.compose.runtime.MutableState<TimelineGestureState>,
+    onTransitionGesture: (TimelineGestureEvent) -> TimelineGestureState,
+    onPreviewLoopRange: (Long, Long) -> Unit,
+    onCommitLoopRange: () -> Unit,
+    onCancelLoopDrag: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
     val density = LocalDensity.current
+    val latestTransform by rememberUpdatedState(transform)
+    val latestStartTick by rememberUpdatedState(loopStartTick)
+    val latestEndTick by rememberUpdatedState(loopEndTick)
+    val latestSnapTicks by rememberUpdatedState(snapResolutionTicks.coerceAtLeast(TICKS_PER_STEP.toLong()))
+
+    val loopStartPx = transform.tickToViewportPx(loopStartTick)
+    val loopEndPx = transform.tickToViewportPx(loopEndTick)
+    val handleHalfPx = with(density) { (TouchTargetMin / 2).toPx() }
+    val handleColor = if (loopEnabled) colors.amber else colors.textSecondary
+
     Box(modifier = modifier) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val left = loopStartPx.coerceIn(0f, size.width)
+            val right = loopEndPx.coerceIn(0f, size.width)
+            if (right > left && loopEndPx >= 0f && loopStartPx <= size.width) {
+                drawRect(
+                    color = if (loopEnabled) colors.amber.copy(alpha = 0.24f) else colors.hairlineSubtle,
+                    topLeft = Offset(left, 0f),
+                    size = androidx.compose.ui.geometry.Size(right - left, size.height),
+                )
+                drawLine(
+                    color = handleColor,
+                    start = Offset(left, size.height - 2.dp.toPx()),
+                    end = Offset(right, size.height - 2.dp.toPx()),
+                    strokeWidth = 2.dp.toPx(),
+                )
+            }
+        }
+
         for (b in firstVisibleBar until lastVisibleBar) {
             Text(
                 text = "${b + 1}",
@@ -1402,6 +1492,151 @@ private fun TimelineRuler(
                         .offset(x = with(density) { transform.tickToViewportPx(b * (PPQ * 4L)).toDp() })
                         .padding(start = Spacing.xs, top = Spacing.xs),
             )
+        }
+
+        val isDraggingStart = gestureStateHolder.value == TimelineGestureState.DraggingLoopStart
+        if (isDraggingStart || loopStartPx in -handleHalfPx..(transform.viewportWidthPx + handleHalfPx)) {
+            TimelineLoopHandle(
+                label = "L",
+                color = handleColor,
+                description = "Drag loop start",
+                tag = "timeline-loop-handle-start",
+                xPx = loopStartPx - handleHalfPx,
+                anchorTick = loopStartTick,
+                onDragStart = { onTransitionGesture(TimelineGestureEvent.BeginDragLoopStart) == TimelineGestureState.DraggingLoopStart },
+                onDragTotalPx = { anchorTick, totalDeltaPx ->
+                    if (gestureStateHolder.value == TimelineGestureState.DraggingLoopStart) {
+                        val deltaTicks = latestTransform.pxDeltaToTicks(totalDeltaPx)
+                        val minSpan = latestSnapTicks
+                        val maxStart = (latestEndTick - minSpan).coerceAtLeast(0L)
+                        val proposedStart = snapTimelineTick((anchorTick + deltaTicks).coerceIn(0L, maxStart), minSpan)
+                        val (s, e) = normalizeLoopRange(proposedStart, latestEndTick, minSpan)
+                        onPreviewLoopRange(s, e)
+                    }
+                },
+                onDragEnd = {
+                    if (gestureStateHolder.value == TimelineGestureState.DraggingLoopStart) {
+                        onCommitLoopRange()
+                        onTransitionGesture(TimelineGestureEvent.Finish)
+                    }
+                },
+                onDragCancel = {
+                    if (gestureStateHolder.value == TimelineGestureState.DraggingLoopStart) {
+                        onCancelLoopDrag()
+                        onTransitionGesture(TimelineGestureEvent.Cancel)
+                    }
+                },
+            )
+        }
+
+        val isDraggingEnd = gestureStateHolder.value == TimelineGestureState.DraggingLoopEnd
+        if (isDraggingEnd || loopEndPx in -handleHalfPx..(transform.viewportWidthPx + handleHalfPx)) {
+            TimelineLoopHandle(
+                label = "R",
+                color = handleColor,
+                description = "Drag loop end",
+                tag = "timeline-loop-handle-end",
+                xPx = loopEndPx - handleHalfPx,
+                anchorTick = loopEndTick,
+                onDragStart = { onTransitionGesture(TimelineGestureEvent.BeginDragLoopEnd) == TimelineGestureState.DraggingLoopEnd },
+                onDragTotalPx = { anchorTick, totalDeltaPx ->
+                    if (gestureStateHolder.value == TimelineGestureState.DraggingLoopEnd) {
+                        val deltaTicks = latestTransform.pxDeltaToTicks(totalDeltaPx)
+                        val minSpan = latestSnapTicks
+                        val minEnd = (latestStartTick + minSpan).coerceAtLeast(minSpan)
+                        val proposedEnd = snapTimelineTick((anchorTick + deltaTicks).coerceAtLeast(minEnd), minSpan)
+                        val (s, e) = normalizeLoopRange(latestStartTick, proposedEnd, minSpan)
+                        onPreviewLoopRange(s, e)
+                    }
+                },
+                onDragEnd = {
+                    if (gestureStateHolder.value == TimelineGestureState.DraggingLoopEnd) {
+                        onCommitLoopRange()
+                        onTransitionGesture(TimelineGestureEvent.Finish)
+                    }
+                },
+                onDragCancel = {
+                    if (gestureStateHolder.value == TimelineGestureState.DraggingLoopEnd) {
+                        onCancelLoopDrag()
+                        onTransitionGesture(TimelineGestureEvent.Cancel)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineLoopHandle(
+    label: String,
+    color: Color,
+    description: String,
+    tag: String,
+    xPx: Float,
+    anchorTick: Long,
+    onDragStart: () -> Boolean,
+    onDragTotalPx: (Long, Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    val latestAnchorTick by rememberUpdatedState(anchorTick)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragTotalPx by rememberUpdatedState(onDragTotalPx)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+    var gestureAnchorTick by remember { mutableLongStateOf(0L) }
+    var accumulatedDeltaPx by remember { mutableFloatStateOf(0f) }
+    var isGestureOwner by remember { mutableStateOf(false) }
+
+    Box(
+        modifier =
+            Modifier
+                .offset { IntOffset(xPx.toInt(), 0) }
+                .size(TouchTargetMin, 24.dp)
+                .semantics { contentDescription = description }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            isGestureOwner = latestOnDragStart()
+                            if (isGestureOwner) {
+                                gestureAnchorTick = latestAnchorTick
+                                accumulatedDeltaPx = 0f
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (!isGestureOwner) return@detectHorizontalDragGestures
+                            change.consume()
+                            accumulatedDeltaPx += dragAmount
+                            latestOnDragTotalPx(gestureAnchorTick, accumulatedDeltaPx)
+                        },
+                        onDragEnd = {
+                            if (isGestureOwner) {
+                                isGestureOwner = false
+                                latestOnDragEnd()
+                            }
+                        },
+                        onDragCancel = {
+                            if (isGestureOwner) {
+                                isGestureOwner = false
+                                latestOnDragCancel()
+                            }
+                        },
+                    )
+                }
+                .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(width = 16.dp, height = 20.dp)
+                    .clip(RoundedCornerShape(RadiusXs))
+                    .background(colors.soot2)
+                    .border(BorderHairline, color, RoundedCornerShape(RadiusXs)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = label, color = color, style = CaptionSmall)
         }
     }
 }

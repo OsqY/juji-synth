@@ -41,7 +41,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jujidaw.JujiDawApp
+import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.model.TransportState
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.main.formatTransportPosition
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.LabelSmall
@@ -118,17 +120,49 @@ internal fun TimelineFullscreenPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        PillIconAction(
-            icon = if (transportState.playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-            contentDescription = if (transportState.playing) "Stop" else "Play",
-            tint = if (transportState.playing) colors.statePlay else colors.textPrimary,
-            onClick = {
-                if (transportController != null) {
-                    if (transportState.playing) transportController.stop() else transportController.play()
-                    transportState = transportController.transportState
-                }
-            },
-        )
+        SootTooltipBox(tooltipText = "Play playback") {
+            PillIconAction(
+                icon = Icons.Outlined.PlayArrow,
+                contentDescription = "Play",
+                tint = if (transportState.playing) colors.statePlay else colors.textPrimary,
+                onClick = {
+                    if (transportController != null && !transportState.playing) {
+                        LivePatternRecorder.cancelCountIn()
+                        transportController.play()
+                        transportState = transportController.transportState
+                    }
+                },
+            )
+        }
+
+        SootTooltipBox(tooltipText = "Stop (tap twice to return to bar 1)") {
+            PillIconAction(
+                icon = Icons.Outlined.Stop,
+                contentDescription = "Stop",
+                tint = colors.amber,
+                onClick = {
+                    if (transportController != null) {
+                        val wasCountIn = LivePatternRecorder.countInBeat.value != null
+                        val wasRecording =
+                            transportController.transportState.recording ||
+                                LivePatternRecorder.isRecordingActive.value
+                        val wasPlaying = transportController.transportState.playing
+                        LivePatternRecorder.cancelCountIn()
+                        LivePatternRecorder.stopAndCommit(transportController)
+                        if (wasCountIn || wasRecording || wasPlaying) {
+                            if (transportController.transportState.playing ||
+                                transportController.transportState.recording
+                            ) {
+                                transportController.stopOrReturnToStart()
+                            }
+                        } else {
+                            transportController.stopOrReturnToStart()
+                        }
+                        transportState = transportController.transportState
+                    }
+                },
+            )
+        }
 
         Text(
             text =
@@ -140,44 +174,60 @@ internal fun TimelineFullscreenPill(
             style = MonoMedium,
             color = colors.amber,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = Spacing.xs),
-        )
-
-        PillDivider()
-
-        Box(
             modifier =
                 Modifier
-                    .height(TouchTargetMin)
-                    .clip(PillItemShape)
-                    .background(toolColor.copy(alpha = 0.14f))
-                    .border(BorderHairline, toolColor, PillItemShape)
-                    .clickable(role = Role.Button, onClick = onCycleTool)
-                    .semantics { contentDescription = "Active tool $toolLabel. Tap to switch" }
-                    .padding(horizontal = Spacing.md)
-                    .testTag("timeline-fullscreen-tool"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = toolLabel, style = LabelSmall, color = toolColor, maxLines = 1)
-        }
-
-        PillIconAction(
-            icon = Icons.Outlined.Add,
-            contentDescription = "Open clips and patterns drawer",
-            tint = colors.textPrimary,
-            onClick = onOpenSourceDrawer,
-            modifier = Modifier.testTag("timeline-fullscreen-drawer"),
+                    .clickable(role = Role.Button) {
+                        if (transportController != null) {
+                            LivePatternRecorder.stopAndCommit(transportController)
+                            transportController.stop()
+                            transportController.seek(com.jujidaw.model.TransportPosition())
+                            transportState = transportController.transportState
+                        }
+                    }
+                    .padding(horizontal = Spacing.xs),
         )
 
         PillDivider()
 
-        PillIconAction(
-            icon = Icons.Outlined.FullscreenExit,
-            contentDescription = "Exit fullscreen",
-            tint = colors.amber,
-            onClick = onExitFullscreen,
-            modifier = Modifier.testTag("timeline-fullscreen-exit"),
-        )
+        SootTooltipBox(tooltipText = "Cycle draw / select tool") {
+            Box(
+                modifier =
+                    Modifier
+                        .height(TouchTargetMin)
+                        .clip(PillItemShape)
+                        .background(toolColor.copy(alpha = 0.14f))
+                        .border(BorderHairline, toolColor, PillItemShape)
+                        .clickable(role = Role.Button, onClick = onCycleTool)
+                        .semantics { contentDescription = "Active tool $toolLabel. Tap to switch" }
+                        .padding(horizontal = Spacing.md)
+                        .testTag("timeline-fullscreen-tool"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = toolLabel, style = LabelSmall, color = toolColor, maxLines = 1)
+            }
+        }
+
+        SootTooltipBox(tooltipText = "Open clips & patterns drawer") {
+            PillIconAction(
+                icon = Icons.Outlined.Add,
+                contentDescription = "Open clips and patterns drawer",
+                tint = colors.textPrimary,
+                onClick = onOpenSourceDrawer,
+                modifier = Modifier.testTag("timeline-fullscreen-drawer"),
+            )
+        }
+
+        PillDivider()
+
+        SootTooltipBox(tooltipText = "Exit fullscreen timeline") {
+            PillIconAction(
+                icon = Icons.Outlined.FullscreenExit,
+                contentDescription = "Exit fullscreen",
+                tint = colors.amber,
+                onClick = onExitFullscreen,
+                modifier = Modifier.testTag("timeline-fullscreen-exit"),
+            )
+        }
     }
 }
 

@@ -41,7 +41,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.model.PianoRollNote
 import com.jujidaw.project.PadSessionStore
+import com.jujidaw.ui.components.SootConfirmDialog
 import com.jujidaw.ui.components.SootStepCell
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.*
 import kotlin.math.roundToInt
 
@@ -72,6 +74,13 @@ fun SequencerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val padSettings by PadSessionStore.state.collectAsStateWithLifecycle()
     var showTools by rememberSaveable { mutableStateOf(false) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+    var showPasteConfirm by rememberSaveable { mutableStateOf(false) }
+    val activePattern = uiState.patterns[uiState.selectedPatternId]
+    val activePatternHasNotes =
+        activePattern.tracks.any { track -> track.steps.any { it.active } } ||
+            activePattern.preservedPadNotes.isNotEmpty() ||
+            activePattern.pianoRollNotes.isNotEmpty()
 
     DisposableEffect(viewModel) {
         viewModel.enterSequencerMode()
@@ -104,8 +113,14 @@ fun SequencerScreen(
             Spacer(Modifier.height(Spacing.sm))
             SequencerTools(
                 onCopy = viewModel::copyPattern,
-                onPaste = viewModel::pastePattern,
-                onClear = viewModel::clearPattern,
+                onPaste = {
+                    if (activePatternHasNotes) {
+                        showPasteConfirm = true
+                    } else {
+                        viewModel.pastePattern()
+                    }
+                },
+                onClear = { showClearConfirm = true },
                 onToggleAutomation = viewModel::toggleAutomation,
                 showAutomation = uiState.showAutomation,
                 pasteEnabled = uiState.copyBufferPattern != null,
@@ -176,6 +191,32 @@ fun SequencerScreen(
                 viewModel.setStepVelocity(uiState.velocityEditTrack, uiState.velocityEditStep, vel)
             },
             onDismiss = viewModel::dismissVelocityEditor,
+        )
+    }
+
+    if (showClearConfirm) {
+        SootConfirmDialog(
+            title = "Clear Pattern ${uiState.selectedPatternId + 1}?",
+            message = "Remove all steps and notes from Pattern ${uiState.selectedPatternId + 1}?",
+            confirmLabel = "Clear Pattern",
+            onConfirm = {
+                viewModel.clearPattern()
+                showClearConfirm = false
+            },
+            onDismiss = { showClearConfirm = false },
+        )
+    }
+
+    if (showPasteConfirm) {
+        SootConfirmDialog(
+            title = "Paste Pattern?",
+            message = "Overwrite existing notes in Pattern ${uiState.selectedPatternId + 1}?",
+            confirmLabel = "Overwrite",
+            onConfirm = {
+                viewModel.pastePattern()
+                showPasteConfirm = false
+            },
+            onDismiss = { showPasteConfirm = false },
         )
     }
 }
@@ -292,6 +333,7 @@ private fun SequencerTools(
             contentDescription = "Paste pattern",
             enabled = pasteEnabled,
             onClick = onPaste,
+            modifier = Modifier.testTag("sequencer-paste"),
         )
         SequencerIconButton(
             icon = Icons.Outlined.Delete,
@@ -366,36 +408,38 @@ private fun SequencerIconButton(
 ) {
     val colors = SootTheme.colors
     val accent = if (destructive) colors.stateRecord else colors.amber
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (selected) accent.copy(alpha = 0.16f) else colors.soot0)
-                .border(
-                    BorderHairline,
-                    if (selected || destructive) accent else colors.hairline,
-                    RoundedCornerShape(RadiusSm),
-                ).then(
-                    if (selectionAware) {
-                        Modifier.selectable(selected = selected, enabled = enabled, onClick = onClick, role = role)
-                    } else {
-                        Modifier.clickable(enabled = enabled, role = role, onClick = onClick)
+    SootTooltipBox(tooltipText = contentDescription) {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(RoundedCornerShape(RadiusSm))
+                    .background(if (selected) accent.copy(alpha = 0.16f) else colors.soot0)
+                    .border(
+                        BorderHairline,
+                        if (selected || destructive) accent else colors.hairline,
+                        RoundedCornerShape(RadiusSm),
+                    ).then(
+                        if (selectionAware) {
+                            Modifier.selectable(selected = selected, enabled = enabled, onClick = onClick, role = role)
+                        } else {
+                            Modifier.clickable(enabled = enabled, role = role, onClick = onClick)
+                        },
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint =
+                    when {
+                        !enabled -> colors.textDisabled
+                        selected || destructive -> accent
+                        else -> colors.textPrimary
                     },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint =
-                when {
-                    !enabled -> colors.textDisabled
-                    selected || destructive -> accent
-                    else -> colors.textPrimary
-                },
-            modifier = Modifier.size(20.dp),
-        )
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 

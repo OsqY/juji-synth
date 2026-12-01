@@ -67,6 +67,7 @@ import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootDrawbarStrip
 import com.jujidaw.ui.components.SootEnumSelector
 import com.jujidaw.ui.components.SootSectionCard
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.BorderFocus
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.CaptionSmall
@@ -363,21 +364,23 @@ private fun FeluccaPresetAndVoiceBar(
                     .border(BorderHairline, colors.hairline, FeluccaControlShape),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier =
-                    Modifier
-                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                        .clickable(role = Role.Button, onClick = onPrevPreset)
-                        .semantics { contentDescription = "Previous preset" }
-                        .testTag("felucca-preset-prev"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ChevronLeft,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
+            SootTooltipBox(tooltipText = "Previous preset") {
+                Box(
+                    modifier =
+                        Modifier
+                            .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                            .clickable(role = Role.Button, onClick = onPrevPreset)
+                            .semantics { contentDescription = "Previous preset" }
+                            .testTag("felucca-preset-prev"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronLeft,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
 
             Row(
@@ -407,55 +410,59 @@ private fun FeluccaPresetAndVoiceBar(
                 )
             }
 
-            Box(
-                modifier =
-                    Modifier
-                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                        .clickable(role = Role.Button, onClick = onNextPreset)
-                        .semantics { contentDescription = "Next preset" }
-                        .testTag("felucca-preset-next"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
+            SootTooltipBox(tooltipText = "Next preset") {
+                Box(
+                    modifier =
+                        Modifier
+                            .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                            .clickable(role = Role.Button, onClick = onNextPreset)
+                            .semantics { contentDescription = "Next preset" }
+                            .testTag("felucca-preset-next"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
 
-        Box(
-            modifier =
-                Modifier
-                    .height(TouchTargetMin)
-                    .widthIn(min = 64.dp)
-                    .clip(FeluccaControlShape)
-                    .background(if (isMono) colors.amberSubtle else colors.soot1)
-                    .border(
-                        BorderHairline,
-                        if (isMono) colors.amber else colors.hairline,
-                        FeluccaControlShape,
-                    )
-                    .toggleable(
-                        value = isMono,
-                        role = Role.Switch,
-                        onValueChange = { onToggleMono() },
-                    )
-                    .semantics {
-                        contentDescription = "Voice mode"
-                        stateDescription = if (isMono) "Mono" else "Poly"
-                    }
-                    .padding(horizontal = Spacing.sm)
-                    .testTag("felucca-mono-toggle"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = if (isMono) "MONO" else "POLY",
-                style = LabelSmall,
-                color = if (isMono) colors.amber else colors.textPrimary,
-                maxLines = 1,
-            )
+        SootTooltipBox(tooltipText = if (isMono) "Switch to polyphonic voices" else "Switch to monophonic voice") {
+            Box(
+                modifier =
+                    Modifier
+                        .height(TouchTargetMin)
+                        .widthIn(min = 64.dp)
+                        .clip(FeluccaControlShape)
+                        .background(if (isMono) colors.amberSubtle else colors.soot1)
+                        .border(
+                            BorderHairline,
+                            if (isMono) colors.amber else colors.hairline,
+                            FeluccaControlShape,
+                        )
+                        .toggleable(
+                            value = isMono,
+                            role = Role.Switch,
+                            onValueChange = { onToggleMono() },
+                        )
+                        .semantics {
+                            contentDescription = "Voice mode"
+                            stateDescription = if (isMono) "Mono" else "Poly"
+                        }
+                        .padding(horizontal = Spacing.sm)
+                        .testTag("felucca-mono-toggle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isMono) "MONO" else "POLY",
+                    style = LabelSmall,
+                    color = if (isMono) colors.amber else colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

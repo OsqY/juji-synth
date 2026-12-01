@@ -7,6 +7,7 @@
 SamplerInstrument::SamplerInstrument() {
     for (int i = 0; i < NUM_PADS; i++) {
         pads_[i].buffer = nullptr;
+        pads_[i].activeBuffer.store(nullptr, std::memory_order_relaxed);
     }
 }
 
@@ -27,16 +28,35 @@ float SamplerInstrument::process() {
 
 void SamplerInstrument::processToTracks(float* outputs, int trackCount) {
     if (outputs == nullptr || trackCount <= 0) return;
+
+    const uint32_t stopMask = pendingPadStopMask_.exchange(0u, std::memory_order_acq_rel);
+    if (stopMask != 0u) {
+        for (auto& voice : voices_) {
+            if (voice.isActive() && voice.padIndex >= 0 && voice.padIndex < NUM_PADS &&
+                (stopMask & (1u << voice.padIndex)) != 0u) {
+                voice.reset();
+            }
+        }
+    }
+
     int active = 0;
+    uint32_t activePads = 0u;
     for (auto& voice : voices_) {
         if (voice.isActive()) {
             float sample = voice.process() * masterVolume_;
             if (voice.trackIndex >= 0 && voice.trackIndex < trackCount) {
                 outputs[voice.trackIndex] += sample;
             }
-            active++;
+            if (voice.isActive()) {
+                active++;
+                if (voice.padIndex >= 0 && voice.padIndex < NUM_PADS) {
+                    activePads |= (1u << voice.padIndex);
+                }
+            }
         }
     }
+    activePadMask_.store(activePads, std::memory_order_release);
+    processEpoch_.fetch_add(1, std::memory_order_release);
     // Mix in per-pad synth output (synth-mode pads).
     if (audioEngine_) {
         for (int p = 0; p < AudioEngine::PAD_SYNTH_COUNT; p++) {
@@ -79,7 +99,8 @@ void SamplerInstrument::noteOn(int midiNote, int velocity) {
         return;
     }
 
-    if (!pad.buffer || !pad.buffer->isLoaded()) return;
+    const SampleBuffer* buf = pad.activeBuffer.load(std::memory_order_acquire);
+    if (!buf || !buf->isLoaded()) return;
 
     int voiceIdx = allocateVoice();
     if (voiceIdx < 0) return;
@@ -96,7 +117,7 @@ void SamplerInstrument::noteOn(int midiNote, int velocity) {
     voice.useFilter = pad.useFilter;
     voice.filter.setCutoff(static_cast<double>(pad.filterCutoff));
     voice.filter.setResonance(static_cast<double>(pad.filterResonance));
-    voice.start(pad.buffer.get(), midiNote, velocity);
+    voice.start(buf, midiNote, velocity, padIndex);
     voice.trackIndex = 1;
 }
 
@@ -159,28 +180,72 @@ const PadConfig& SamplerInstrument::getPad(int index) const {
     return pads_[index];
 }
 
+std::shared_ptr<SampleBuffer> SamplerInstrument::getPadBuffer(int index) const {
+    if (index < 0 || index >= NUM_PADS) return nullptr;
+    std::lock_guard<std::mutex> lock(bufferMutex_);
+    return pads_[index].buffer;
+}
+
+void SamplerInstrument::pruneRetiredBuffersLocked() {
+    const uint64_t epoch = processEpoch_.load(std::memory_order_acquire);
+    const uint32_t activeMask = activePadMask_.load(std::memory_order_acquire);
+    std::erase_if(retiredBuffers_, [epoch, activeMask](const RetiredBuffer& entry) {
+        const bool audioInFlightReleased = epoch >= entry.retiredEpoch + 2;
+        const bool padInactive =
+            entry.padIndex < 0 || entry.padIndex >= NUM_PADS ||
+            (activeMask & (1u << entry.padIndex)) == 0u;
+        return audioInFlightReleased && padInactive;
+    });
+}
+
+void SamplerInstrument::replacePadBufferLocked(int index, std::shared_ptr<SampleBuffer> newBuffer,
+                                             bool stopVoices) {
+    auto old = std::move(pads_[index].buffer);
+    pads_[index].buffer = std::move(newBuffer);
+    pads_[index].activeBuffer.store(pads_[index].buffer.get(), std::memory_order_release);
+    if (stopVoices) {
+        pendingPadStopMask_.fetch_or(1u << index, std::memory_order_release);
+    }
+    if (old) {
+        retiredBuffers_.push_back(RetiredBuffer{
+            index,
+            processEpoch_.load(std::memory_order_acquire),
+            std::move(old),
+        });
+    }
+    pruneRetiredBuffersLocked();
+}
+
 void SamplerInstrument::setPadBuffer(int index, std::shared_ptr<SampleBuffer> buffer) {
     if (index >= 0 && index < NUM_PADS) {
-        pads_[index].buffer = std::move(buffer);
+        std::lock_guard<std::mutex> lock(bufferMutex_);
+        replacePadBufferLocked(index, std::move(buffer), true);
     }
 }
 
 void SamplerInstrument::clearPad(int index) {
     if (index >= 0 && index < NUM_PADS) {
-        pads_[index].buffer = nullptr;
+        std::lock_guard<std::mutex> lock(bufferMutex_);
+        pads_[index].synthMode.store(false, std::memory_order_release);
+        replacePadBufferLocked(index, nullptr, true);
     }
 }
 
 bool SamplerInstrument::timeStretchPad(int padIndex, double tempoChangePercent,
                                        double pitchSemiTones, double rateChangePercent) {
     if (padIndex < 0 || padIndex >= NUM_PADS) return false;
-    const auto& src = pads_[padIndex].buffer;
+    std::shared_ptr<SampleBuffer> src;
+    {
+        std::lock_guard<std::mutex> lock(bufferMutex_);
+        src = pads_[padIndex].buffer;
+    }
     if (!src || !src->isLoaded()) return false;
 
     auto stretched = src->createTimeStretched(tempoChangePercent, pitchSemiTones, rateChangePercent);
     if (!stretched) return false;
 
-    pads_[padIndex].buffer = std::move(stretched);
+    std::lock_guard<std::mutex> lock(bufferMutex_);
+    replacePadBufferLocked(padIndex, std::move(stretched), true);
     return true;
 }
 
@@ -189,7 +254,12 @@ void SamplerInstrument::chopSample(int sourcePad, int startPad, int numSlices) {
     if (startPad < 0 || startPad >= NUM_PADS) return;
     if (numSlices <= 0) return;
 
-    const auto& source = pads_[sourcePad].buffer;
+    // Hold shared_ptr by value under bufferMutex_ so slicing cannot free or race with UI writes.
+    std::shared_ptr<SampleBuffer> source;
+    {
+        std::lock_guard<std::mutex> lock(bufferMutex_);
+        source = pads_[sourcePad].buffer;
+    }
     if (!source || !source->isLoaded()) return;
 
     int totalFrames = source->getNumFrames();
@@ -198,6 +268,8 @@ void SamplerInstrument::chopSample(int sourcePad, int startPad, int numSlices) {
     if (sliceFrames <= 0) return;
 
     const auto& srcSamples = source->getSamples();
+    std::vector<std::shared_ptr<SampleBuffer>> slicedBuffers;
+    slicedBuffers.reserve(numSlices);
 
     for (int i = 0; i < numSlices && (startPad + i) < NUM_PADS; i++) {
         int startFrame = i * sliceFrames;
@@ -212,9 +284,15 @@ void SamplerInstrument::chopSample(int sourcePad, int startPad, int numSlices) {
             slice.begin()
         );
 
-        auto buffer = std::make_shared<SampleBuffer>(
-            std::move(slice), source->getSampleRate(), channels);
-        pads_[startPad + i].buffer = buffer;
+        slicedBuffers.push_back(
+            std::make_shared<SampleBuffer>(std::move(slice), source->getSampleRate(), channels));
+    }
+
+    std::lock_guard<std::mutex> lock(bufferMutex_);
+    for (int i = 0; i < static_cast<int>(slicedBuffers.size()); i++) {
+        const int destPad = startPad + i;
+        pads_[destPad].synthMode.store(false, std::memory_order_release);
+        replacePadBufferLocked(destPad, std::move(slicedBuffers[i]), true);
     }
 }
 
@@ -258,7 +336,8 @@ void SamplerInstrument::triggerPadInternal(int padIndex, int velocity, bool from
         return;
     }
 
-    if (!pad.buffer || !pad.buffer->isLoaded()) return;
+    const SampleBuffer* buf = pad.activeBuffer.load(std::memory_order_acquire);
+    if (!buf || !buf->isLoaded()) return;
     int voiceIdx = allocateVoice();
     if (voiceIdx < 0) return;
 
@@ -276,7 +355,7 @@ void SamplerInstrument::triggerPadInternal(int padIndex, int velocity, bool from
     voice.filter.setResonance(static_cast<double>(pad.filterResonance));
     // Keep the global pad index as the voice note so release/voice tracking
     // remains deterministic regardless of the currently selected UI bank.
-    voice.start(pad.buffer.get(), padIndex, velocity);
+    voice.start(buf, padIndex, velocity, padIndex);
     voice.trackIndex = trackIndex;
     voice.triggerId = triggerId;
 }

@@ -1,5 +1,6 @@
 package com.jujidaw.ui.pads
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Timer
@@ -47,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -72,9 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jujidaw.ui.components.SootConfirmDialog
 import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootSegmentedControl
 import com.jujidaw.ui.components.SootToggle
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.keyboard.padVisualIntensityFromNormalizedY
 import com.jujidaw.ui.theme.BodyMedium
@@ -116,6 +121,11 @@ fun PadsScreen(
     var showEditTools by rememberSaveable { mutableStateOf(false) }
     var showPadCatalogue by rememberSaveable { mutableStateOf(false) }
     var catalogueCategory by rememberSaveable { mutableStateOf("Drums") }
+    var pendingImportUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var showChopConfirm by rememberSaveable { mutableStateOf(false) }
+    var chopSliceCount by rememberSaveable { mutableIntStateOf(16) }
+    var showClearBankConfirm by rememberSaveable { mutableStateOf(false) }
+    var showClearPadConfirm by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.toastMessage) {
         state.toastMessage?.let { msg ->
@@ -128,7 +138,13 @@ fun PadsScreen(
         rememberLauncherForActivityResult(
             ActivityResultContracts.GetContent(),
         ) { uri ->
-            viewModel.importSample(context, uri)
+            if (uri != null) {
+                if (state.padLoaded.getOrElse(state.currentBank * 16 + state.selectedPad) { false }) {
+                    pendingImportUri = uri
+                } else {
+                    viewModel.importSample(context, uri)
+                }
+            }
         }
 
     val globalSelectedPad = state.currentBank * 16 + state.selectedPad
@@ -162,10 +178,17 @@ fun PadsScreen(
                 Spacer(modifier = Modifier.height(Spacing.sm))
                 PadsEditTools(
                     onImportClick = { pickAudio.launch("audio/*") },
-                    onChopClick = viewModel::chopSelectedPad,
+                    onChopClick = {
+                        if (state.padLoaded.getOrElse(globalSelectedPad) { false }) {
+                            showChopConfirm = true
+                        } else {
+                            Toast.makeText(context, "No sample on selected pad", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onTimeStretchClick = viewModel::showTimeStretchDialog,
                     onEditClick = viewModel::showEditSheet,
                     onSynthClick = viewModel::toggleSelectedSynthMode,
+                    onClearBankClick = { showClearBankConfirm = true },
                     isTimeStretching = state.isTimeStretching,
                     synthEnabled = state.padParams[globalSelectedPad].synthMode,
                 )
@@ -218,12 +241,90 @@ fun PadsScreen(
 
     if (state.showTimeStretchDialog) {
         TimeStretchDialog(
+            padName = state.padNames.getOrElse(globalSelectedPad) { "Pad" },
             bpm = state.timeStretchBpm,
             originalBpm = state.timeStretchOriginalBpm,
             onBpmChange = viewModel::setTimeStretchBpm,
             onOriginalBpmChange = viewModel::setTimeStretchOriginalBpm,
             onConfirm = viewModel::applyTimeStretch,
             onDismiss = viewModel::dismissTimeStretchDialog,
+        )
+    }
+
+    pendingImportUri?.let { uri ->
+        val padName = state.padNames.getOrElse(globalSelectedPad) { "Pad" }
+        SootConfirmDialog(
+            title = "Replace Sample?",
+            message = "Replace '$padName' on Pad $selectedBankLabel${state.selectedPad + 1}?",
+            confirmLabel = "Replace",
+            onConfirm = {
+                viewModel.importSample(context, uri)
+                pendingImportUri = null
+            },
+            onDismiss = { pendingImportUri = null },
+        )
+    }
+
+    if (showChopConfirm) {
+        val padName = state.padNames.getOrElse(globalSelectedPad) { "Sample" }
+        SootConfirmDialog(
+            title = "Chop Sample to Bank?",
+            message =
+                "Chop '$padName' into $chopSliceCount slices across Bank $selectedBankLabel? " +
+                    "Existing pads in those slots will be overwritten.",
+            confirmLabel = "Chop ($chopSliceCount)",
+            onConfirm = {
+                viewModel.chopSelectedPad(chopSliceCount)
+                showChopConfirm = false
+            },
+            onDismiss = { showChopConfirm = false },
+            extraContent = {
+                SootSegmentedControl(
+                    options = listOf("4", "8", "16"),
+                    selectedIndex =
+                        when (chopSliceCount) {
+                            4 -> 0
+                            8 -> 1
+                            else -> 2
+                        },
+                    onSelect = { idx ->
+                        chopSliceCount =
+                            when (idx) {
+                                0 -> 4
+                                1 -> 8
+                                else -> 16
+                            }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+        )
+    }
+
+    if (showClearBankConfirm) {
+        SootConfirmDialog(
+            title = "Clear Bank $selectedBankLabel?",
+            message = "Clear all 16 pads (samples, slices, and synth mode) in Bank $selectedBankLabel?",
+            confirmLabel = "Clear Bank",
+            onConfirm = {
+                viewModel.clearBank()
+                showClearBankConfirm = false
+            },
+            onDismiss = { showClearBankConfirm = false },
+        )
+    }
+
+    if (showClearPadConfirm) {
+        SootConfirmDialog(
+            title = "Clear Pad $selectedBankLabel${state.selectedPad + 1}?",
+            message = "Unload the sample and reset Pad $selectedBankLabel${state.selectedPad + 1}?",
+            confirmLabel = "Clear Pad",
+            onConfirm = {
+                viewModel.clearPad(state.selectedPad)
+                showClearPadConfirm = false
+                viewModel.dismissEditSheet()
+            },
+            onDismiss = { showClearPadConfirm = false },
         )
     }
 
@@ -252,6 +353,7 @@ fun PadsScreen(
                         showPadCatalogue = true
                     }
                 },
+                onClearPad = { showClearPadConfirm = true },
             )
         }
     }
@@ -287,6 +389,7 @@ private fun PadsToolbar(
                 selected = currentBank == 0,
                 accentColor = PadBankA,
                 onClick = { onBankChange(0) },
+                tooltipText = "Bank A (Pads 1-16)",
                 modifier = Modifier.testTag("pads-bank-a"),
             )
             BankButton(
@@ -294,6 +397,7 @@ private fun PadsToolbar(
                 selected = currentBank == 1,
                 accentColor = PadBankB,
                 onClick = { onBankChange(1) },
+                tooltipText = "Bank B (Pads 17-32)",
                 modifier = Modifier.testTag("pads-bank-b"),
             )
         }
@@ -313,6 +417,7 @@ private fun PadsToolbar(
                 selected = fullVelocity,
                 accentColor = colors.amber,
                 onClick = onToggleFullVelocity,
+                tooltipText = "Full velocity (127)",
                 modifier = Modifier.testTag("pads-full-vel"),
             )
             ToolbarButton(
@@ -333,6 +438,7 @@ private fun PadsEditTools(
     onTimeStretchClick: () -> Unit,
     onEditClick: () -> Unit,
     onSynthClick: () -> Unit,
+    onClearBankClick: () -> Unit,
     isTimeStretching: Boolean,
     synthEnabled: Boolean,
 ) {
@@ -357,12 +463,13 @@ private fun PadsEditTools(
         )
         ToolbarButton(
             icon = Icons.Outlined.ContentCut,
-            contentDescription = "Chop sample",
+            contentDescription = "Chop sample across bank",
             onClick = onChopClick,
+            modifier = Modifier.testTag("pads-chop"),
         )
         ToolbarButton(
             icon = Icons.Outlined.Timer,
-            contentDescription = "Time stretch",
+            contentDescription = "Time-stretch pad",
             onClick = onTimeStretchClick,
             enabled = !isTimeStretching,
         )
@@ -375,9 +482,16 @@ private fun PadsEditTools(
         )
         ToolbarButton(
             icon = Icons.Outlined.Tune,
-            contentDescription = "Edit pad",
+            contentDescription = "Edit pad parameters",
             onClick = onEditClick,
             modifier = Modifier.testTag("pads-edit"),
+        )
+        ToolbarButton(
+            icon = Icons.Outlined.DeleteOutline,
+            contentDescription = "Clear current bank",
+            onClick = onClearBankClick,
+            destructive = true,
+            modifier = Modifier.testTag("pads-clear-bank"),
         )
     }
 }
@@ -389,24 +503,32 @@ private fun BankButton(
     accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tooltipText: String? = null,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(PadTileShape)
-                .background(if (selected) accentColor.copy(alpha = 0.16f) else colors.soot0)
-                .border(BorderHairline, if (selected) accentColor else colors.hairline, PadTileShape)
-                .selectable(selected = selected, onClick = onClick, role = Role.RadioButton),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) accentColor else colors.textPrimary,
-            style = LabelSmall,
-            fontWeight = FontWeight.Bold,
-        )
+    val button: @Composable () -> Unit = {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(PadTileShape)
+                    .background(if (selected) accentColor.copy(alpha = 0.16f) else colors.soot0)
+                    .border(BorderHairline, if (selected) accentColor else colors.hairline, PadTileShape)
+                    .selectable(selected = selected, onClick = onClick, role = Role.RadioButton),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (selected) accentColor else colors.textPrimary,
+                style = LabelSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+    if (tooltipText != null) {
+        SootTooltipBox(tooltipText = tooltipText, content = button)
+    } else {
+        button()
     }
 }
 
@@ -417,43 +539,47 @@ private fun ToolbarButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     active: Boolean = false,
+    destructive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(PadTileShape)
-                .background(
+    val highlight = if (destructive) colors.stateRecord else colors.amber
+    SootTooltipBox(tooltipText = contentDescription) {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(PadTileShape)
+                    .background(
+                        when {
+                            !enabled -> colors.soot0.copy(alpha = 0.5f)
+                            active -> colors.amberSubtle
+                            else -> colors.soot0
+                        },
+                    )
+                    .border(
+                        BorderHairline,
+                        when {
+                            !enabled -> colors.hairlineSubtle
+                            active || destructive -> highlight
+                            else -> colors.hairline
+                        },
+                        PadTileShape,
+                    ).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint =
                     when {
-                        !enabled -> colors.soot0.copy(alpha = 0.5f)
-                        active -> colors.amberSubtle
-                        else -> colors.soot0
+                        !enabled -> colors.textDisabled
+                        active || destructive -> highlight
+                        else -> colors.textPrimary
                     },
-                )
-                .border(
-                    BorderHairline,
-                    when {
-                        !enabled -> colors.hairlineSubtle
-                        active -> colors.amber
-                        else -> colors.hairline
-                    },
-                    PadTileShape,
-                ).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint =
-                when {
-                    !enabled -> colors.textDisabled
-                    active -> colors.amber
-                    else -> colors.textPrimary
-                },
-            modifier = Modifier.size(20.dp),
-        )
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -659,6 +785,7 @@ private fun SamplerPad(
 
 @Composable
 private fun TimeStretchDialog(
+    padName: String,
     bpm: String,
     originalBpm: String,
     onBpmChange: (String) -> Unit,
@@ -673,7 +800,11 @@ private fun TimeStretchDialog(
         title = { Text("Time-Stretch Pad", color = colors.textPrimary, style = TitleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                Text("Match sample tempo to target BPM:", color = colors.textSecondary, style = CaptionSmall)
+                Text(
+                    "Stretches & replaces '$padName' in-place. Target BPM:",
+                    color = colors.textSecondary,
+                    style = CaptionSmall,
+                )
                 OutlinedTextField(
                     value = originalBpm,
                     onValueChange = onOriginalBpmChange,
@@ -727,6 +858,7 @@ private fun PadEditSheet(
     onSliceEndChange: (Int, Float) -> Unit,
     onChokeGroupChange: (Int, Int) -> Unit,
     onBrowseCatalogue: () -> Unit,
+    onClearPad: () -> Unit,
 ) {
     val colors = SootTheme.colors
     val modeOptions = remember { listOf("Sample", "Synth") }
@@ -999,6 +1131,26 @@ private fun PadEditSheet(
                     onChokeGroupChange(padIndex, params.chokeGroup + 1)
                 }
             }
+        }
+
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMin)
+                    .clip(PadTileShape)
+                    .background(colors.soot0)
+                    .border(BorderHairline, colors.stateRecord.copy(alpha = 0.7f), PadTileShape)
+                    .clickable(role = Role.Button, onClick = onClearPad)
+                    .testTag("pad-edit-clear"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Clear Pad",
+                color = colors.stateRecord,
+                style = LabelSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }

@@ -12,11 +12,13 @@ import com.jujidaw.project.AutomationPoint
 import com.jujidaw.project.InsertFxSlot
 import com.jujidaw.project.MixerSessionStore
 import com.jujidaw.project.MixerState
+import com.jujidaw.project.ProjectSessionEpoch
 import com.jujidaw.project.TrackState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -138,6 +140,11 @@ class MixerViewModel : ViewModel() {
                 if (restored.channels != current.channels || restored.master != current.master) {
                     _uiState.value = current.copy(channels = restored.channels, master = restored.master)
                 }
+            }
+        }
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                _uiState.value = mixerUiState(MixerSessionStore.snapshot())
             }
         }
         startLevelPolling()

@@ -53,6 +53,7 @@ import com.jujidaw.model.MidiLearnMode
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.create.buildFeluccaCatalogue
@@ -683,41 +684,43 @@ private fun SynthToolbarAction(
             description == "MIDI learn" && active -> colors.midiLearn
             else -> colors.amber
         }
-    Box(
-        modifier =
-            Modifier
-                .height(TouchTargetMin)
-                .widthIn(min = TouchTargetMin)
-                .clip(SynthControlShape)
-                .background(if (enabled && (active || danger)) accent.copy(alpha = 0.16f) else colors.soot0)
-                .border(
-                    BorderHairline,
+    SootTooltipBox(tooltipText = description) {
+        Box(
+            modifier =
+                Modifier
+                    .height(TouchTargetMin)
+                    .widthIn(min = TouchTargetMin)
+                    .clip(SynthControlShape)
+                    .background(if (enabled && (active || danger)) accent.copy(alpha = 0.16f) else colors.soot0)
+                    .border(
+                        BorderHairline,
+                        when {
+                            !enabled -> colors.hairlineSubtle
+                            active || danger -> accent
+                            else -> colors.hairline
+                        },
+                        SynthControlShape,
+                    )
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    .semantics {
+                        contentDescription = description
+                        if (description == "MIDI learn") stateDescription = if (active) "On" else "Off"
+                    }.testTag(tag)
+                    .padding(horizontal = Spacing.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                color =
                     when {
-                        !enabled -> colors.hairlineSubtle
+                        !enabled -> colors.textDisabled
                         active || danger -> accent
-                        else -> colors.hairline
+                        else -> colors.textPrimary
                     },
-                    SynthControlShape,
-                )
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .semantics {
-                    contentDescription = description
-                    if (description == "MIDI learn") stateDescription = if (active) "On" else "Off"
-                }.testTag(tag)
-                .padding(horizontal = Spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color =
-                when {
-                    !enabled -> colors.textDisabled
-                    active || danger -> accent
-                    else -> colors.textPrimary
-                },
-            style = LabelSmall,
-            maxLines = 1,
-        )
+                style = LabelSmall,
+                maxLines = 1,
+            )
+        }
     }
 }
 

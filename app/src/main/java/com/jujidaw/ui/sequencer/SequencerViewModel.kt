@@ -16,11 +16,13 @@ import com.jujidaw.project.AutomationPoint
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PatternSelectionStore
 import com.jujidaw.project.ProjectAutosave
+import com.jujidaw.project.ProjectSessionEpoch
 import com.jujidaw.project.TrackInstrumentKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -133,7 +135,25 @@ class SequencerViewModel(
             )
 
         // Load initial patterns into the transport controller.
-        syncActivePatternToTransport()
+        syncActivePatternToTransport(saveToDisk = false)
+
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                val freshPatterns =
+                    List(16) { id ->
+                        transportController.patterns.firstOrNull { it.id == id }?.toSequencerPattern()
+                            ?: SequencerPattern(id = id)
+                    }
+                val selected = PatternSelectionStore.selectedPattern.value
+                _uiState.value =
+                    SequencerUiState(
+                        patterns = freshPatterns,
+                        selectedPatternId = selected,
+                        viewMode = SequencerViewMode.STEP,
+                        bpm = transportController.transportState.tempoBpm,
+                    )
+            }
+        }
 
         // Poll transport position to derive current step and playing state.
         viewModelScope.launch {

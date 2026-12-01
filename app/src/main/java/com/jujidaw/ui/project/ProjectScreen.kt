@@ -61,6 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.diagnostics.RuntimeHealth
 import com.jujidaw.project.ProjectInfo
+import com.jujidaw.ui.components.SootConfirmDialog
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.BodyMedium
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.CaptionSmall
@@ -209,7 +211,7 @@ fun ProjectScreen(
                 ProjectList(
                     projects = state.projects,
                     currentProjectName = state.currentProjectName,
-                    onLoad = viewModel::loadProject,
+                    onLoad = viewModel::requestLoadProject,
                     onDelete = viewModel::showDeleteConfirm,
                     onRename = viewModel::showRenameDialog,
                     modifier = Modifier.fillMaxSize(),
@@ -220,8 +222,30 @@ fun ProjectScreen(
 
     if (state.showNewDialog) {
         NewProjectDialog(
+            currentProjectName = state.currentProjectName,
+            hasSessionWork = viewModel.hasSessionWork(),
+            existingProjectNames = state.projects.map { it.name }.toSet(),
             onConfirm = viewModel::createNewProject,
             onDismiss = viewModel::dismissNewDialog,
+        )
+    }
+
+    state.pendingLoadProject?.let { pending ->
+        val activeName = state.currentProjectName
+        SootConfirmDialog(
+            title = "Load '${pending.name}'?",
+            message =
+                if (activeName != null) {
+                    "Save changes to '$activeName' before loading '${pending.name}'?"
+                } else {
+                    "Loading '${pending.name}' will replace your unsaved session work."
+                },
+            confirmLabel = if (activeName != null) "Discard & Load" else "Load",
+            onConfirm = { viewModel.loadProject(pending, saveCurrentFirst = false) },
+            neutralLabel = if (activeName != null) "Save & Load" else null,
+            onNeutral = if (activeName != null) { { viewModel.loadProject(pending, saveCurrentFirst = true) } } else null,
+            isDestructive = true,
+            onDismiss = viewModel::dismissPendingLoad,
         )
     }
 
@@ -298,6 +322,7 @@ private fun ProjectToolbar(
             color = colors.signalTeal,
             onClick = onSave,
             enabled = currentProject != null,
+            tooltipText = "Save active project",
         )
         ProjectIconButton(
             icon = Icons.Outlined.Tune,
@@ -340,6 +365,7 @@ private fun ProjectTools(
                 color = colors.signalTeal,
                 onClick = onImportAudio,
                 enabled = currentProject != null,
+                tooltipText = "Import audio file to timeline",
             )
             if (isExporting) {
                 Text(
@@ -349,13 +375,26 @@ private fun ProjectTools(
                     modifier = Modifier.padding(horizontal = Spacing.sm),
                 )
             } else {
-                ProjectActionButton("MIX", colors.amber, onExportMix, enabled = currentProject != null)
-                ProjectActionButton("STEMS", colors.amber, onExportStems, enabled = currentProject != null)
+                ProjectActionButton(
+                    label = "MIX",
+                    color = colors.amber,
+                    onClick = onExportMix,
+                    enabled = currentProject != null,
+                    tooltipText = "Export master mixdown WAV",
+                )
+                ProjectActionButton(
+                    label = "STEMS",
+                    color = colors.amber,
+                    onClick = onExportStems,
+                    enabled = currentProject != null,
+                    tooltipText = "Export individual track stems",
+                )
             }
             ProjectActionButton(
                 label = "DIAG",
                 color = colors.textPrimary,
                 onClick = onDiagnostics,
+                tooltipText = "Open audio & runtime diagnostics",
                 modifier = Modifier.testTag("project-diagnostics"),
             )
         }
@@ -375,29 +414,37 @@ private fun ProjectActionButton(
     color: Color,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    tooltipText: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                .clip(ProjectButtonShape)
-                .background(if (enabled) colors.soot0 else colors.soot1)
-                .border(
-                    BorderHairline,
-                    if (enabled) colors.hairline else colors.hairlineSubtle,
-                    ProjectButtonShape,
-                ).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(horizontal = Spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (enabled) color else colors.textDisabled,
-            style = LabelSmall,
-            maxLines = 1,
-        )
+    val button: @Composable () -> Unit = {
+        Box(
+            modifier =
+                modifier
+                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                    .clip(ProjectButtonShape)
+                    .background(if (enabled) colors.soot0 else colors.soot1)
+                    .border(
+                        BorderHairline,
+                        if (enabled) colors.hairline else colors.hairlineSubtle,
+                        ProjectButtonShape,
+                    ).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    .padding(horizontal = Spacing.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) color else colors.textDisabled,
+                style = LabelSmall,
+                maxLines = 1,
+            )
+        }
+    }
+    if (tooltipText != null) {
+        SootTooltipBox(tooltipText = tooltipText, content = button)
+    } else {
+        button()
     }
 }
 
@@ -411,28 +458,30 @@ private fun ProjectIconButton(
     selectionAware: Boolean = false,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(ProjectButtonShape)
-                .background(if (active) colors.amberSubtle else colors.soot0)
-                .border(BorderHairline, if (active) colors.amber else colors.hairline, ProjectButtonShape)
-                .then(
-                    if (selectionAware) {
-                        Modifier.selectable(selected = active, onClick = onClick, role = Role.Button)
-                    } else {
-                        Modifier.clickable(role = Role.Button, onClick = onClick)
-                    },
-                ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (active) colors.amber else colors.textPrimary,
-            modifier = Modifier.size(20.dp),
-        )
+    SootTooltipBox(tooltipText = contentDescription) {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(ProjectButtonShape)
+                    .background(if (active) colors.amberSubtle else colors.soot0)
+                    .border(BorderHairline, if (active) colors.amber else colors.hairline, ProjectButtonShape)
+                    .then(
+                        if (selectionAware) {
+                            Modifier.selectable(selected = active, onClick = onClick, role = Role.Button)
+                        } else {
+                            Modifier.clickable(role = Role.Button, onClick = onClick)
+                        },
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) colors.amber else colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -659,38 +708,94 @@ private fun EmptyState(modifier: Modifier = Modifier) {
 
 @Composable
 private fun NewProjectDialog(
-    onConfirm: (String) -> Unit,
+    currentProjectName: String?,
+    hasSessionWork: Boolean,
+    existingProjectNames: Set<String>,
+    onConfirm: (String, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = SootTheme.colors
     var name by remember { mutableStateOf("") }
+    val trimmed = name.trim()
+    val duplicateExists =
+        trimmed.isNotEmpty() && existingProjectNames.any { it.equals(trimmed, ignoreCase = true) }
+    val matchesCurrent =
+        currentProjectName != null && trimmed.equals(currentProjectName, ignoreCase = true)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.soot2,
         shape = ProjectPanelShape,
+        modifier = Modifier.testTag("project-new-dialog"),
         title = {
             Text("New Project", color = colors.amber, style = TitleLarge)
         },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("Project name", color = colors.textSecondary) },
-                singleLine = true,
-                colors =
-                    OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.amber,
-                        unfocusedBorderColor = colors.hairline,
-                        cursorColor = colors.amber,
-                        focusedTextColor = colors.textPrimary,
-                        unfocusedTextColor = colors.textPrimary,
-                    ),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Project name", color = colors.textSecondary) },
+                    singleLine = true,
+                    colors =
+                        OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.amber,
+                            unfocusedBorderColor = colors.hairline,
+                            cursorColor = colors.amber,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                        ),
+                )
+                if (matchesCurrent) {
+                    Text(
+                        text = "Matches the active project '$currentProjectName'. Choose another name or use Discard & New.",
+                        color = colors.stateRecord,
+                        style = BodyMedium,
+                    )
+                } else if (duplicateExists) {
+                    Text(
+                        text = "A project named '$trimmed' already exists and will be replaced.",
+                        color = colors.stateRecord,
+                        style = BodyMedium,
+                    )
+                } else if (hasSessionWork) {
+                    Text(
+                        text =
+                            if (currentProjectName != null) {
+                                "Creating a blank project clears the current workspace for '$currentProjectName'."
+                            } else {
+                                "Creating a blank project discards unsaved session work."
+                            },
+                        color = colors.textSecondary,
+                        style = BodyMedium,
+                    )
+                }
+            }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) {
-                Text("Create", color = colors.amber, style = LabelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                if (currentProjectName != null) {
+                    TextButton(
+                        onClick = { onConfirm(trimmed, true) },
+                        enabled = trimmed.isNotEmpty() && !matchesCurrent,
+                    ) {
+                        Text(
+                            "Save & New",
+                            color = if (trimmed.isNotEmpty() && !matchesCurrent) colors.amber else colors.textDisabled,
+                            style = LabelSmall,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { onConfirm(trimmed, false) },
+                    enabled = trimmed.isNotEmpty(),
+                ) {
+                    Text(
+                        text = if (hasSessionWork) "Discard & New" else "Create",
+                        color = if (hasSessionWork) colors.stateRecord else colors.amber,
+                        style = LabelSmall,
+                    )
+                }
             }
         },
         dismissButton = {

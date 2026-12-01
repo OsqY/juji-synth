@@ -30,6 +30,7 @@ struct SamplerVoice {
 
     double sampleRate = 48000.0;
     int note = -1;
+    int padIndex = -1;
     // Destination mixer row, assigned when the voice is triggered.
     int trackIndex = 1;
     int velocity = 100;
@@ -37,7 +38,7 @@ struct SamplerVoice {
     uint64_t triggerId = 0;
 
     void init(double sr);
-    void start(const SampleBuffer* buf, int midiNote, int vel);
+    void start(const SampleBuffer* buf, int midiNote, int vel, int padIdx = -1);
     void stop(bool force = false);
     void reset();
 

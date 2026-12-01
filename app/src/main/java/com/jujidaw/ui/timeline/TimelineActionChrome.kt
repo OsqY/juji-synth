@@ -66,7 +66,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import com.jujidaw.model.PPQ
 import com.jujidaw.model.TransportState
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.CaptionSmall
 import com.jujidaw.ui.theme.LabelSmall
@@ -374,6 +376,8 @@ internal fun TimelineActionChrome(
 @Composable
 internal fun TimelineControlsBand(
     transport: TransportState,
+    loopStartTick: Long = 0L,
+    loopEndTick: Long = PPQ * 4L,
     snap: TimelineViewModel.Snap,
     zoom: Float,
     deletedClipCount: Int,
@@ -411,13 +415,17 @@ internal fun TimelineControlsBand(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
-            BandToggleChip(
-                label = if (transport.loopEnabled) "Loop: On" else "Loop: Off",
-                active = transport.loopEnabled,
-                activeColor = colors.stateSolo,
-                onClick = onToggleLoop,
-                modifier = Modifier.height(36.dp),
-            )
+            val startBarBeat = "${loopStartTick / (PPQ * 4L) + 1}:${(loopStartTick % (PPQ * 4L)) / PPQ + 1}"
+            val endBarBeat = "${loopEndTick / (PPQ * 4L) + 1}:${(loopEndTick % (PPQ * 4L)) / PPQ + 1}"
+            SootTooltipBox(tooltipText = "Toggle loop playback ($startBarBeat–$endBarBeat)") {
+                BandToggleChip(
+                    label = if (transport.loopEnabled) "Loop $startBarBeat–$endBarBeat" else "Loop: Off",
+                    active = transport.loopEnabled,
+                    activeColor = colors.amber,
+                    onClick = onToggleLoop,
+                    modifier = Modifier.height(36.dp).testTag("timeline-loop-toggle"),
+                )
+            }
             BandTinyButton("Start", onLoopStart, width = 44.dp)
             BandTinyButton("End", onLoopEnd, width = 40.dp)
             BandTinyButton("Reset", onResetLoop, width = 46.dp)
@@ -520,12 +528,14 @@ internal fun TimelineSelectionStrip(
     ) {
         Text("$selectedCount selected", color = colors.amber, style = CaptionSmall)
         if (canExplode) {
-            SelectionChip(
-                label = "Explode",
-                onClick = onExplode,
-                color = colors.amber,
-                modifier = Modifier.testTag("timeline-selection-explode"),
-            )
+            SootTooltipBox(tooltipText = "Decompose pattern clip into editable pad or note clips") {
+                SelectionChip(
+                    label = "Explode",
+                    onClick = onExplode,
+                    color = colors.amber,
+                    modifier = Modifier.testTag("timeline-selection-explode"),
+                )
+            }
         }
         SelectionChip("Copy", onCopy, colors.textPrimary)
         SelectionChip("Paste", onPaste, colors.textPrimary)
@@ -563,43 +573,45 @@ private fun ActionIconButton(
     tag: String? = null,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            Modifier
-                .size(TouchTargetMin)
-                .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-                .semantics { this.selected = selected }
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
+    SootTooltipBox(tooltipText = description) {
         Box(
             modifier =
                 Modifier
-                    .size(36.dp)
-                    .clip(BarChipShape)
-                    .background(if (selected) accent.copy(alpha = 0.16f) else colors.soot2)
-                    .border(
-                        BorderHairline,
-                        when {
-                            !enabled -> colors.hairlineSubtle
-                            selected -> accent
-                            else -> colors.hairline
-                        },
-                        BarChipShape,
-                    ),
+                    .size(TouchTargetMin)
+                    .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+                    .semantics { this.selected = selected }
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = description,
-                tint =
-                    when {
-                        !enabled -> colors.textDisabled
-                        selected -> accent
-                        else -> colors.textPrimary
-                    },
-                modifier = Modifier.size(18.dp),
-            )
+            Box(
+                modifier =
+                    Modifier
+                        .size(36.dp)
+                        .clip(BarChipShape)
+                        .background(if (selected) accent.copy(alpha = 0.16f) else colors.soot2)
+                        .border(
+                            BorderHairline,
+                            when {
+                                !enabled -> colors.hairlineSubtle
+                                selected -> accent
+                                else -> colors.hairline
+                            },
+                            BarChipShape,
+                        ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = description,
+                    tint =
+                        when {
+                            !enabled -> colors.textDisabled
+                            selected -> accent
+                            else -> colors.textPrimary
+                        },
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

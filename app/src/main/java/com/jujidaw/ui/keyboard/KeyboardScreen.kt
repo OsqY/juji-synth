@@ -48,6 +48,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.ParamIds
 import com.jujidaw.ui.KeyboardView
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.*
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -267,22 +268,24 @@ private fun KeyboardIconButton(
     role: Role = Role.RadioButton,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (selected) colors.amberSubtle else colors.soot0)
-                .border(BorderHairline, if (selected) colors.amber else colors.hairline, RoundedCornerShape(RadiusSm))
-                .selectable(selected = selected, onClick = onClick, role = role),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (selected) colors.amber else colors.textPrimary,
-            modifier = Modifier.size(20.dp),
-        )
+    SootTooltipBox(tooltipText = contentDescription) {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(RoundedCornerShape(RadiusSm))
+                    .background(if (selected) colors.amberSubtle else colors.soot0)
+                    .border(BorderHairline, if (selected) colors.amber else colors.hairline, RoundedCornerShape(RadiusSm))
+                    .selectable(selected = selected, onClick = onClick, role = role),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (selected) colors.amber else colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -312,28 +315,29 @@ private fun KeyboardControlStrip(
             }
         }
         item {
-            ToggleButton("Lock", state.scaleLock) { viewModel.toggleScaleLock() }
+            ToggleButton("Lock", state.scaleLock, tooltipText = "Lock notes to selected scale") { viewModel.toggleScaleLock() }
         }
         item {
             ToggleButton(
                 "Vel",
                 state.velocityFromTouch,
                 modifier = Modifier.testTag("keyboard-velocity-toggle"),
+                tooltipText = "Touch Y controls note velocity",
             ) { viewModel.toggleVelocityFromTouch() }
         }
         item {
-            ToggleButton("AT", state.aftertouchEnabled) { viewModel.toggleAftertouch() }
+            ToggleButton("AT", state.aftertouchEnabled, tooltipText = "Slide vertically for aftertouch") { viewModel.toggleAftertouch() }
         }
 
         item {
-            ToggleButton("Rpt", state.noteRepeatEnabled) { viewModel.toggleNoteRepeat() }
+            ToggleButton("Rpt", state.noteRepeatEnabled, tooltipText = "Repeat held notes in time") { viewModel.toggleNoteRepeat() }
         }
         item {
             CycleButton(state.noteRepeatRate.displayName) { viewModel.cycleNoteRepeatRate() }
         }
 
         item {
-            ToggleButton("Arp", state.arpEnabled) { viewModel.toggleArp() }
+            ToggleButton("Arp", state.arpEnabled, tooltipText = "Arpeggiate held chords") { viewModel.toggleArp() }
         }
         item {
             CycleButton(state.arpMode.displayName) { viewModel.cycleArpMode() }
@@ -561,22 +565,24 @@ private fun OctaveShiftButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .size(TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(colors.soot0)
-                .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
-                .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = colors.textPrimary,
-            modifier = Modifier.size(20.dp),
-        )
+    SootTooltipBox(tooltipText = contentDescription) {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(RoundedCornerShape(RadiusSm))
+                    .background(colors.soot0)
+                    .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
+                    .clickable(role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -610,30 +616,38 @@ private fun ToggleButton(
     text: String,
     active: Boolean,
     modifier: Modifier = Modifier,
+    tooltipText: String? = null,
     onClick: () -> Unit,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .height(TouchTargetMin)
-                .widthIn(min = TouchTargetMin)
-                .clip(RoundedCornerShape(RadiusSm))
-                .background(if (active) colors.amberSubtle else colors.soot0)
-                .border(
-                    BorderHairline,
-                    if (active) colors.amber else colors.hairline,
-                    RoundedCornerShape(RadiusSm),
-                ).selectable(selected = active, onClick = onClick, role = Role.Checkbox)
-                .padding(horizontal = Spacing.sm),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (active) colors.amber else colors.textPrimary,
-            style = LabelSmall,
-            fontWeight = FontWeight.Bold,
-        )
+    val control: @Composable () -> Unit = {
+        Box(
+            modifier =
+                modifier
+                    .height(TouchTargetMin)
+                    .widthIn(min = TouchTargetMin)
+                    .clip(RoundedCornerShape(RadiusSm))
+                    .background(if (active) colors.amberSubtle else colors.soot0)
+                    .border(
+                        BorderHairline,
+                        if (active) colors.amber else colors.hairline,
+                        RoundedCornerShape(RadiusSm),
+                    ).selectable(selected = active, onClick = onClick, role = Role.Checkbox)
+                    .padding(horizontal = Spacing.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                color = if (active) colors.amber else colors.textPrimary,
+                style = LabelSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+    if (tooltipText != null) {
+        SootTooltipBox(tooltipText = tooltipText, content = control)
+    } else {
+        control()
     }
 }
 

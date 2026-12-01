@@ -15,11 +15,13 @@ import com.jujidaw.project.PatternSelectionStore
 import com.jujidaw.project.PadPerformanceEvent
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.ProjectPathPolicy
+import com.jujidaw.project.ProjectSessionEpoch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -155,6 +157,23 @@ class TimelineViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                clipboard = emptyList()
+                recordedPadStarts.clear()
+                _deletedClips.value = emptyList()
+                _selectedClipIds.value = emptySet()
+                editHistory.clear()
+                updateHistoryAvailability()
+                _selectedTrack.value = 0
+                _zoom.value = 1f
+                _followPlayhead.value = true
+                _arrangement.value = transportController.arrangement
+                _patterns.value = transportController.patterns
+                _transportState.value = transportController.transportState
+                refreshAutomationPoints()
+            }
+        }
         startPolling()
     }
 
@@ -252,13 +271,17 @@ class TimelineViewModel(
     }
 
     fun resetLoop() {
+        val (safeStart, safeEnd) = normalizeLoopRange(0L, PPQ * 4L)
         val newArr =
             _arrangement.value.copy(
                 loopEnabled = false,
-                loopStartTick = 0L,
-                loopEndTick = PPQ * 4L,
+                loopStartTick = safeStart,
+                loopEndTick = safeEnd,
             )
-        updateArrangement(newArr)
+        updateArrangement(
+            newArr,
+            commandFactory = { before, after -> ArrangementEditCommand("reset_loop", before, after) },
+        )
         SynthEngine.setLoop(false, 0L, 0L)
     }
 
@@ -266,9 +289,23 @@ class TimelineViewModel(
 
     fun toggleLoop() {
         val enabled = !_transportState.value.loopEnabled
+        val (safeStart, safeEnd) =
+            normalizeLoopRange(
+                _arrangement.value.loopStartTick,
+                _arrangement.value.loopEndTick,
+                minSpanTicks = minimumDuration(),
+            )
         _transportState.value = _transportState.value.copy(loopEnabled = enabled)
-        val newArr = _arrangement.value.copy(loopEnabled = enabled)
-        updateArrangement(newArr)
+        val newArr =
+            _arrangement.value.copy(
+                loopEnabled = enabled,
+                loopStartTick = safeStart,
+                loopEndTick = safeEnd,
+            )
+        updateArrangement(
+            newArr,
+            commandFactory = { before, after -> ArrangementEditCommand("toggle_loop", before, after) },
+        )
         val bpm = _transportState.value.tempoBpm
         val startSample = transportController.tickToSample(newArr.loopStartTick, bpm)
         val endSample = transportController.tickToSample(newArr.loopEndTick, bpm)
@@ -285,30 +322,54 @@ class TimelineViewModel(
         setLoopEnd(tick)
     }
 
-    private fun setLoopStart(tick: Long) {
-        val newArr = _arrangement.value.copy(loopStartTick = tick)
-        updateArrangement(newArr)
+    fun setLoopRange(
+        startTick: Long,
+        endTick: Long,
+    ) {
+        val minSpan = minimumDuration()
+        val (safeStart, safeEnd) = normalizeLoopRange(snapTick(startTick), snapTick(endTick), minSpan)
+        val newArr = _arrangement.value.copy(loopStartTick = safeStart, loopEndTick = safeEnd)
+        if (newArr == _arrangement.value) return
+        updateArrangement(
+            newArr,
+            commandFactory = { before, after -> ArrangementEditCommand("loop_range", before, after) },
+        )
         if (_transportState.value.loopEnabled) {
             val bpm = _transportState.value.tempoBpm
             SynthEngine.setLoop(
                 true,
-                transportController.tickToSample(newArr.loopStartTick, bpm),
-                transportController.tickToSample(newArr.loopEndTick, bpm),
+                transportController.tickToSample(safeStart, bpm),
+                transportController.tickToSample(safeEnd, bpm),
             )
         }
     }
 
+    private fun setLoopStart(tick: Long) {
+        val minSpan = minimumDuration()
+        val snapped = snapTick(tick.coerceAtLeast(0L))
+        val currentEnd = _arrangement.value.loopEndTick
+        val candidateEnd =
+            if (snapped >= currentEnd) {
+                timelineSaturatingAdd(snapped, PPQ * 4L)
+            } else {
+                currentEnd
+            }
+        val (safeStart, safeEnd) = normalizeLoopRange(snapped, candidateEnd, minSpan)
+        setLoopRange(safeStart, safeEnd)
+    }
+
     private fun setLoopEnd(tick: Long) {
-        val newArr = _arrangement.value.copy(loopEndTick = tick)
-        updateArrangement(newArr)
-        if (_transportState.value.loopEnabled) {
-            val bpm = _transportState.value.tempoBpm
-            SynthEngine.setLoop(
-                true,
-                transportController.tickToSample(newArr.loopStartTick, bpm),
-                transportController.tickToSample(newArr.loopEndTick, bpm),
-            )
-        }
+        val minSpan = minimumDuration()
+        val snappedEnd = snapTick(tick.coerceAtLeast(minSpan))
+        val currentStart = _arrangement.value.loopStartTick
+        val candidateStart =
+            if (snappedEnd <= currentStart) {
+                (snappedEnd - PPQ * 4L).coerceAtLeast(0L)
+            } else {
+                currentStart
+            }
+        val (safeStart, safeEnd) = normalizeLoopRange(candidateStart, snappedEnd, minSpan)
+        setLoopRange(safeStart, safeEnd)
     }
 
     // ---- Punch ----

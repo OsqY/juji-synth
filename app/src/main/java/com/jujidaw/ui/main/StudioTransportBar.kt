@@ -55,6 +55,7 @@ import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.TransportPosition
 import com.jujidaw.model.TransportState
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.components.SootValueScrubber
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.MonoLarge
@@ -119,14 +120,16 @@ fun StudioTransportBar(
 
             TransportDivider()
 
-            TransportIconChip(
-                icon = Icons.Outlined.Menu,
-                contentDescription = "Open studio menu",
-                active = false,
-                activeColor = colors.amber,
-                onClick = onOpenUtility,
-                modifier = Modifier.testTag("studio-utility-button"),
-            )
+            SootTooltipBox(tooltipText = "Studio menu: Projects, Settings & Help") {
+                TransportIconChip(
+                    icon = Icons.Outlined.Menu,
+                    contentDescription = "Open studio menu",
+                    active = false,
+                    activeColor = colors.amber,
+                    onClick = onOpenUtility,
+                    modifier = Modifier.testTag("studio-utility-button"),
+                )
+            }
         }
 
         // Bottom 1dp hairline separator
@@ -191,86 +194,107 @@ private fun TransportControlsCluster(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        TransportIconChip(
-            icon = Icons.Outlined.PlayArrow,
-            contentDescription = "Play",
-            active = transportState.playing,
-            activeColor = colors.statePlay,
-            onClick = {
-                if (transportController != null && !transportState.playing) {
-                    LivePatternRecorder.cancelCountIn()
-                    transportController.play()
-                    transportState = transportController.transportState
-                }
-            },
-        )
-        TransportIconChip(
-            icon = Icons.Outlined.Stop,
-            contentDescription = "Stop",
-            active = false,
-            activeColor = colors.amber,
-            onClick = {
-                if (transportController != null) {
-                    finishLiveRecordingIfActive(showFeedback = true)
-                    transportController.stop()
-                    transportState = transportController.transportState
-                }
-            },
-        )
-        TransportRecordChip(
-            recording = transportState.recording || recorderActive,
-            countInBeat = countInBeat,
-            onClick = {
-                if (transportController != null) {
-                    if (countInBeat != null) {
+        SootTooltipBox(tooltipText = "Play playback") {
+            TransportIconChip(
+                icon = Icons.Outlined.PlayArrow,
+                contentDescription = "Play",
+                active = transportState.playing,
+                activeColor = colors.statePlay,
+                onClick = {
+                    if (transportController != null && !transportState.playing) {
                         LivePatternRecorder.cancelCountIn()
-                    } else if (transportState.recording || recorderActive) {
-                        finishLiveRecordingIfActive(showFeedback = true)
-                    } else {
-                        val bars = if (RecordingPrefsStore.countInEnabled.value) 1 else 0
-                        LivePatternRecorder.start(
-                            transportController = transportController,
-                            countInBars = bars,
-                            onRecordingArmed = {
-                                transportState = transportController.transportState
-                            },
-                        )
+                        transportController.play()
+                        transportState = transportController.transportState
                     }
-                    transportState = transportController.transportState
-                }
-            },
-        )
+                },
+            )
+        }
+        SootTooltipBox(tooltipText = "Stop playback (tap twice to return to bar 1)") {
+            TransportIconChip(
+                icon = Icons.Outlined.Stop,
+                contentDescription = "Stop",
+                active = false,
+                activeColor = colors.amber,
+                onClick = {
+                    if (transportController != null) {
+                        val wasActive =
+                            transportController.transportState.playing ||
+                                transportController.transportState.recording ||
+                                recorderActive ||
+                                countInBeat != null
+                        finishLiveRecordingIfActive(showFeedback = true)
+                        if (wasActive) {
+                            if (transportController.transportState.playing ||
+                                transportController.transportState.recording
+                            ) {
+                                transportController.stopOrReturnToStart()
+                            }
+                        } else {
+                            transportController.stopOrReturnToStart()
+                        }
+                        transportState = transportController.transportState
+                    }
+                },
+            )
+        }
+        SootTooltipBox(tooltipText = "Record live Keys or Pads into an editable Pattern") {
+            TransportRecordChip(
+                recording = transportState.recording || recorderActive,
+                countInBeat = countInBeat,
+                onClick = {
+                    if (transportController != null) {
+                        if (countInBeat != null) {
+                            LivePatternRecorder.cancelCountIn()
+                        } else if (transportState.recording || recorderActive) {
+                            finishLiveRecordingIfActive(showFeedback = true)
+                        } else {
+                            val bars = if (RecordingPrefsStore.countInEnabled.value) 1 else 0
+                            LivePatternRecorder.start(
+                                transportController = transportController,
+                                countInBars = bars,
+                                onRecordingArmed = {
+                                    transportState = transportController.transportState
+                                },
+                            )
+                        }
+                        transportState = transportController.transportState
+                    }
+                },
+            )
+        }
 
         TransportDivider()
 
         // Tabular Bar.Beat.Step readout — tap stops and returns to bar 1
-        Box(
-            modifier =
-                Modifier
-                    .defaultMinSize(minHeight = TouchTargetMin)
-                    .clip(TransportChipShape)
-                    .background(colors.soot0)
-                    .border(BorderHairline, colors.hairlineSubtle, TransportChipShape)
-                    .clickable(role = Role.Button) {
-                        if (transportController != null) {
-                            finishLiveRecordingIfActive(showFeedback = true)
-                            transportController.stop()
-                            transportController.seek(TransportPosition())
-                            transportState = transportController.transportState
+        SootTooltipBox(tooltipText = "Tap to stop and return to bar 1") {
+            Box(
+                modifier =
+                    Modifier
+                        .defaultMinSize(minHeight = TouchTargetMin)
+                        .clip(TransportChipShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.hairlineSubtle, TransportChipShape)
+                        .clickable(role = Role.Button) {
+                            if (transportController != null) {
+                                finishLiveRecordingIfActive(showFeedback = true)
+                                transportController.stop()
+                                transportController.seek(TransportPosition())
+                                transportState = transportController.transportState
+                            }
                         }
-                    }
-                    .semantics {
-                        contentDescription = "Return to start. Position $formattedPosition"
-                    }
-                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = formattedPosition,
-                color = colors.amber,
-                style = MonoLarge,
-                maxLines = 1,
-            )
+                        .semantics {
+                            contentDescription = "Return to start. Position $formattedPosition"
+                        }
+                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = formattedPosition,
+                    color = colors.amber,
+                    style = MonoLarge,
+                    maxLines = 1,
+                )
+            }
         }
 
         TransportDivider()

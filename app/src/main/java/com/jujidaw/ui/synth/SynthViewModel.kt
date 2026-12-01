@@ -18,12 +18,14 @@ import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PadSynthSessionStore
 import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.ProjectSessionEpoch
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.project.TrackSynthSessionStore
 import com.jujidaw.ui.pads.PadParamIds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -110,6 +112,28 @@ class SynthViewModel(
                         _uiState.value = _uiState.value.copy(synthState = state)
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                releaseAllPreviewNotes()
+                trackPresetNames.clear()
+                padPresetNames.clear()
+                trackPresetIds.clear()
+                padPresetIds.clear()
+                val restoredStates =
+                    TrackSynthSessionStore.snapshot().toMutableMap().ifEmpty {
+                        mutableMapOf(0 to defaultTrackSynthState())
+                    }
+                trackStates = restoredStates
+                _uiState.value =
+                    SynthUiState(
+                        synthState = restoredStates[0] ?: defaultTrackSynthState(),
+                        selectedTrack = ActiveTrackStore.activeTrack.value.coerceIn(0, 15),
+                        selectedPadIndex = -1,
+                        activePresetName = "Init",
+                        activePresetId = null,
+                    )
             }
         }
     }

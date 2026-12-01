@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.LabelSmall
 import com.jujidaw.ui.theme.MonoMedium
@@ -263,33 +264,36 @@ internal fun ShapePreviewToolbarControls(
             )
         }
 
-        Box(
-            modifier =
-                Modifier
-                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                    .clip(PreviewControlShape)
-                    .background(if (miniKeysExpanded) colors.amberSubtle else colors.soot0)
-                    .border(
-                        BorderHairline,
-                        if (miniKeysExpanded) colors.amber else colors.hairline,
-                        PreviewControlShape,
-                    )
-                    .clickable(role = Role.Button, onClick = onToggleMiniKeys)
-                    .semantics {
-                        contentDescription = if (miniKeysExpanded) "Hide mini keyboard" else "Show mini keyboard"
-                        stateDescription = if (miniKeysExpanded) "Expanded" else "Collapsed"
-                        selected = miniKeysExpanded
-                    }
-                    .padding(horizontal = Spacing.xs)
-                    .testTag("shape-mini-keys-toggle"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Piano,
-                contentDescription = null,
-                tint = if (miniKeysExpanded) colors.amber else colors.textPrimary,
-                modifier = Modifier.size(18.dp),
-            )
+        val miniKeysTooltip = if (miniKeysExpanded) "Hide mini keyboard" else "Show mini keyboard"
+        SootTooltipBox(tooltipText = miniKeysTooltip) {
+            Box(
+                modifier =
+                    Modifier
+                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                        .clip(PreviewControlShape)
+                        .background(if (miniKeysExpanded) colors.amberSubtle else colors.soot0)
+                        .border(
+                            BorderHairline,
+                            if (miniKeysExpanded) colors.amber else colors.hairline,
+                            PreviewControlShape,
+                        )
+                        .clickable(role = Role.Button, onClick = onToggleMiniKeys)
+                        .semantics {
+                            contentDescription = miniKeysTooltip
+                            stateDescription = if (miniKeysExpanded) "Expanded" else "Collapsed"
+                            selected = miniKeysExpanded
+                        }
+                        .padding(horizontal = Spacing.xs)
+                        .testTag("shape-mini-keys-toggle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Piano,
+                    contentDescription = null,
+                    tint = if (miniKeysExpanded) colors.amber else colors.textPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -610,22 +614,24 @@ private fun MiniKeyActionChip(
     content: @Composable () -> Unit,
 ) {
     val colors = SootTheme.colors
-    Box(
-        modifier =
-            modifier
-                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                .clip(PreviewControlShape)
-                .background(if (active) colors.amberSubtle else colors.soot0)
-                .border(BorderHairline, if (active) colors.amber else colors.hairline, PreviewControlShape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .semantics {
-                    contentDescription = description
-                    selected = active
-                }
-                .padding(horizontal = Spacing.sm)
-                .testTag(tag),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
+    SootTooltipBox(tooltipText = description) {
+        Box(
+            modifier =
+                modifier
+                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                    .clip(PreviewControlShape)
+                    .background(if (active) colors.amberSubtle else colors.soot0)
+                    .border(BorderHairline, if (active) colors.amber else colors.hairline, PreviewControlShape)
+                    .clickable(role = Role.Button, onClick = onClick)
+                    .semantics {
+                        contentDescription = description
+                        selected = active
+                    }
+                    .padding(horizontal = Spacing.sm)
+                    .testTag(tag),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
     }
 }

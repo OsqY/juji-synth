@@ -156,6 +156,27 @@ class TransportController(
         scheduler.setSequencerEnabled(true)
     }
 
+    /**
+     * Two-stage hardware-style Stop:
+     * - If playing or recording: stops at the current playhead and returns `false`.
+     * - If already stopped: rewinds to bar 001.1.1 (tick 0) and returns `true`.
+     */
+    fun stopOrReturnToStart(): Boolean {
+        if (transportState.playing || transportState.recording) {
+            if (transportState.recording) {
+                setRecording(false)
+            }
+            if (transportState.playing) {
+                stop()
+            } else {
+                scheduler.resetTransport(scheduler.getPlayheadSample(), false, false)
+            }
+            return false
+        }
+        seek(TransportPosition())
+        return true
+    }
+
     /** Stop all playback and return the transport to the first tick. */
     fun restart() {
         schedulerJob?.cancel()
