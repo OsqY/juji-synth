@@ -50,8 +50,12 @@ import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.midi.MidiController
 import com.jujidaw.model.MidiLearnMode
+import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
+import com.jujidaw.ui.create.buildFeluccaCatalogue
+import com.jujidaw.ui.felucca.FeluccaDeviceView
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.CaptionSmall
 import com.jujidaw.ui.theme.LabelSmall
@@ -61,6 +65,11 @@ import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TouchTargetMin
 
 private val SynthControlShape = RoundedCornerShape(RadiusSm)
+private val SHAPE_INSTRUMENT_OPTIONS =
+    listOf(
+        Triple(TrackInstrumentKind.SUBTRACTIVE, "Juji Synth", "shape-instrument-subtractive"),
+        Triple(TrackInstrumentKind.FELUCCA, "Felucca", "shape-instrument-felucca"),
+    )
 
 /**
  * Synth shape screen hosting Macro View up front plus structured deep synthesis sub-tabs
@@ -75,9 +84,26 @@ fun SynthScreen(
     val colors = SootTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
+    val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
+    val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
+    var feluccaLearnMode by rememberSaveable { mutableStateOf(false) }
+
+    val isTrackTarget = uiState.selectedPadIndex < 0
+    val activeInstrument =
+        if (isTrackTarget) {
+            trackInstruments[uiState.selectedTrack] ?: TrackInstrumentKind.SUBTRACTIVE
+        } else {
+            TrackInstrumentKind.SUBTRACTIVE
+        }
+    val isFelucca = isTrackTarget && activeInstrument == TrackInstrumentKind.FELUCCA
+    val activeFeluccaState = if (isFelucca) trackFeluccaStates[uiState.selectedTrack] else null
+
+    LaunchedEffect(uiState.selectedTrack, isFelucca) {
+        feluccaLearnMode = false
+    }
 
     LaunchedEffect(uiState.toastMessage) {
         uiState.toastMessage?.let {
@@ -99,11 +125,14 @@ fun SynthScreen(
     }
 
     val currentLearnState by rememberUpdatedState(uiState.midiLearnState)
+    val latestIsFelucca by rememberUpdatedState(isFelucca)
     DisposableEffect(Unit) {
         MidiController.onCcLearnCallback = { ccNumber, value ->
-            val learnState = currentLearnState
-            if (learnState.mode == MidiLearnMode.CONTROL_SELECTED && learnState.selectedParamId != null) {
-                viewModel.confirmMidiLearn(ccNumber, value)
+            if (!latestIsFelucca) {
+                val learnState = currentLearnState
+                if (learnState.mode == MidiLearnMode.CONTROL_SELECTED && learnState.selectedParamId != null) {
+                    viewModel.confirmMidiLearn(ccNumber, value)
+                }
             }
         }
         onDispose {
@@ -111,14 +140,18 @@ fun SynthScreen(
         }
     }
 
-    val learnMode = uiState.midiLearnState.mode != MidiLearnMode.IDLE
+    val learnMode = if (isFelucca) feluccaLearnMode else uiState.midiLearnState.mode != MidiLearnMode.IDLE
     val selectedParamId = uiState.midiLearnState.selectedParamId
     val targetLabel =
-        if (uiState.selectedPadIndex < 0) {
+        if (isTrackTarget) {
             "Track ${uiState.selectedTrack + 1}"
         } else {
             val bank = if (uiState.selectedPadIndex < 16) "A" else "B"
             "Pad $bank${uiState.selectedPadIndex % 16 + 1}"
+        }
+    val feluccaCatalogueItems =
+        remember {
+            buildFeluccaCatalogue(FeluccaTrackSessionStore.descriptors())
         }
 
     Box(
@@ -144,8 +177,19 @@ fun SynthScreen(
                     selectedPadIndex = uiState.selectedPadIndex,
                     learnMode = learnMode,
                     targetsVisible = showTargetPicker,
+                    saveEnabled = !isFelucca,
                     onToggleTargets = { showTargetPicker = !showTargetPicker },
-                    onToggleMidiLearn = viewModel::toggleMidiLearn,
+                    onToggleMidiLearn = {
+                        if (isFelucca) {
+                            if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                viewModel.clearMidiLearn()
+                            }
+                            feluccaLearnMode = !feluccaLearnMode
+                        } else {
+                            feluccaLearnMode = false
+                            viewModel.toggleMidiLearn()
+                        }
+                    },
                     onShowPresets = {
                         if (onOpenSoundCatalogue != null) {
                             onOpenSoundCatalogue()
@@ -153,9 +197,16 @@ fun SynthScreen(
                             viewModel.showPresetBrowser(true)
                         }
                     },
-                    onShowSave = { viewModel.showSaveDialog(true) },
+                    onShowSave = {
+                        if (!isFelucca) {
+                            viewModel.showSaveDialog(true)
+                        }
+                    },
                     onPanic = {
                         SynthEngine.panic()
+                        for (track in 0 until 16) {
+                            FeluccaTrackSessionStore.allNotesOff(track, hard = true)
+                        }
                         Toast.makeText(context, "Panic! All sound stopped", Toast.LENGTH_SHORT).show()
                     },
                 )
@@ -170,10 +221,35 @@ fun SynthScreen(
                     )
                 }
 
-                SynthSectionTabStrip(
-                    activeTab = activeTab,
-                    onSelectTab = { activeTab = it },
-                )
+                if (isTrackTarget) {
+                    ShapeInstrumentSwitcher(
+                        activeInstrument = activeInstrument,
+                        onSelectInstrument = { kind ->
+                            if (kind == activeInstrument) return@ShapeInstrumentSwitcher
+                            if (kind == TrackInstrumentKind.FELUCCA) {
+                                val acquired = FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                                if (acquired) {
+                                    if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                        viewModel.clearMidiLearn()
+                                    }
+                                    feluccaLearnMode = false
+                                } else {
+                                    Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                feluccaLearnMode = false
+                                FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                            }
+                        },
+                    )
+                }
+
+                if (!isFelucca) {
+                    SynthSectionTabStrip(
+                        activeTab = activeTab,
+                        onSelectTab = { activeTab = it },
+                    )
+                }
             }
 
             Box(
@@ -184,69 +260,81 @@ fun SynthScreen(
                         .background(colors.hairline),
             )
 
-            Column(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(Spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-            ) {
-                when (activeTab) {
-                    SynthSectionTab.MACROS ->
-                        SynthMacroView(
-                            state = uiState.synthState,
-                            onStateChange = viewModel::updateSynthState,
-                            learnMode = learnMode,
-                            selectedParamId = selectedParamId,
-                            onLearnSelect = viewModel::selectParamForLearn,
-                        )
-                    SynthSectionTab.OSC ->
-                        SynthOscTab(
-                            state = uiState.synthState,
-                            onStateChange = viewModel::updateSynthState,
-                            learnMode = learnMode,
-                            selectedParamId = selectedParamId,
-                            onLearnSelect = viewModel::selectParamForLearn,
-                        )
-                    SynthSectionTab.FILTER ->
-                        SynthFilterTab(
-                            state = uiState.synthState,
-                            onStateChange = viewModel::updateSynthState,
-                            learnMode = learnMode,
-                            selectedParamId = selectedParamId,
-                            onLearnSelect = viewModel::selectParamForLearn,
-                        )
-                    SynthSectionTab.ENV ->
-                        SynthEnvTab(
-                            state = uiState.synthState,
-                            onStateChange = viewModel::updateSynthState,
-                            learnMode = learnMode,
-                            selectedParamId = selectedParamId,
-                            onLearnSelect = viewModel::selectParamForLearn,
-                        )
-                    SynthSectionTab.LFO ->
-                        SynthLfoTab(
-                            state = uiState.synthState,
-                            onStateChange = viewModel::updateSynthState,
-                            learnMode = learnMode,
-                            selectedParamId = selectedParamId,
-                            onLearnSelect = viewModel::selectParamForLearn,
-                        )
-                    SynthSectionTab.FX ->
-                        SynthFxTab(
-                            state = uiState.synthState,
-                            onStateChange = viewModel::updateSynthState,
-                            learnMode = learnMode,
-                            selectedParamId = selectedParamId,
-                            onLearnSelect = viewModel::selectParamForLearn,
-                        )
-                    SynthSectionTab.MOD ->
-                        SynthModTab(
-                            routes = uiState.synthState.modulationRoutes,
-                            onRouteChange = viewModel::updateModulationRoute,
-                        )
+            if (isFelucca) {
+                FeluccaDeviceView(
+                    trackIndex = uiState.selectedTrack,
+                    midiLearnMode = feluccaLearnMode,
+                    onMidiLearnModeChange = { feluccaLearnMode = it },
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                )
+            } else {
+                Column(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    when (activeTab) {
+                        SynthSectionTab.MACROS ->
+                            SynthMacroView(
+                                state = uiState.synthState,
+                                onStateChange = viewModel::updateSynthState,
+                                learnMode = learnMode,
+                                selectedParamId = selectedParamId,
+                                onLearnSelect = viewModel::selectParamForLearn,
+                            )
+                        SynthSectionTab.OSC ->
+                            SynthOscTab(
+                                state = uiState.synthState,
+                                onStateChange = viewModel::updateSynthState,
+                                learnMode = learnMode,
+                                selectedParamId = selectedParamId,
+                                onLearnSelect = viewModel::selectParamForLearn,
+                            )
+                        SynthSectionTab.FILTER ->
+                            SynthFilterTab(
+                                state = uiState.synthState,
+                                onStateChange = viewModel::updateSynthState,
+                                learnMode = learnMode,
+                                selectedParamId = selectedParamId,
+                                onLearnSelect = viewModel::selectParamForLearn,
+                            )
+                        SynthSectionTab.ENV ->
+                            SynthEnvTab(
+                                state = uiState.synthState,
+                                onStateChange = viewModel::updateSynthState,
+                                learnMode = learnMode,
+                                selectedParamId = selectedParamId,
+                                onLearnSelect = viewModel::selectParamForLearn,
+                            )
+                        SynthSectionTab.LFO ->
+                            SynthLfoTab(
+                                state = uiState.synthState,
+                                onStateChange = viewModel::updateSynthState,
+                                learnMode = learnMode,
+                                selectedParamId = selectedParamId,
+                                onLearnSelect = viewModel::selectParamForLearn,
+                            )
+                        SynthSectionTab.FX ->
+                            SynthFxTab(
+                                state = uiState.synthState,
+                                onStateChange = viewModel::updateSynthState,
+                                learnMode = learnMode,
+                                selectedParamId = selectedParamId,
+                                onLearnSelect = viewModel::selectParamForLearn,
+                            )
+                        SynthSectionTab.MOD ->
+                            SynthModTab(
+                                routes = uiState.synthState.modulationRoutes,
+                                onRouteChange = viewModel::updateModulationRoute,
+                            )
+                    }
                 }
             }
         }
@@ -256,15 +344,49 @@ fun SynthScreen(
             SoundCatalogueHost(
                 visible = uiState.showPresetBrowser,
                 presets = presets,
-                activePresetName = uiState.activePresetName,
-                activePresetId = uiState.activePresetId,
+                activePresetName =
+                    activeFeluccaState?.let { "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+                        ?: uiState.activePresetName,
+                activePresetId = if (isFelucca) null else uiState.activePresetId,
                 selectedCategory = uiState.presetCategory,
                 targetLabel = targetLabel,
                 onSelectCategory = viewModel::setPresetCategory,
-                onSelectPreset = viewModel::loadPreset,
+                onSelectPreset = { preset ->
+                    if (isTrackTarget && isFelucca) {
+                        FeluccaTrackSessionStore.setTrackInstrument(
+                            uiState.selectedTrack,
+                            TrackInstrumentKind.SUBTRACTIVE,
+                        )
+                    }
+                    viewModel.loadPreset(preset)
+                },
                 onDeleteUserPreset = viewModel::deleteUserPreset,
-                onRequestSavePreset = { viewModel.showSaveDialog(true) },
+                onRequestSavePreset = if (isFelucca) null else { { viewModel.showSaveDialog(true) } },
                 onDismiss = { viewModel.showPresetBrowser(false) },
+                feluccaItems = if (isTrackTarget) feluccaCatalogueItems else emptyList(),
+                activeFeluccaEngine = activeFeluccaState?.engine,
+                activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
+                onSelectFeluccaItem =
+                    if (isTrackTarget) {
+                        { item ->
+                            val acquired =
+                                FeluccaTrackSessionStore.setTrackInstrument(
+                                    uiState.selectedTrack,
+                                    TrackInstrumentKind.FELUCCA,
+                                )
+                            if (acquired) {
+                                FeluccaTrackSessionStore.selectEngine(
+                                    uiState.selectedTrack,
+                                    item.engine,
+                                    item.presetIndex,
+                                )
+                            } else {
+                                Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } else {
+                        null
+                    },
             )
 
             if (uiState.showSaveDialog) {
@@ -275,6 +397,57 @@ fun SynthScreen(
                     onCategoryChange = viewModel::setSavePresetCategory,
                     onConfirm = { viewModel.savePreset(uiState.savePresetName, uiState.savePresetCategory) },
                     onDismiss = { viewModel.showSaveDialog(false) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShapeInstrumentSwitcher(
+    activeInstrument: TrackInstrumentKind,
+    onSelectInstrument: (TrackInstrumentKind) -> Unit,
+) {
+    val colors = SootTheme.colors
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .testTag("shape-instrument-selector"),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SHAPE_INSTRUMENT_OPTIONS.forEach { (kind, label, tag) ->
+            val isSelected = activeInstrument == kind
+            Box(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = TouchTargetMin)
+                        .clip(SynthControlShape)
+                        .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                        .border(
+                            BorderHairline,
+                            if (isSelected) colors.amber else colors.hairlineSubtle,
+                            SynthControlShape,
+                        )
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = { onSelectInstrument(kind) },
+                        )
+                        .semantics { this.selected = isSelected }
+                        .padding(horizontal = Spacing.sm)
+                        .testTag(tag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = LabelSmall,
+                    color = if (isSelected) colors.amber else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -332,6 +505,7 @@ private fun SynthToolbar(
     selectedPadIndex: Int,
     learnMode: Boolean,
     targetsVisible: Boolean,
+    saveEnabled: Boolean = true,
     onToggleTargets: () -> Unit,
     onToggleMidiLearn: () -> Unit,
     onShowPresets: () -> Unit,
@@ -379,7 +553,7 @@ private fun SynthToolbar(
         }
         SynthToolbarAction("MIDI", "MIDI learn", onToggleMidiLearn, "synth-midi", active = learnMode)
         SynthToolbarAction("CAT", "Open preset library", onShowPresets, "synth-presets")
-        SynthToolbarAction("SAVE", "Save preset", onShowSave, "synth-save")
+        SynthToolbarAction("SAVE", "Save preset", onShowSave, "synth-save", enabled = saveEnabled)
         SynthToolbarAction("!", "Panic: stop all sound", onPanic, "synth-panic", danger = true)
     }
 }
@@ -392,6 +566,7 @@ private fun SynthToolbarAction(
     tag: String,
     active: Boolean = false,
     danger: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val colors = SootTheme.colors
     val accent =
@@ -406,9 +581,17 @@ private fun SynthToolbarAction(
                 .height(TouchTargetMin)
                 .widthIn(min = TouchTargetMin)
                 .clip(SynthControlShape)
-                .background(if (active || danger) accent.copy(alpha = 0.16f) else colors.soot0)
-                .border(BorderHairline, if (active || danger) accent else colors.hairline, SynthControlShape)
-                .clickable(role = Role.Button, onClick = onClick)
+                .background(if (enabled && (active || danger)) accent.copy(alpha = 0.16f) else colors.soot0)
+                .border(
+                    BorderHairline,
+                    when {
+                        !enabled -> colors.hairlineSubtle
+                        active || danger -> accent
+                        else -> colors.hairline
+                    },
+                    SynthControlShape,
+                )
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .semantics {
                     contentDescription = description
                     if (description == "MIDI learn") stateDescription = if (active) "On" else "Off"
@@ -416,7 +599,17 @@ private fun SynthToolbarAction(
                 .padding(horizontal = Spacing.sm),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (active || danger) accent else colors.textPrimary, style = LabelSmall, maxLines = 1)
+        Text(
+            label,
+            color =
+                when {
+                    !enabled -> colors.textDisabled
+                    active || danger -> accent
+                    else -> colors.textPrimary
+                },
+            style = LabelSmall,
+            maxLines = 1,
+        )
     }
 }
 

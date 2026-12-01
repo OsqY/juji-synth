@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -60,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jujidaw.audio.felucca.FeluccaEngine
 import com.jujidaw.data.PresetEntity
 import com.jujidaw.data.factoryPresets
 import com.jujidaw.model.PresetCategory
@@ -78,6 +81,15 @@ import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TouchTargetMin
 
 private val SheetItemShape = RoundedCornerShape(RadiusSm)
+
+internal enum class SoundCatalogueSource(
+    val label: String,
+    val tagSuffix: String,
+) {
+    ALL("All", "all"),
+    SYNTH("Juji Synth", "synth"),
+    FELUCCA("Felucca", "felucca"),
+}
 
 /**
  * Shared overlay host (scrim + slide panel + LIFO BackHandler) for [SoundCatalogueSheet]
@@ -98,6 +110,10 @@ internal fun SoundCatalogueHost(
     onRequestSavePreset: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    feluccaItems: List<FeluccaCatalogueItem> = emptyList(),
+    activeFeluccaEngine: FeluccaEngine? = null,
+    activeFeluccaPresetIndex: Int = -1,
+    onSelectFeluccaItem: ((FeluccaCatalogueItem) -> Unit)? = null,
 ) {
     BackHandler(enabled = visible && !suppressBackHandling) {
         onDismiss()
@@ -132,6 +148,10 @@ internal fun SoundCatalogueHost(
             onDeleteUserPreset = onDeleteUserPreset,
             onRequestSavePreset = onRequestSavePreset,
             onDismiss = onDismiss,
+            feluccaItems = feluccaItems,
+            activeFeluccaEngine = activeFeluccaEngine,
+            activeFeluccaPresetIndex = activeFeluccaPresetIndex,
+            onSelectFeluccaItem = onSelectFeluccaItem,
             modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
@@ -151,19 +171,65 @@ internal fun SoundCatalogueSheet(
     onRequestSavePreset: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    feluccaItems: List<FeluccaCatalogueItem> = emptyList(),
+    activeFeluccaEngine: FeluccaEngine? = null,
+    activeFeluccaPresetIndex: Int = -1,
+    onSelectFeluccaItem: ((FeluccaCatalogueItem) -> Unit)? = null,
 ) {
     val colors = SootTheme.colors
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sourceFilter by rememberSaveable { mutableStateOf(SoundCatalogueSource.ALL) }
     var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
     var wasVisible by remember { mutableStateOf(visible) }
 
+    val supportsFelucca = feluccaItems.isNotEmpty() && onSelectFeluccaItem != null
+    val activeSource = if (supportsFelucca) sourceFilter else SoundCatalogueSource.SYNTH
+
     val effectivePresets = remember(presets) { presets.ifEmpty { factoryPresets } }
-    val counts = remember(effectivePresets) { presetCategoryCounts(effectivePresets) }
-    val filtered =
-        remember(effectivePresets, selectedCategory, searchQuery) {
-            filterCataloguePresets(effectivePresets, selectedCategory, searchQuery)
+    val synthCounts = remember(effectivePresets) { presetCategoryCounts(effectivePresets) }
+    val feluccaCounts =
+        remember(feluccaItems) {
+            val map = linkedMapOf<String, Int>()
+            map["All"] = feluccaItems.size
+            for (item in feluccaItems) {
+                map[item.category] = (map[item.category] ?: 0) + 1
+            }
+            map
+        }
+    val counts =
+        remember(synthCounts, feluccaCounts, activeSource) {
+            when (activeSource) {
+                SoundCatalogueSource.SYNTH -> synthCounts
+                SoundCatalogueSource.FELUCCA -> feluccaCounts
+                SoundCatalogueSource.ALL ->
+                    SOUND_CATALOGUE_CATEGORIES.associateWith { cat ->
+                        (synthCounts[cat] ?: 0) + (feluccaCounts[cat] ?: 0)
+                    }
+            }
+        }
+    val filteredSynth =
+        remember(effectivePresets, selectedCategory, searchQuery, activeSource) {
+            if (activeSource == SoundCatalogueSource.FELUCCA) {
+                emptyList()
+            } else {
+                filterCataloguePresets(effectivePresets, selectedCategory, searchQuery)
+            }
+        }
+    val filteredFelucca =
+        remember(feluccaItems, selectedCategory, searchQuery, activeSource) {
+            if (!supportsFelucca || activeSource == SoundCatalogueSource.SYNTH) {
+                emptyList()
+            } else {
+                filterFeluccaCatalogue(feluccaItems, selectedCategory, searchQuery)
+            }
+        }
+    val totalCount =
+        when (activeSource) {
+            SoundCatalogueSource.SYNTH -> effectivePresets.size
+            SoundCatalogueSource.FELUCCA -> feluccaItems.size
+            SoundCatalogueSource.ALL -> effectivePresets.size + feluccaItems.size
         }
 
     LaunchedEffect(visible) {
@@ -264,7 +330,7 @@ internal fun SoundCatalogueSheet(
                 ) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search ${effectivePresets.size} factory & user sounds...",
+                            text = "Search $totalCount factory & user sounds...",
                             style = BodyMedium,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -300,6 +366,55 @@ internal fun SoundCatalogueSheet(
                             tint = colors.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
+                    }
+                }
+            }
+
+            // Source filter chips (All | Juji Synth | Felucca) when track supports Felucca engines
+            if (supportsFelucca) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SoundCatalogueSource.entries.forEach { source ->
+                        val isSelected = activeSource == source
+                        Box(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = TouchTargetMin)
+                                    .clip(SheetItemShape)
+                                    .background(if (isSelected) colors.amberSubtle else colors.soot1)
+                                    .border(
+                                        BorderHairline,
+                                        if (isSelected) colors.amber else colors.hairlineSubtle,
+                                        SheetItemShape,
+                                    )
+                                    .selectable(
+                                        selected = isSelected,
+                                        enabled = visible,
+                                        role = Role.Tab,
+                                    ) {
+                                        pendingDeleteId = null
+                                        sourceFilter = source
+                                    }
+                                    .semantics { this.selected = isSelected }
+                                    .padding(horizontal = Spacing.xs)
+                                    .testTag("sound-catalogue-source-${source.tagSuffix}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = source.label,
+                                style = LabelSmall,
+                                color = if (isSelected) colors.amber else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -356,7 +471,7 @@ internal fun SoundCatalogueSheet(
                 }
             }
 
-            if (filtered.isEmpty()) {
+            if (filteredSynth.isEmpty() && filteredFelucca.isEmpty()) {
                 SootSectionCard(
                     modifier = Modifier.fillMaxWidth(),
                     title = "No Matching Sounds",
@@ -376,6 +491,7 @@ internal fun SoundCatalogueSheet(
                                 .border(BorderHairline, colors.amber, SheetItemShape)
                                 .clickable(enabled = visible, role = Role.Button) {
                                     searchQuery = ""
+                                    sourceFilter = SoundCatalogueSource.ALL
                                     onSelectCategory("All")
                                 }
                                 .padding(horizontal = Spacing.md),
@@ -394,13 +510,14 @@ internal fun SoundCatalogueSheet(
                     contentPadding = PaddingValues(bottom = Spacing.md),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    items(filtered, key = { "${it.id}-${it.name}" }) { preset ->
+                    items(filteredSynth, key = { "synth-${it.id}-${it.name}" }) { preset ->
                         val isActive =
-                            if (activePresetId != null && preset.id > 0L) {
-                                preset.id == activePresetId
-                            } else {
-                                preset.name == activePresetName
-                            }
+                            activeFeluccaEngine == null &&
+                                if (activePresetId != null && preset.id > 0L) {
+                                    preset.id == activePresetId
+                                } else {
+                                    preset.name == activePresetName
+                                }
                         val itemTagSuffix = if (preset.id > 0L) "${preset.id}" else preset.name
                         val confirmingDelete = pendingDeleteId == preset.id
                         val categoryIndex =
@@ -504,6 +621,81 @@ internal fun SoundCatalogueSheet(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredFelucca.isNotEmpty() && onSelectFeluccaItem != null) {
+                        items(
+                            filteredFelucca,
+                            key = { "felucca-${it.engine.name}-${it.presetIndex}" },
+                        ) { item ->
+                            val isActive =
+                                activeFeluccaEngine == item.engine &&
+                                    activeFeluccaPresetIndex == item.presetIndex
+                            val categoryIndex =
+                                SOUND_CATALOGUE_CATEGORIES.indexOf(item.category).coerceAtLeast(1)
+                            val categoryHue = SootTrackHues[categoryIndex % SootTrackHues.size]
+
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = TouchTargetMin)
+                                        .clip(SheetItemShape)
+                                        .background(if (isActive) colors.soot3 else colors.soot1)
+                                        .border(
+                                            BorderHairline,
+                                            if (isActive) colors.amber else colors.hairlineSubtle,
+                                            SheetItemShape,
+                                        )
+                                        .clickable(enabled = visible, role = Role.Button) {
+                                            pendingDeleteId = null
+                                            onSelectFeluccaItem(item)
+                                            onDismiss()
+                                        }
+                                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                                        .testTag(
+                                            "sound-catalogue-felucca-${item.engine.name.lowercase()}-${item.presetIndex}",
+                                        ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(width = 4.dp, height = 28.dp)
+                                            .clip(SheetItemShape)
+                                            .background(colors.amber),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                    ) {
+                                        Text(
+                                            text = item.name,
+                                            style = BodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = if (isActive) colors.amber else colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Text(
+                                            text = item.source.uppercase(),
+                                            style = CaptionSmall,
+                                            color = colors.amber,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Text(
+                                        text = "${item.engineName} · ${item.category.uppercase()}",
+                                        style = CaptionSmall,
+                                        color = categoryHue,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }

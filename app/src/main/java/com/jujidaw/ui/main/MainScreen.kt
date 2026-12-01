@@ -68,12 +68,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.data.SettingsDataStore
+import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.SettingsScreen
 import com.jujidaw.ui.components.SootSectionCard
 import com.jujidaw.ui.components.SootSegmentedControl
 import com.jujidaw.ui.components.SootSlidePanel
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
+import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.help.HelpScreen
 import com.jujidaw.ui.keyboard.KeyboardScreen
 import com.jujidaw.ui.mixer.MixerScreen
@@ -125,7 +128,21 @@ fun MainScreen(modifier: Modifier = Modifier) {
     val synthViewModel: SynthViewModel = viewModel { SynthViewModel() }
     val synthUiState by synthViewModel.uiState.collectAsStateWithLifecycle()
     val presets by synthViewModel.presets.collectAsStateWithLifecycle()
+    val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
+    val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
+    val feluccaCatalogueItems = remember { buildFeluccaCatalogue(FeluccaTrackSessionStore.descriptors()) }
+    val isTrackTarget = synthUiState.selectedPadIndex < 0
+    val activeFeluccaState =
+        if (isTrackTarget && trackInstruments[synthUiState.selectedTrack] == TrackInstrumentKind.FELUCCA) {
+            trackFeluccaStates[synthUiState.selectedTrack]
+        } else {
+            null
+        }
+    val activeSoundName =
+        activeFeluccaState?.let { "· ${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+            ?: synthUiState.activePresetName
     val showSoundCatalogue = selectedWorkspace == StudioWorkspace.CREATE && synthUiState.showPresetBrowser
+    val appContext = LocalContext.current
 
     BackHandler(enabled = chromeHidden && !showUtilityDrawer && !showFullHelp) {
         isTimelineFullscreen = false
@@ -206,6 +223,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             performMode = performMode,
                             synthViewModel = synthViewModel,
                             synthUiState = synthUiState,
+                            activeSoundName = activeSoundName,
                             onOpenSoundCatalogue = { synthViewModel.showPresetBrowser(true) },
                             onOpenPadCatalogue = { globalPadIndex ->
                                 synthViewModel.selectPad(globalPadIndex)
@@ -247,16 +265,47 @@ fun MainScreen(modifier: Modifier = Modifier) {
         SoundCatalogueHost(
             visible = showSoundCatalogue,
             presets = presets,
-            activePresetName = synthUiState.activePresetName,
-            activePresetId = synthUiState.activePresetId,
+            activePresetName =
+                activeFeluccaState?.let { "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+                    ?: synthUiState.activePresetName,
+            activePresetId = if (activeFeluccaState != null) null else synthUiState.activePresetId,
             selectedCategory = synthUiState.presetCategory,
             targetLabel = catalogueTargetLabel,
             suppressBackHandling = showUtilityDrawer || showFullHelp,
             onSelectCategory = synthViewModel::setPresetCategory,
-            onSelectPreset = synthViewModel::loadPreset,
+            onSelectPreset = { preset ->
+                if (isTrackTarget && activeFeluccaState != null) {
+                    FeluccaTrackSessionStore.setTrackInstrument(
+                        synthUiState.selectedTrack,
+                        TrackInstrumentKind.SUBTRACTIVE,
+                    )
+                }
+                synthViewModel.loadPreset(preset)
+            },
             onDeleteUserPreset = synthViewModel::deleteUserPreset,
-            onRequestSavePreset = { synthViewModel.showSaveDialog(true) },
+            onRequestSavePreset = if (activeFeluccaState != null) null else { { synthViewModel.showSaveDialog(true) } },
             onDismiss = { synthViewModel.showPresetBrowser(false) },
+            feluccaItems = if (isTrackTarget) feluccaCatalogueItems else emptyList(),
+            activeFeluccaEngine = activeFeluccaState?.engine,
+            activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
+            onSelectFeluccaItem =
+                if (isTrackTarget) {
+                    { item ->
+                        val track = synthUiState.selectedTrack
+                        val acquired =
+                            FeluccaTrackSessionStore.setTrackInstrument(
+                                track,
+                                TrackInstrumentKind.FELUCCA,
+                            )
+                        if (acquired) {
+                            FeluccaTrackSessionStore.selectEngine(track, item.engine, item.presetIndex)
+                        } else {
+                            Toast.makeText(appContext, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    null
+                },
         )
 
         if (showUtilityDrawer) {
@@ -474,6 +523,7 @@ private fun CreateWorkspaceHost(
     performMode: PerformMode,
     synthViewModel: SynthViewModel,
     synthUiState: SynthUiState,
+    activeSoundName: String,
     onOpenSoundCatalogue: () -> Unit,
     onOpenPadCatalogue: (Int) -> Unit,
     onPlacePatternOnTimeline: (Int) -> Unit,
@@ -537,7 +587,7 @@ private fun CreateWorkspaceHost(
                     if (wideHeader) {
                         CreateSoundPill(
                             targetChip = targetChip,
-                            soundName = synthUiState.activePresetName,
+                            soundName = activeSoundName,
                             onClick = onOpenSoundCatalogue,
                             modifier = Modifier.widthIn(min = 132.dp, max = 216.dp),
                         )
@@ -553,7 +603,7 @@ private fun CreateWorkspaceHost(
                     )
                     CreateSoundPill(
                         targetChip = targetChip,
-                        soundName = synthUiState.activePresetName,
+                        soundName = activeSoundName,
                         onClick = onOpenSoundCatalogue,
                         modifier =
                             Modifier
