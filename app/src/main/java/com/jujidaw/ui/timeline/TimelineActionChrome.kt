@@ -496,6 +496,8 @@ internal fun TimelineControlsBand(
 @Composable
 internal fun TimelineSelectionStrip(
     selectedCount: Int,
+    canExplode: Boolean = false,
+    onExplode: () -> Unit = {},
     onCopy: () -> Unit,
     onPaste: () -> Unit,
     onDuplicate: () -> Unit,
@@ -517,6 +519,14 @@ internal fun TimelineSelectionStrip(
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
         Text("$selectedCount selected", color = colors.amber, style = CaptionSmall)
+        if (canExplode) {
+            SelectionChip(
+                label = "Explode",
+                onClick = onExplode,
+                color = colors.amber,
+                modifier = Modifier.testTag("timeline-selection-explode"),
+            )
+        }
         SelectionChip("Copy", onCopy, colors.textPrimary)
         SelectionChip("Paste", onPaste, colors.textPrimary)
         SelectionChip("Duplicate", onDuplicate, colors.textPrimary)
@@ -527,8 +537,17 @@ internal fun TimelineSelectionStrip(
 }
 
 @Composable
-private fun SelectionChip(label: String, onClick: () -> Unit, color: Color) {
-    TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)) {
+private fun SelectionChip(
+    label: String,
+    onClick: () -> Unit,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp),
+    ) {
         Text(label, color = color, style = CaptionSmall)
     }
 }

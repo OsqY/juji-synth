@@ -1,5 +1,6 @@
 package com.jujidaw.ui.main
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.jujidaw.JujiDawApp
+import com.jujidaw.data.RecordingPrefsStore
+import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.TransportPosition
 import com.jujidaw.model.TransportState
@@ -143,6 +147,9 @@ private fun TransportControlsCluster(
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
+    val context = LocalContext.current
+    val countInBeat by LivePatternRecorder.countInBeat.collectAsState()
+    val recorderActive by LivePatternRecorder.isRecordingActive.collectAsState()
     var transportState by remember(transportController) {
         mutableStateOf(transportController?.transportState ?: TransportState())
     }
@@ -152,6 +159,23 @@ private fun TransportControlsCluster(
         while (isActive) {
             transportState = transportController.transportState
             delay(50)
+        }
+    }
+
+    fun finishLiveRecordingIfActive(showFeedback: Boolean) {
+        val tc = transportController ?: return
+        val wasCountingIn = LivePatternRecorder.countInBeat.value != null
+        val take = LivePatternRecorder.stopAndCommit(tc)
+        if (tc.transportState.recording || wasCountingIn) {
+            tc.setRecording(false)
+        }
+        transportState = tc.transportState
+        if (showFeedback && take != null) {
+            Toast.makeText(
+                context,
+                "Recorded ${take.pattern.name} (${take.pattern.notes.size} notes) — open Sequence to edit",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -174,6 +198,7 @@ private fun TransportControlsCluster(
             activeColor = colors.statePlay,
             onClick = {
                 if (transportController != null && !transportState.playing) {
+                    LivePatternRecorder.cancelCountIn()
                     transportController.play()
                     transportState = transportController.transportState
                 }
@@ -186,16 +211,31 @@ private fun TransportControlsCluster(
             activeColor = colors.amber,
             onClick = {
                 if (transportController != null) {
+                    finishLiveRecordingIfActive(showFeedback = true)
                     transportController.stop()
                     transportState = transportController.transportState
                 }
             },
         )
         TransportRecordChip(
-            recording = transportState.recording,
+            recording = transportState.recording || recorderActive,
+            countInBeat = countInBeat,
             onClick = {
                 if (transportController != null) {
-                    transportController.setRecording(!transportState.recording)
+                    if (countInBeat != null) {
+                        LivePatternRecorder.cancelCountIn()
+                    } else if (transportState.recording || recorderActive) {
+                        finishLiveRecordingIfActive(showFeedback = true)
+                    } else {
+                        val bars = if (RecordingPrefsStore.countInEnabled.value) 1 else 0
+                        LivePatternRecorder.start(
+                            transportController = transportController,
+                            countInBars = bars,
+                            onRecordingArmed = {
+                                transportState = transportController.transportState
+                            },
+                        )
+                    }
                     transportState = transportController.transportState
                 }
             },
@@ -213,6 +253,7 @@ private fun TransportControlsCluster(
                     .border(BorderHairline, colors.hairlineSubtle, TransportChipShape)
                     .clickable(role = Role.Button) {
                         if (transportController != null) {
+                            finishLiveRecordingIfActive(showFeedback = true)
                             transportController.stop()
                             transportController.seek(TransportPosition())
                             transportState = transportController.transportState
@@ -294,18 +335,30 @@ private fun TransportIconChip(
 @Composable
 private fun TransportRecordChip(
     recording: Boolean,
+    countInBeat: Int? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
+    val isCountingIn = countInBeat != null
     Box(
         modifier =
             modifier
                 .size(TouchTargetMin)
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics {
-                    contentDescription = if (recording) "Stop recording" else "Record"
-                    stateDescription = if (recording) "Recording" else "Not recording"
+                    contentDescription =
+                        when {
+                            isCountingIn -> "Cancel count-in"
+                            recording -> "Stop recording"
+                            else -> "Record"
+                        }
+                    stateDescription =
+                        when {
+                            isCountingIn -> "Count-in $countInBeat"
+                            recording -> "Recording"
+                            else -> "Not recording"
+                        }
                 },
         contentAlignment = Alignment.Center,
     ) {
@@ -314,29 +367,49 @@ private fun TransportRecordChip(
                 Modifier
                     .size(36.dp)
                     .clip(TransportChipShape)
-                    .background(if (recording) colors.stateRecord.copy(alpha = 0.18f) else colors.soot1)
+                    .background(
+                        when {
+                            isCountingIn -> colors.amberSubtle
+                            recording -> colors.stateRecord.copy(alpha = 0.18f)
+                            else -> colors.soot1
+                        },
+                    )
                     .border(
                         BorderHairline,
-                        if (recording) colors.stateRecord else colors.hairline,
+                        when {
+                            isCountingIn -> colors.amber
+                            recording -> colors.stateRecord
+                            else -> colors.hairline
+                        },
                         TransportChipShape,
                     ),
             contentAlignment = Alignment.Center,
         ) {
-            if (recording) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(colors.stateRecord),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.RadioButtonChecked,
-                    contentDescription = null,
-                    tint = colors.stateRecord,
-                    modifier = Modifier.size(20.dp),
-                )
+            when {
+                countInBeat != null -> {
+                    Text(
+                        text = countInBeat.toString(),
+                        color = colors.amber,
+                        style = MonoLarge,
+                    )
+                }
+                recording -> {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(colors.stateRecord),
+                    )
+                }
+                else -> {
+                    Icon(
+                        imageVector = Icons.Outlined.RadioButtonChecked,
+                        contentDescription = null,
+                        tint = colors.stateRecord,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }

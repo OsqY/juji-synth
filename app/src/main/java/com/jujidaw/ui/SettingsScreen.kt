@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.jujidaw.data.RecordingPrefsStore
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.LabelSmall
@@ -70,6 +71,7 @@ fun SettingsScreen(
     var selectedSampleRate by remember { mutableIntStateOf(44100) }
     var selectedBufferSize by remember { mutableIntStateOf(256) }
     var selectedOutputMode by remember { mutableStateOf("stereo") }
+    var selectedCountIn by remember { mutableStateOf(RecordingPrefsStore.countInEnabled.value) }
 
     val scope = rememberCoroutineScope()
 
@@ -79,15 +81,18 @@ fun SettingsScreen(
             selectedSampleRate = settings.sampleRate
             selectedBufferSize = settings.bufferSize
             selectedOutputMode = settings.outputMode
+            selectedCountIn = settings.countInEnabled
         }
     }
 
     fun persist() {
+        RecordingPrefsStore.countInEnabled.value = selectedCountIn
         scope.launch {
             settingsDataStore?.saveSettings(
                 sampleRate = selectedSampleRate,
                 bufferSize = selectedBufferSize,
                 outputMode = selectedOutputMode,
+                countInEnabled = selectedCountIn,
             )
             onSettingsApplied()
         }
@@ -207,6 +212,29 @@ fun SettingsScreen(
                     tag = "settings-output-stereo",
                     onClick = {
                         selectedOutputMode = "stereo"
+                        persist()
+                    },
+                )
+            }
+
+            Spacer(Modifier.height(Spacing.md))
+
+            SettingsSection(title = "Record Count-In") {
+                SettingsRadioOption(
+                    label = "Off (Immediate)",
+                    selected = !selectedCountIn,
+                    tag = "settings-countin-off",
+                    onClick = {
+                        selectedCountIn = false
+                        persist()
+                    },
+                )
+                SettingsRadioOption(
+                    label = "1 Bar",
+                    selected = selectedCountIn,
+                    tag = "settings-countin-1bar",
+                    onClick = {
+                        selectedCountIn = true
                         persist()
                     },
                 )

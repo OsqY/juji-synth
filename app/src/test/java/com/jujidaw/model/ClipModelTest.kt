@@ -50,6 +50,21 @@ class ClipModelTest {
     }
 
     @Test
+    fun noteClipSerializesRoundTripInsideArrangement() {
+        val arrangement = Arrangement(
+            clips = listOf(NoteClip("n-1", trackIndex = 3, startTick = 240L, durationTicks = 120L, midiNote = 64, velocity = 0.75f)),
+        )
+        val encoded = json.encodeToString(arrangement)
+        val decoded = json.decodeFromString(Arrangement.serializer(), encoded)
+        val clip = decoded.clips.single() as NoteClip
+        assertEquals(3, clip.trackIndex)
+        assertEquals(240L, clip.startTick)
+        assertEquals(120L, clip.durationTicks)
+        assertEquals(64, clip.midiNote)
+        assertEquals(0.75f, clip.velocity, 1e-5f)
+    }
+
+    @Test
     fun patternClipSerializesContentOffset() {
         val original = PatternClip(
             id = "phase",

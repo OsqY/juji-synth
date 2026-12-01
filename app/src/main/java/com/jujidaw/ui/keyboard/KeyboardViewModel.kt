@@ -7,6 +7,8 @@ import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.ParamIds
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.NotePerformanceEventBus
+import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.ResolvedNoteDestination
@@ -466,19 +468,28 @@ class KeyboardViewModel : ViewModel() {
             if (prev != dest) dispatchNoteOff(prev, note)
         }
         activeNoteDestinations[note] = dest
+        val sampleTime = if (SynthEngine.isLoaded) SynthEngine.getPlayheadSample() else 0L
         when (dest) {
-            is ResolvedNoteDestination.FeluccaTrack ->
+            is ResolvedNoteDestination.FeluccaTrack -> {
                 FeluccaTrackSessionStore.noteOn(dest.trackIndex, note, velocity)
-            is ResolvedNoteDestination.SubtractiveTrack ->
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SubtractiveTrack -> {
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOn(note, velocity)
                 } else {
                     SynthEngine.scheduleNoteOn(dest.trackIndex, note, velocity / 127f)
                 }
-            is ResolvedNoteDestination.SamplerPad ->
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SamplerPad -> {
                 SynthEngine.triggerPad(dest.padIndex, velocity)
-            is ResolvedNoteDestination.SynthPad ->
+                PadPerformanceEventBus.emitNoteOn(dest.padIndex, velocity, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SynthPad -> {
                 SynthEngine.synthNoteOn(dest.padIndex, note, velocity / 127f)
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.padIndex % 16, padIndex = dest.padIndex, sampleTime = sampleTime)
+            }
         }
     }
 
@@ -497,20 +508,27 @@ class KeyboardViewModel : ViewModel() {
         dest: ResolvedNoteDestination,
         note: Int,
     ) {
+        val sampleTime = if (SynthEngine.isLoaded) SynthEngine.getPlayheadSample() else 0L
         when (dest) {
-            is ResolvedNoteDestination.FeluccaTrack ->
+            is ResolvedNoteDestination.FeluccaTrack -> {
                 FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
-            is ResolvedNoteDestination.SubtractiveTrack ->
+                NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SubtractiveTrack -> {
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOff(note)
                 } else {
                     SynthEngine.scheduleNoteOff(dest.trackIndex, note)
                 }
-            is ResolvedNoteDestination.SamplerPad -> {
-                // Sampler pads are triggered from key down without a note-off tail reset
+                NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
-            is ResolvedNoteDestination.SynthPad ->
+            is ResolvedNoteDestination.SamplerPad -> {
+                PadPerformanceEventBus.emitNoteOff(dest.padIndex, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SynthPad -> {
                 SynthEngine.synthNoteOff(dest.padIndex, note)
+                NotePerformanceEventBus.emitNoteOff(note, dest.padIndex % 16, padIndex = dest.padIndex, sampleTime = sampleTime)
+            }
         }
     }
 

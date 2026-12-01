@@ -120,6 +120,27 @@ data class AudioClip(
     }
 }
 
+/** A standalone melodic MIDI note clip on the arrangement timeline (e.g. exploded from a pattern). */
+@Serializable
+@SerialName("note")
+data class NoteClip(
+    override val id: String,
+    override val trackIndex: Int,
+    override val startTick: Long,
+    override val durationTicks: Long = TICKS_PER_STEP.toLong(),
+    override val mute: Boolean = false,
+    val midiNote: Int,
+    val velocity: Float = 0.85f,
+) : Clip() {
+    init {
+        require(trackIndex in 0..15) { "Track index must be between 0 and 15" }
+        require(startTick >= 0) { "Clip start tick must be non-negative" }
+        require(durationTicks > 0) { "Clip duration must be positive" }
+        require(midiNote in 0..127) { "MIDI note must be between 0 and 127" }
+        require(velocity.isFinite() && velocity in 0f..1f) { "Note velocity must be between 0 and 1" }
+    }
+}
+
 /** The linear arrangement: clips, loop range, and punch-in range. */
 @Serializable
 data class Arrangement(

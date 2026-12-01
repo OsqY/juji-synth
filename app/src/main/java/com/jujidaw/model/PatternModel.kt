@@ -27,6 +27,7 @@ data class NoteEvent(
     val durationTicks: Long, // must be > 0
     val trackIndex: Int = 0, // mixer channel target, denormalized for convenience
     val padIndex: Int = -1, // global pad to trigger (-1 = legacy, migrate from note % 16)
+    val isMelodic: Boolean = false, // true for synth/Felucca melodic notes (piano roll & Keys)
 ) {
     init {
         require(note in 0..127) { "Note must be between 0 and 127" }

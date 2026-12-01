@@ -3,6 +3,7 @@ package com.jujidaw.engine
 import com.jujidaw.model.Arrangement
 import com.jujidaw.model.AudioClip
 import com.jujidaw.model.Clip
+import com.jujidaw.model.NoteClip
 import com.jujidaw.model.NoteEvent
 import com.jujidaw.model.ParamIds
 import com.jujidaw.model.PadGateMode
@@ -194,6 +195,20 @@ class TransportController(
         if (patternId !in 0..15) return
         queuedPatternId = patternId
         pendingSwitchSample = -1L // recalculated on next scheduler tick
+    }
+
+    /**
+     * Clear the live Sequencer pattern launcher so Timeline arrangement playback owns audio
+     * without ghost launcher notes doubling on top.
+     */
+    fun clearPatternLauncher() {
+        if (activePatternId >= 0) {
+            stopAllNotesOnTrack(patterns.find { it.id == activePatternId }?.trackIndex ?: 0)
+        }
+        activePatternId = -1
+        queuedPatternId = -1
+        pendingSwitchSample = -1L
+        clearScheduledEventKeys()
     }
 
     /**
@@ -418,7 +433,30 @@ class TransportController(
                 is PatternClip -> schedulePatternClip(clip, currentSample, windowEnd, bpm)
                 is PadClip -> schedulePadClip(clip, currentSample, windowEnd, bpm)
                 is AudioClip -> scheduleAudioClip(clip, currentSample, windowEnd, bpm)
+                is NoteClip -> scheduleNoteClip(clip, currentSample, windowEnd, bpm)
             }
+        }
+    }
+
+    private fun scheduleNoteClip(
+        clip: NoteClip,
+        currentSample: Long,
+        windowEnd: Long,
+        bpm: Float,
+    ) {
+        val swingOffsetTicks = swingOffsetTicks(clip.startTick)
+        val noteStartSample = tickToSample(clip.startTick + swingOffsetTicks, bpm)
+        val noteEndSample = tickToSample(clip.startTick + clip.durationTicks + swingOffsetTicks, bpm)
+        if (noteEndSample < currentSample || noteStartSample > windowEnd) return
+
+        val track = clip.trackIndex.coerceIn(0, 15)
+        val midiNote = clip.midiNote.coerceIn(0, 127)
+        val onKey = ScheduledEventKey.NoteOn(noteStartSample, track, midiNote)
+        val offKey = ScheduledEventKey.NoteOff(noteEndSample, track, midiNote)
+        if (!scheduledEventKeys.add(onKey)) return
+        scheduleNoteOn(track, midiNote, clip.velocity, noteStartSample)
+        if (scheduledEventKeys.add(offKey)) {
+            scheduleNoteOff(track, midiNote, noteEndSample)
         }
     }
 
@@ -514,16 +552,16 @@ class TransportController(
 
             if (noteEndSample < currentSample || noteStartSample > windowEnd) continue
 
-            // Resolve effective padIndex: note-level > clip-level > legacy note % 16.
-            // Pass the absolute noteStartSample/noteEndSample as targetSample so
-            // the C++ EventQueue fires sample-accurately when the playhead
-            // reaches the event, instead of firing immediately on the next
-            // audio buffer (which would cluster every note in the lookahead
-            // window onto a single buffer and fire them early).
+            // Resolve effective padIndex:
+            // - explicit melodic notes (isMelodic == true) always schedule noteOn/noteOff
+            // - step/pad hits use note-level > clip-level > legacy note % 16 migration.
             val effectivePadIndex =
-                if (note.padIndex >= 0) note.padIndex
-                else if (padIndex >= 0) padIndex
-                else note.note % 16
+                when {
+                    note.isMelodic -> -1
+                    note.padIndex >= 0 -> note.padIndex
+                    padIndex >= 0 -> padIndex
+                    else -> note.note % 16
+                }
             if (effectivePadIndex >= 0) {
                 // De-duplicate: a pad trigger whose start sample was already
                 // pushed in a previous scheduler tick must not fire again.

@@ -58,6 +58,13 @@ internal data class RestoreTrashClipCommand<T>(
     override val after: T,
 ) : TimelineEditCommand<T>
 
+internal data class ExplodePatternClipsCommand<T>(
+    val sourcePatternClipIds: Set<String>,
+    val explodedClipIds: Set<String>,
+    override val before: T,
+    override val after: T,
+) : TimelineEditCommand<T>
+
 /** Fallback for arrangement settings and legacy edits outside the clip tools. */
 internal data class ArrangementEditCommand<T>(
     val label: String,

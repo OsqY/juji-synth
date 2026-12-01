@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.engine.LivePatternRecorder
+import com.jujidaw.engine.RecordedTake
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.*
 import com.jujidaw.project.ProjectAutosave
@@ -78,6 +80,13 @@ class TimelineViewModel(
     private var clipboard: List<Clip> = emptyList()
     private val recordedPadStarts = mutableMapOf<Int, RecordedPadStart>()
 
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
     private val _selectedTrack = MutableStateFlow(0)
     val selectedTrack: StateFlow<Int> = _selectedTrack.asStateFlow()
 
@@ -137,6 +146,14 @@ class TimelineViewModel(
         }
         viewModelScope.launch {
             PadPerformanceEventBus.events.collect(::recordPadPerformanceEvent)
+        }
+        LivePatternRecorder.drainPendingTakes().forEach(::commitRecordedPatternTake)
+        viewModelScope.launch {
+            LivePatternRecorder.completedTakes.collect { take ->
+                if (LivePatternRecorder.consumePendingTake(take)) {
+                    commitRecordedPatternTake(take)
+                }
+            }
         }
         startPolling()
     }
@@ -517,7 +534,28 @@ class TimelineViewModel(
         )
     }
 
+    private fun commitRecordedPatternTake(take: RecordedTake) {
+        _patterns.value = transportController.patterns
+        _selectedPatternId.value = take.pattern.id
+        val newClip =
+            PatternClip(
+                id = "rec_${take.pattern.id}_${take.takeId}",
+                trackIndex = take.targetTrack.coerceIn(0, 15),
+                startTick = take.clipStartTick.coerceAtLeast(0L),
+                durationTicks = take.pattern.lengthTicks.coerceAtLeast(TICKS_PER_STEP.toLong()),
+                patternId = take.pattern.id,
+            )
+        val before = timelineSnapshot()
+        _selectedClipIds.value = setOf(newClip.id)
+        updateClips(
+            _arrangement.value.clips + newClip,
+            historyBefore = before,
+            commandFactory = { previous, after -> AddClipCommand(setOf(newClip.id), previous, after) },
+        )
+    }
+
     private fun recordPadPerformanceEvent(event: PadPerformanceEvent) {
+        if (LivePatternRecorder.isRecordingActive.value) return
         val state = transportController.transportState
         val tick = transportController.sampleToTick(event.sampleTime, state.tempoBpm).coerceAtLeast(0L)
         when (event) {
@@ -624,6 +662,7 @@ class TimelineViewModel(
                     is PatternClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
                     is PadClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
                     is AudioClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
+                    is NoteClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
                 }
             },
             commandFactory = { previous, after ->
@@ -672,6 +711,7 @@ class TimelineViewModel(
                     is PatternClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
                     is PadClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
                     is AudioClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
+                    is NoteClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
                 }
             },
             commandFactory = { previous, after ->
@@ -789,6 +829,55 @@ class TimelineViewModel(
         deleteClips(selected)
     }
 
+    /** Explode any selected [PatternClip]s into individual editable [PadClip]/[NoteClip]s as 1 undo transaction. */
+    fun explodeSelectedPatterns() {
+        val selected = _selectedClipIds.value
+        if (selected.isEmpty()) return
+        val patternsById = _patterns.value.associateBy { it.id }
+        val before = timelineSnapshot()
+        val replacements = linkedMapOf<String, List<Clip>>()
+        val explodedIds = linkedSetOf<String>()
+        var seed = System.nanoTime()
+        var sawPatternClip = false
+
+        for (clip in _arrangement.value.clips) {
+            if (clip.id !in selected || clip !is PatternClip) continue
+            sawPatternClip = true
+            val pattern = patternsById[clip.patternId] ?: continue
+            val exploded = explodePatternClip(clip, pattern, idSeed = seed++)
+            if (exploded.isNotEmpty()) {
+                replacements[clip.id] = exploded
+                exploded.forEach { explodedIds += it.id }
+            }
+        }
+        if (!sawPatternClip) return
+        if (replacements.isEmpty()) {
+            _toastMessage.value = "Pattern has no notes in this clip window"
+            return
+        }
+
+        val nextClips =
+            buildList {
+                for (clip in _arrangement.value.clips) {
+                    val items = replacements[clip.id]
+                    if (items != null) addAll(items) else add(clip)
+                }
+            }
+        _selectedClipIds.value = explodedIds
+        updateClips(
+            newClips = nextClips,
+            historyBefore = before,
+            commandFactory = { previous, after ->
+                ExplodePatternClipsCommand(
+                    sourcePatternClipIds = replacements.keys.toSet(),
+                    explodedClipIds = explodedIds,
+                    before = previous,
+                    after = after,
+                )
+            },
+        )
+    }
+
     fun deleteClips(clipIds: Set<String>) {
         if (clipIds.isEmpty()) return
         val removed = _arrangement.value.clips.filter { it.id in clipIds }
@@ -825,6 +914,7 @@ class TimelineViewModel(
                     is PatternClip -> it.copy(mute = mute)
                     is PadClip -> it.copy(mute = mute)
                     is AudioClip -> it.copy(mute = mute)
+                    is NoteClip -> it.copy(mute = mute)
                 }
             },
             commandFactory = { previous, after -> MuteClipsCommand(setOf(clipId), previous, after) },
@@ -1029,6 +1119,7 @@ class TimelineViewModel(
             is PatternClip -> clip.copy(startTick = start, trackIndex = track)
             is PadClip -> clip.copy(startTick = start, trackIndex = track)
             is AudioClip -> clip.copy(startTick = start, trackIndex = track)
+            is NoteClip -> clip.copy(startTick = start, trackIndex = track)
         }
 
     private fun resizeClipValue(clip: Clip, start: Long, duration: Long): Clip =
@@ -1046,6 +1137,7 @@ class TimelineViewModel(
             }
             is PadClip -> clip.copy(startTick = start, durationTicks = duration)
             is AudioClip -> clip.copy(startTick = start, durationTicks = duration)
+            is NoteClip -> clip.copy(startTick = start, durationTicks = duration)
         }
 
     private fun copyClipWithMute(clip: Clip, mute: Boolean): Clip =
@@ -1053,6 +1145,7 @@ class TimelineViewModel(
             is PatternClip -> clip.copy(mute = mute)
             is PadClip -> clip.copy(mute = mute)
             is AudioClip -> clip.copy(mute = mute)
+            is NoteClip -> clip.copy(mute = mute)
         }
 
     private fun copyClipWithNewId(clip: Clip, start: Long, track: Int): Clip {
@@ -1061,6 +1154,7 @@ class TimelineViewModel(
             is PatternClip -> clip.copy(id = id, startTick = start, trackIndex = track)
             is PadClip -> clip.copy(id = id, startTick = start, trackIndex = track)
             is AudioClip -> clip.copy(id = id, startTick = start, trackIndex = track)
+            is NoteClip -> clip.copy(id = id, startTick = start, trackIndex = track)
         }
     }
 

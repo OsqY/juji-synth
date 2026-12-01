@@ -53,6 +53,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.AudioClip
 import com.jujidaw.model.Clip
+import com.jujidaw.model.NoteClip
 import com.jujidaw.model.PPQ
 import com.jujidaw.model.Pattern
 import com.jujidaw.model.PatternClip
@@ -112,6 +113,15 @@ fun TimelineScreen(
     val canUndo = viewModel.canUndo.collectAsState().value
     val canRedo = viewModel.canRedo.collectAsState().value
     val followPlayhead = viewModel.followPlayhead.collectAsState().value
+    val toastMessage = viewModel.toastMessage.collectAsState().value
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+
+    LaunchedEffect(toastMessage) {
+        toastMessage?.let { msg ->
+            android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.clearToast()
+        }
+    }
 
     var showControls by rememberSaveable { mutableStateOf(false) }
     var showAutomation by rememberSaveable { mutableStateOf(false) }
@@ -395,8 +405,12 @@ fun TimelineScreen(
                 }
 
                 if (selectedClipIds.isNotEmpty()) {
+                    val hasPatternSelected =
+                        arrangement.clips.any { it.id in selectedClipIds && it is PatternClip }
                     TimelineSelectionStrip(
                         selectedCount = selectedClipIds.size,
+                        canExplode = hasPatternSelected,
+                        onExplode = viewModel::explodeSelectedPatterns,
                         onCopy = viewModel::copySelectedClips,
                         onPaste = { viewModel.pasteClipboard(transport.position.toTicks(), selectedTrack) },
                         onDuplicate = viewModel::duplicateSelectedClips,
@@ -1524,6 +1538,7 @@ private fun ClipItem(
                         is PatternClip -> pattern?.name ?: "P${clip.patternId + 1}"
                         is PadClip -> "P${clip.padIndex + 1}"
                         is AudioClip -> clip.audioFilePath.substringAfterLast('/').take(12)
+                        is NoteClip -> timelineMidiNoteName(clip.midiNote)
                     },
                 color = if (clip.mute) colors.textSecondary else colors.textPrimary,
                 style = CaptionSmall,
@@ -1733,4 +1748,12 @@ private fun AutomationLane(
             }
         }
     }
+}
+
+private val TIMELINE_NOTE_NAMES = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+private fun timelineMidiNoteName(midiNote: Int): String {
+    val clamped = midiNote.coerceIn(0, 127)
+    val octave = (clamped / 12) - 1
+    return "${TIMELINE_NOTE_NAMES[clamped % 12]}$octave"
 }

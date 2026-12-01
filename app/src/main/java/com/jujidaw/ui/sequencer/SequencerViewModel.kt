@@ -11,9 +11,12 @@ import com.jujidaw.model.PianoRollNote
 import com.jujidaw.model.TICKS_PER_STEP
 import com.jujidaw.model.TimeSignature
 import com.jujidaw.model.TransportPosition
+import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.AutomationPoint
+import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PatternSelectionStore
 import com.jujidaw.project.ProjectAutosave
+import com.jujidaw.project.TrackInstrumentKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +66,8 @@ data class SequencerPattern(
     val tracks: List<StepTrack> = List(16) { StepTrack(padIndex = it) },
     val pianoRollNotes: List<PianoRollNote> = emptyList(),
     val lengthSteps: Int = 16,
+    val trackIndex: Int = 0,
+    val preservedPadNotes: List<NoteEvent> = emptyList(),
 )
 
 /** UI state exposed by [SequencerViewModel]. */
@@ -148,11 +153,38 @@ class SequencerViewModel(
     }
 
     fun enterSequencerMode() {
+        val selectedId = PatternSelectionStore.selectedPattern.value
+        val hydrated =
+            List(16) { id ->
+                transportController.patterns.firstOrNull { it.id == id }?.toSequencerPattern()
+                    ?: SequencerPattern(id = id)
+            }
+        val activePat = hydrated.getOrNull(selectedId)
+        val hasStepHits =
+            activePat?.let { pat ->
+                pat.tracks.any { t -> t.steps.any { it.active } } || pat.preservedPadNotes.isNotEmpty()
+            } == true
+        val hasMelodicNotes = activePat?.pianoRollNotes?.isNotEmpty() == true
+        val preferredMode =
+            when {
+                hasMelodicNotes && !hasStepHits -> SequencerViewMode.PIANO_ROLL
+                hasStepHits && !hasMelodicNotes -> SequencerViewMode.STEP
+                else -> _uiState.value.viewMode
+            }
+        _uiState.value =
+            _uiState.value.copy(
+                patterns = hydrated,
+                selectedPatternId = selectedId,
+                viewMode = preferredMode,
+            )
+        syncActivePatternToTransport(saveToDisk = false)
+        transportController.queuePattern(selectedId)
         transportController.isSequencerMode = true
     }
 
     fun leaveSequencerMode() {
         if (transportController.transportState.playing) transportController.stop()
+        transportController.clearPatternLauncher()
         transportController.isSequencerMode = false
     }
 
@@ -238,11 +270,30 @@ class SequencerViewModel(
         val trackState = tracks[track]
         val steps = trackState.steps.toMutableList()
         val cell = steps[step]
-        steps[step] = cell.copy(active = !cell.active)
+        val activating = !cell.active
+        steps[step] = cell.copy(active = activating)
         tracks[track] = trackState.copy(steps = steps)
         patterns[_uiState.value.selectedPatternId] = pattern.copy(tracks = tracks)
         _uiState.value = _uiState.value.copy(patterns = patterns)
         syncActivePatternToTransport()
+        if (activating && SynthEngine.isLoaded) {
+            val padIndex = if (trackState.padIndex in 0..31) trackState.padIndex else track
+            auditionPadStep(padIndex, cell.velocity.coerceIn(1, 127))
+        }
+    }
+
+    private fun auditionPadStep(
+        padIndex: Int,
+        velocity: Int,
+    ) {
+        viewModelScope.launch {
+            SynthEngine.triggerPad(padIndex, velocity)
+            try {
+                delay(180L)
+            } finally {
+                SynthEngine.releasePad(padIndex)
+            }
+        }
     }
 
     /** Set velocity for a specific step cell (0..127). */
@@ -356,17 +407,58 @@ class SequencerViewModel(
         val patterns = _uiState.value.patterns.toMutableList()
         val activeId = _uiState.value.selectedPatternId
         val pattern = patterns[activeId]
-        patterns[activeId] = pattern.copy(pianoRollNotes = notes)
+        val previousNotes = pattern.pianoRollNotes
+        val activeTrack = ActiveTrackStore.activeTrack.value
+        val updatedTrackIndex =
+            if (previousNotes.isEmpty() && notes.isNotEmpty()) activeTrack else pattern.trackIndex
+        patterns[activeId] = pattern.copy(pianoRollNotes = notes, trackIndex = updatedTrackIndex)
         _uiState.value = _uiState.value.copy(patterns = patterns)
         syncActivePatternToTransport()
+        if (SynthEngine.isLoaded && notes.size > previousNotes.size) {
+            val added = notes.lastOrNull { it !in previousNotes } ?: notes.last()
+            auditionMelodicNote(updatedTrackIndex, added.note, added.velocity)
+        }
+    }
+
+    private fun auditionMelodicNote(
+        trackIndex: Int,
+        note: Int,
+        velocity: Int,
+    ) {
+        val safeTrack = trackIndex.coerceIn(0, 15)
+        val safeNote = note.coerceIn(0, 127)
+        val safeVel = velocity.coerceIn(1, 127)
+        viewModelScope.launch {
+            if (FeluccaTrackSessionStore.instrumentForTrack(safeTrack) == TrackInstrumentKind.FELUCCA) {
+                FeluccaTrackSessionStore.noteOn(safeTrack, safeNote, safeVel)
+                try {
+                    delay(180L)
+                } finally {
+                    FeluccaTrackSessionStore.noteOff(safeTrack, safeNote)
+                }
+            } else {
+                if (safeTrack == 0) SynthEngine.noteOn(safeNote, safeVel)
+                else SynthEngine.scheduleNoteOn(safeTrack, safeNote, safeVel / 127f)
+                try {
+                    delay(180L)
+                } finally {
+                    if (safeTrack == 0) SynthEngine.noteOff(safeNote)
+                    else SynthEngine.scheduleNoteOff(safeTrack, safeNote)
+                }
+            }
+        }
     }
 
     /** Convert the active [SequencerPattern] to a canonical [Pattern] and push to transport. */
-    private fun syncActivePatternToTransport() {
+    private fun syncActivePatternToTransport(saveToDisk: Boolean = true) {
+        val existingById = transportController.patterns.associateBy { it.id }
         val allPatterns =
-            _uiState.value.patterns.map { it.toCanonicalPattern() }
+            _uiState.value.patterns.map { it.toCanonicalPattern() } +
+                existingById.filterKeys { it !in 0..15 }.values
         transportController.loadPatterns(allPatterns)
-        scheduleAutosave()
+        if (saveToDisk) {
+            scheduleAutosave()
+        }
     }
 
     /**
@@ -424,6 +516,7 @@ private fun SequencerPattern.toStepPattern(): Pattern {
 
 /** Build a [Pattern] from the piano-roll representation. */
 private fun SequencerPattern.toPianoRollPattern(): Pattern {
+    val safeTrack = trackIndex.coerceIn(0, 15)
     val noteEvents =
         pianoRollNotes.filterNot { it.muted }.map { prn ->
             NoteEvent(
@@ -431,39 +524,64 @@ private fun SequencerPattern.toPianoRollPattern(): Pattern {
                 velocity = prn.velocity / 127f,
                 startTick = (prn.startStep * TICKS_PER_STEP).toLong(),
                 durationTicks = (prn.duration * TICKS_PER_STEP).toLong().coerceAtLeast(1L),
-                trackIndex = 0,
+                trackIndex = safeTrack,
+                padIndex = -1,
+                isMelodic = true,
             )
         }
     return Pattern(
         id = id,
         name = name,
-        trackIndex = 0,
+        trackIndex = safeTrack,
         lengthSteps = 64,
         notes = noteEvents,
     )
 }
 
 /** Canonical pattern keeps both editor subsets so switching views cannot erase notes. */
-private fun SequencerPattern.toCanonicalPattern(): Pattern {
+internal fun SequencerPattern.toCanonicalPattern(): Pattern {
     val step = toStepPattern()
     val piano = toPianoRollPattern()
+    val maxPianoEndStep =
+        pianoRollNotes
+            .filterNot { it.muted }
+            .maxOfOrNull { kotlin.math.ceil(it.startStep + it.duration).toInt() }
+            ?: 0
+    val barRoundedPiano =
+        if (maxPianoEndStep <= 0) 0 else (((maxPianoEndStep + 15) / 16) * 16)
+    val maxPreservedStep =
+        preservedPadNotes.maxOfOrNull {
+            kotlin.math.ceil((it.startTick + it.durationTicks).toDouble() / TICKS_PER_STEP).toInt()
+        } ?: 0
+    val barRoundedPreserved =
+        if (maxPreservedStep <= 0) 0 else (((maxPreservedStep + 15) / 16) * 16)
+    val effectiveSteps = maxOf(lengthSteps, barRoundedPiano, barRoundedPreserved).coerceIn(1, 64)
     return step.copy(
-        lengthSteps = lengthSteps.coerceIn(1, 64),
-        lengthTicks = lengthSteps.coerceIn(1, 64) * TICKS_PER_STEP.toLong(),
-        notes = step.notes + piano.notes,
+        trackIndex = trackIndex.coerceIn(0, 15),
+        lengthSteps = effectiveSteps,
+        lengthTicks = effectiveSteps * TICKS_PER_STEP.toLong(),
+        notes = (step.notes + preservedPadNotes + piano.notes).sortedBy { it.startTick },
     )
 }
 
-/** Hydrate the rich editor model from canonical project data. */
-private fun Pattern.toSequencerPattern(): SequencerPattern {
-    val tracks = List(16) { trackIndex ->
-        val pad = notes.firstOrNull { it.trackIndex == trackIndex && it.padIndex >= 0 }?.padIndex
-            ?: trackIndex
+/** Hydrate the rich editor model from canonical project data, preserving multi-bar and Bank-B pad hits. */
+internal fun Pattern.toSequencerPattern(): SequencerPattern {
+    val indexedStepNotes =
+        notes.withIndex().filter { (_, ev) -> !ev.isMelodic }
+    val capturedIndices = mutableSetOf<Int>()
+    val tracks = List(16) { rowIndex ->
+        val matchingTrackNotes = indexedStepNotes.filter { (_, ev) -> ev.trackIndex == rowIndex && ev.padIndex >= 0 }
+        val pad = matchingTrackNotes.firstOrNull()?.value?.padIndex ?: rowIndex
+        val samePadNotes = matchingTrackNotes.filter { (_, ev) -> ev.padIndex == pad }
         val steps = List(16) { stepIndex ->
-            val event = notes.firstOrNull {
-                it.trackIndex == trackIndex &&
-                    (it.startTick / TICKS_PER_STEP).toInt() == stepIndex
+            val match = samePadNotes.firstOrNull { (_, ev) ->
+                val snappedStep = ((ev.startTick + TICKS_PER_STEP / 2) / TICKS_PER_STEP).toInt()
+                snappedStep == stepIndex
             }
+            if (match != null) {
+                capturedIndices += match.index
+            }
+            val event = match?.value
             StepCell(
                 active = event != null,
                 velocity = ((event?.velocity ?: 0.78f) * 127f).roundToInt().coerceIn(0, 127),
@@ -471,9 +589,17 @@ private fun Pattern.toSequencerPattern(): SequencerPattern {
                     TICKS_PER_STEP).coerceIn(0.05f, 1f),
             )
         }
-        StepTrack(steps = steps, defaultNote = notes.firstOrNull { it.trackIndex == trackIndex }?.note ?: 60, padIndex = pad)
+        StepTrack(
+            steps = steps,
+            defaultNote = matchingTrackNotes.firstOrNull()?.value?.note ?: 60,
+            padIndex = pad,
+        )
     }
-    val piano = notes.filter { it.padIndex < 0 }.map { event ->
+    val preservedExtra =
+        indexedStepNotes
+            .filter { (idx, _) -> idx !in capturedIndices }
+            .map { it.value }
+    val piano = notes.filter { it.isMelodic }.map { event ->
         PianoRollNote(
             note = event.note,
             startStep = event.startTick.toFloat() / TICKS_PER_STEP,
@@ -487,5 +613,7 @@ private fun Pattern.toSequencerPattern(): SequencerPattern {
         tracks = tracks,
         pianoRollNotes = piano,
         lengthSteps = lengthSteps,
+        trackIndex = trackIndex,
+        preservedPadNotes = preservedExtra,
     )
 }

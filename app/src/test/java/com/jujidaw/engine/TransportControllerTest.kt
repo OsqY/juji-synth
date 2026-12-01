@@ -3,6 +3,7 @@ package com.jujidaw.engine
 import com.jujidaw.model.Arrangement
 import com.jujidaw.model.AutomationPoint
 import com.jujidaw.model.AudioClip
+import com.jujidaw.model.NoteClip
 import com.jujidaw.model.NoteEvent
 import com.jujidaw.model.PPQ
 import com.jujidaw.model.Pattern
@@ -1111,6 +1112,89 @@ class TransportControllerTest {
         assertEquals(1, fakeScheduler.padTriggers.size)
         assertEquals(0, fakeScheduler.padTriggers.single().padIndex)
         assertEquals(controller.tickToSample(1000L, 120f), fakeScheduler.padTriggers.single().targetSample)
+    }
+
+    @Test
+    fun schedulePatternNotes_melodicNoteSchedulesSynthNoteOnAndNoteOffInsteadOfPad() {
+        val pattern =
+            Pattern(
+                id = 0,
+                trackIndex = 3,
+                lengthTicks = 960L,
+                notes =
+                    listOf(
+                        NoteEvent(
+                            note = 64,
+                            velocity = 0.9f,
+                            startTick = 0L,
+                            durationTicks = 240L,
+                            trackIndex = 3,
+                            padIndex = -1,
+                            isMelodic = true,
+                        ),
+                    ),
+            )
+        controller.loadPatterns(listOf(pattern))
+
+        val clip =
+            PatternClip(
+                id = "pc-melodic",
+                trackIndex = 3,
+                startTick = 0L,
+                durationTicks = 960L,
+                patternId = 0,
+                transpose = 2,
+            )
+        controller.schedulePatternClip(clip, 0L, controller.tickToSample(960L, 120f), 120f)
+
+        assertTrue("Expected zero pad triggers for melodic note", fakeScheduler.padTriggers.isEmpty())
+        assertEquals(1, fakeScheduler.noteOnEvents.size)
+        assertEquals(3, fakeScheduler.noteOnEvents.single().trackIndex)
+        assertEquals(66, fakeScheduler.noteOnEvents.single().note)
+        assertEquals(1, fakeScheduler.noteOffEvents.size)
+        assertEquals(66, fakeScheduler.noteOffEvents.single().note)
+    }
+
+    @Test
+    fun scheduleNoteClip_schedulesDirectTrackNoteOnAndNoteOff() {
+        controller.loadArrangement(
+            Arrangement(
+                clips =
+                    listOf(
+                        NoteClip(
+                            id = "nc-1",
+                            trackIndex = 2,
+                            startTick = 120L,
+                            durationTicks = 240L,
+                            midiNote = 67,
+                            velocity = 0.8f,
+                        ),
+                    ),
+            ),
+        )
+
+        controller.scheduleNextBlock()
+
+        assertEquals(1, fakeScheduler.noteOnEvents.size)
+        assertEquals(2, fakeScheduler.noteOnEvents.single().trackIndex)
+        assertEquals(67, fakeScheduler.noteOnEvents.single().note)
+        assertEquals(1, fakeScheduler.noteOffEvents.size)
+        assertEquals(2, fakeScheduler.noteOffEvents.single().trackIndex)
+        assertEquals(67, fakeScheduler.noteOffEvents.single().note)
+    }
+
+    @Test
+    fun clearPatternLauncher_clearsQueuedAndActivePatterns() {
+        controller.loadPatterns(listOf(simplePattern(id = 0)))
+        controller.queuePattern(0)
+        controller.isSequencerMode = true
+        controller.scheduleNextBlock()
+        assertEquals(0, controller.activePatternId)
+
+        controller.clearPatternLauncher()
+
+        assertEquals(-1, controller.activePatternId)
+        assertEquals(-1, controller.queuedPatternId)
     }
 
     // ================================================================

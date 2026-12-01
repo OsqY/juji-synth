@@ -7,6 +7,7 @@ import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
+import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.data.seedFactoryPresets
 import com.jujidaw.engine.TransportController
 import com.jujidaw.midi.MidiRouter
@@ -50,8 +51,15 @@ class JujiDawApp : Application() {
             ensureAudioEngineStarted()
         }
 
-        // Add any factory presets missing from this installation.
+        // Hydrate persisted app settings and seed any missing factory presets.
         applicationScope.launch {
+            try {
+                SettingsDataStore(this@JujiDawApp).getSettings()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("JujiDawApp", "Settings hydration failed", e)
+            }
             try {
                 seedFactoryPresets(database)
             } catch (e: CancellationException) {
