@@ -6,10 +6,12 @@ import com.jujidaw.data.MidiMapping
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.ParamIds
+import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.MixerSessionStore
-import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.ResolvedNoteDestination
 import com.jujidaw.project.TrackSynthSessionStore
+import com.jujidaw.project.resolveNoteDestination
 import com.jujidaw.ui.keyboard.KeyboardTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Central MIDI router — receives note/CC/pitch-bend events from [MidiController]
@@ -44,6 +47,7 @@ class MidiRouter(
     /** Current note-routing target.  Set by [KeyboardViewModel] on change. */
     @Volatile
     var keyboardTarget: KeyboardTarget = KeyboardTarget.Synth
+    private val activeNoteDestinations = ConcurrentHashMap<Int, ResolvedNoteDestination>()
 
     // ── Mappings ───────────────────────────────────────────────────────────
     private val _mappings = MutableStateFlow<List<MidiMapping>>(emptyList())
@@ -128,57 +132,63 @@ class MidiRouter(
         note: Int,
         velocity: Int,
     ) {
-        val t = keyboardTarget
-        when (t) {
-            is KeyboardTarget.Synth -> {
-                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
-                    FeluccaTrackSessionStore.noteOn(0, note, velocity)
-                } else {
+        val dest =
+            resolveNoteDestination(
+                target = keyboardTarget,
+                activeTrack = ActiveTrackStore.activeTrack.value,
+                instrumentForTrack = FeluccaTrackSessionStore::instrumentForTrack,
+                note = note,
+            )
+        activeNoteDestinations.remove(note)?.let { prev ->
+            if (prev != dest) dispatchResolvedNoteOff(prev, note)
+        }
+        activeNoteDestinations[note] = dest
+        when (dest) {
+            is ResolvedNoteDestination.FeluccaTrack ->
+                FeluccaTrackSessionStore.noteOn(dest.trackIndex, note, velocity)
+            is ResolvedNoteDestination.SubtractiveTrack ->
+                if (dest.trackIndex == 0) {
                     SynthEngine.noteOn(note, velocity)
+                } else {
+                    SynthEngine.scheduleNoteOn(dest.trackIndex, note, velocity / 127f)
                 }
-            }
-
-            is KeyboardTarget.SamplerA -> {
-                SynthEngine.triggerPad(note % 16, velocity)
-            }
-
-            is KeyboardTarget.SamplerB -> {
-                SynthEngine.triggerPad(16 + (note % 16), velocity)
-            }
-
-            is KeyboardTarget.Track -> {
-                SynthEngine.scheduleNoteOn(t.index, note, velocity / 127f)
-            }
-
-            is KeyboardTarget.SelectedPad -> {
-                SynthEngine.synthNoteOn(t.padIndex, note, velocity / 127f)
-            }
+            is ResolvedNoteDestination.SamplerPad ->
+                SynthEngine.triggerPad(dest.padIndex, velocity)
+            is ResolvedNoteDestination.SynthPad ->
+                SynthEngine.synthNoteOn(dest.padIndex, note, velocity / 127f)
         }
     }
 
     /** Route a MIDI Note Off. */
     fun processNoteOff(note: Int) {
-        val t = keyboardTarget
-        when (t) {
-            is KeyboardTarget.Synth -> {
-                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
-                    FeluccaTrackSessionStore.noteOff(0, note)
-                } else {
-                    SynthEngine.noteOff(note)
-                }
-            }
+        val dest =
+            activeNoteDestinations.remove(note) ?: resolveNoteDestination(
+                target = keyboardTarget,
+                activeTrack = ActiveTrackStore.activeTrack.value,
+                instrumentForTrack = FeluccaTrackSessionStore::instrumentForTrack,
+                note = note,
+            )
+        dispatchResolvedNoteOff(dest, note)
+    }
 
-            is KeyboardTarget.SamplerA, is KeyboardTarget.SamplerB -> {
+    private fun dispatchResolvedNoteOff(
+        dest: ResolvedNoteDestination,
+        note: Int,
+    ) {
+        when (dest) {
+            is ResolvedNoteDestination.FeluccaTrack ->
+                FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
+            is ResolvedNoteDestination.SubtractiveTrack ->
+                if (dest.trackIndex == 0) {
+                    SynthEngine.noteOff(note)
+                } else {
+                    SynthEngine.scheduleNoteOff(dest.trackIndex, note)
+                }
+            is ResolvedNoteDestination.SamplerPad -> {
                 // Sampler pads are one-shot; no note-off required
             }
-
-            is KeyboardTarget.Track -> {
-                SynthEngine.scheduleNoteOff(t.index, note)
-            }
-
-            is KeyboardTarget.SelectedPad -> {
-                SynthEngine.synthNoteOff(t.padIndex, note)
-            }
+            is ResolvedNoteDestination.SynthPad ->
+                SynthEngine.synthNoteOff(dest.padIndex, note)
         }
     }
 
@@ -245,7 +255,7 @@ class MidiRouter(
     fun processPitchBend(value: Float) {
         val clamped = value.coerceIn(-1f, 1f)
         SynthEngine.setParam(ParamIds.PITCH_BEND, clamped)
-        TrackSynthSessionStore.updateParam(0, ParamIds.PITCH_BEND, clamped)
+        TrackSynthSessionStore.updateParam(ActiveTrackStore.activeTrack.value, ParamIds.PITCH_BEND, clamped)
     }
 
     // ── Learn control ──────────────────────────────────────────────────────
@@ -286,7 +296,7 @@ class MidiRouter(
             is MidiTarget.SynthParam -> {
                 val clamped = value.coerceIn(0f, 1f)
                 SynthEngine.setParam(target.paramId, clamped)
-                TrackSynthSessionStore.updateParam(0, target.paramId, clamped)
+                TrackSynthSessionStore.updateParam(ActiveTrackStore.activeTrack.value, target.paramId, clamped)
             }
 
             is MidiTarget.ChannelFader -> {

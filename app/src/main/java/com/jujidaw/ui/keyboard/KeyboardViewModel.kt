@@ -5,15 +5,19 @@ import androidx.lifecycle.viewModelScope
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.ParamIds
+import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.ResolvedNoteDestination
 import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.resolveNoteDestination
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -121,13 +125,65 @@ class KeyboardViewModel : ViewModel() {
     private var arpIndex = 0
     private var arpDirectionUp = true
     private var currentArpNote: Int? = null
+    private val activeNoteDestinations = mutableMapOf<Int, ResolvedNoteDestination>()
 
     init {
+        if (!ActiveTrackStore.preferTrackTarget.value) {
+            val initialPad = PadSelectionStore.selectedPad.value
+            val isSynthPad = PadSessionStore.snapshot().getOrNull(initialPad)?.params?.synthMode == true
+            if (isSynthPad) setTarget(KeyboardTarget.SelectedPad(initialPad))
+        }
         viewModelScope.launch {
-            merge(PadSelectionStore.selectedPad, PadSelectionStore.selectionEvents).collect { globalPad ->
+            merge(PadSelectionStore.selectedPad.drop(1), PadSelectionStore.selectionEvents).collect { globalPad ->
                 val isSynthPad = PadSessionStore.snapshot().getOrNull(globalPad)?.params?.synthMode == true
                 if (isSynthPad) setTarget(KeyboardTarget.SelectedPad(globalPad))
             }
+        }
+        viewModelScope.launch {
+            PadSelectionStore.synthDisabledEvents.collect { disabledPad ->
+                if (_uiState.value.target == KeyboardTarget.SelectedPad(disabledPad)) {
+                    setTarget(KeyboardTarget.Synth)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ActiveTrackStore.trackFocusEvents.collect {
+                if (_uiState.value.target is KeyboardTarget.SelectedPad) {
+                    setTarget(KeyboardTarget.Synth)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ActiveTrackStore.activeTrack.drop(1).collect {
+                if (_uiState.value.target == KeyboardTarget.Synth) {
+                    releaseAllActiveNotes()
+                }
+            }
+        }
+        viewModelScope.launch {
+            FeluccaTrackSessionStore.trackInstruments.drop(1).collect {
+                if (_uiState.value.target == KeyboardTarget.Synth || _uiState.value.target is KeyboardTarget.Track) {
+                    releaseAllActiveNotes()
+                }
+            }
+        }
+    }
+
+    private fun releaseAllActiveNotes() {
+        val active = (_uiState.value.activeNotes + heldNotes + activeNoteDestinations.keys).toSet()
+        active.forEach { note -> sendNoteOff(note) }
+        heldNotes.clear()
+        noteRepeatJobs.values.forEach { it.cancel() }
+        noteRepeatJobs.clear()
+        arpJob?.cancel()
+        arpJob = null
+        currentArpNote = null
+        _uiState.update { state ->
+            state.copy(
+                activeNotes = emptySet(),
+                arpEnabled = false,
+                noteRepeatEnabled = false,
+            )
         }
     }
 
@@ -169,6 +225,9 @@ class KeyboardViewModel : ViewModel() {
         when {
             _uiState.value.arpEnabled -> {
                 updateArpSequence()
+                if (arpJob?.isActive != true) {
+                    startArpeggiator()
+                }
             }
 
             _uiState.value.noteRepeatEnabled -> {
@@ -322,20 +381,9 @@ class KeyboardViewModel : ViewModel() {
 
     fun setTarget(target: KeyboardTarget) {
         // Release everything before switching to avoid stuck notes across targets
-        val active = _uiState.value.activeNotes.toSet()
-        active.forEach { sendNoteOff(it) }
-        heldNotes.clear()
-        noteRepeatJobs.values.forEach { it.cancel() }
-        noteRepeatJobs.clear()
-        arpJob?.cancel()
-        currentArpNote = null
+        releaseAllActiveNotes()
         _uiState.update {
-            it.copy(
-                target = target,
-                activeNotes = emptySet(),
-                arpEnabled = false,
-                noteRepeatEnabled = false,
-            )
+            it.copy(target = target)
         }
         // Sync with the app-wide MIDI router so external MIDI note input
         // follows the same target.
@@ -371,10 +419,7 @@ class KeyboardViewModel : ViewModel() {
 
     override fun onCleared() {
         super.onCleared()
-        arpJob?.cancel()
-        noteRepeatJobs.values.forEach { it.cancel() }
-        (_uiState.value.activeNotes + heldNotes).toSet().forEach { sendNoteOff(it) }
-        heldNotes.clear()
+        releaseAllActiveNotes()
     }
 
     // ── Private helpers ────────────────────────────────────────────────────
@@ -410,54 +455,62 @@ class KeyboardViewModel : ViewModel() {
         note: Int,
         velocity: Int = 100,
     ) {
-        when (val t = _uiState.value.target) {
-            is KeyboardTarget.Synth -> {
-                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
-                    FeluccaTrackSessionStore.noteOn(0, note, velocity)
-                } else {
+        val dest =
+            resolveNoteDestination(
+                target = _uiState.value.target,
+                activeTrack = ActiveTrackStore.activeTrack.value,
+                instrumentForTrack = FeluccaTrackSessionStore::instrumentForTrack,
+                note = note,
+            )
+        activeNoteDestinations.remove(note)?.let { prev ->
+            if (prev != dest) dispatchNoteOff(prev, note)
+        }
+        activeNoteDestinations[note] = dest
+        when (dest) {
+            is ResolvedNoteDestination.FeluccaTrack ->
+                FeluccaTrackSessionStore.noteOn(dest.trackIndex, note, velocity)
+            is ResolvedNoteDestination.SubtractiveTrack ->
+                if (dest.trackIndex == 0) {
                     SynthEngine.noteOn(note, velocity)
+                } else {
+                    SynthEngine.scheduleNoteOn(dest.trackIndex, note, velocity / 127f)
                 }
-            }
-
-            is KeyboardTarget.SamplerA -> {
-                SynthEngine.triggerPad(note % 16, velocity)
-            }
-
-            is KeyboardTarget.SamplerB -> {
-                SynthEngine.triggerPad(16 + (note % 16), velocity)
-            }
-
-            is KeyboardTarget.Track -> {
-                SynthEngine.scheduleNoteOn(t.index, note, velocity / 127f)
-            }
-
-            is KeyboardTarget.SelectedPad -> {
-                SynthEngine.synthNoteOn(t.padIndex, note, velocity / 127f)
-            }
+            is ResolvedNoteDestination.SamplerPad ->
+                SynthEngine.triggerPad(dest.padIndex, velocity)
+            is ResolvedNoteDestination.SynthPad ->
+                SynthEngine.synthNoteOn(dest.padIndex, note, velocity / 127f)
         }
     }
 
     private fun sendNoteOff(note: Int) {
-        when (val t = _uiState.value.target) {
-            is KeyboardTarget.Synth -> {
-                if (FeluccaTrackSessionStore.instrumentForTrack(0) == TrackInstrumentKind.FELUCCA) {
-                    FeluccaTrackSessionStore.noteOff(0, note)
-                } else {
+        val dest =
+            activeNoteDestinations.remove(note) ?: resolveNoteDestination(
+                target = _uiState.value.target,
+                activeTrack = ActiveTrackStore.activeTrack.value,
+                instrumentForTrack = FeluccaTrackSessionStore::instrumentForTrack,
+                note = note,
+            )
+        dispatchNoteOff(dest, note)
+    }
+
+    private fun dispatchNoteOff(
+        dest: ResolvedNoteDestination,
+        note: Int,
+    ) {
+        when (dest) {
+            is ResolvedNoteDestination.FeluccaTrack ->
+                FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
+            is ResolvedNoteDestination.SubtractiveTrack ->
+                if (dest.trackIndex == 0) {
                     SynthEngine.noteOff(note)
+                } else {
+                    SynthEngine.scheduleNoteOff(dest.trackIndex, note)
                 }
+            is ResolvedNoteDestination.SamplerPad -> {
+                // Sampler pads are triggered from key down without a note-off tail reset
             }
-
-            is KeyboardTarget.SamplerA, is KeyboardTarget.SamplerB -> {
-                // Sampler pads are one-shot; no note-off required
-            }
-
-            is KeyboardTarget.Track -> {
-                SynthEngine.scheduleNoteOff(t.index, note)
-            }
-
-            is KeyboardTarget.SelectedPad -> {
-                SynthEngine.synthNoteOff(t.padIndex, note)
-            }
+            is ResolvedNoteDestination.SynthPad ->
+                SynthEngine.synthNoteOff(dest.padIndex, note)
         }
     }
 

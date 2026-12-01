@@ -39,6 +39,38 @@ class FeluccaTrackSessionStoreTest {
     }
 
     @Test
+    fun switchingBackToSubtractiveInvokesClearFxCallbackOnlyWhenLeavingFelucca() {
+        val fake = FakePoolFeluccaNative(maxParts = 8)
+        val clearedTracks = mutableListOf<Int>()
+        val manager = FeluccaTrackManager(
+            native = fake,
+            onClearPresetFx = { track -> clearedTracks += track },
+        )
+
+        assertTrue(manager.setTrackInstrument(1, TrackInstrumentKind.SUBTRACTIVE))
+        assertTrue(clearedTracks.isEmpty())
+
+        assertTrue(manager.setTrackInstrument(1, TrackInstrumentKind.FELUCCA))
+        assertTrue(clearedTracks.isEmpty())
+
+        assertTrue(manager.setTrackInstrument(1, TrackInstrumentKind.SUBTRACTIVE))
+        assertEquals(listOf(1), clearedTracks)
+    }
+
+    @Test
+    fun restoreResetsPresetFxTrackingCallback() {
+        val fake = FakePoolFeluccaNative(maxParts = 8)
+        var resetCount = 0
+        val manager = FeluccaTrackManager(
+            native = fake,
+            onResetFxTracking = { resetCount++ },
+        )
+
+        manager.restore(emptyMap(), emptyMap())
+        assertEquals(1, resetCount)
+    }
+
+    @Test
     fun selectEngineLoadPresetSetParamAndSnapshotRestoreRoundTrip() {
         val fake = FakePoolFeluccaNative(maxParts = 8)
         val fxCallbacks = mutableListOf<Pair<Int, List<Int>>>()

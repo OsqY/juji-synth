@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.data.SettingsDataStore
+import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.SettingsScreen
@@ -122,6 +123,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
     var showFullHelp by rememberSaveable { mutableStateOf(false) }
     // Seam reserved for Phase 3 Timeline Fullscreen Focus Mode.
     var isTimelineFullscreen by rememberSaveable { mutableStateOf(false) }
+    var padCatalogueReturnTrack by rememberSaveable { mutableStateOf<Int?>(null) }
 
     val chromeHidden = selectedWorkspace == StudioWorkspace.ARRANGE && isTimelineFullscreen
     val timelineViewModel: TimelineViewModel = viewModel { TimelineViewModel() }
@@ -173,6 +175,10 @@ fun MainScreen(modifier: Modifier = Modifier) {
                                             }
                                             if (workspace != StudioWorkspace.CREATE) {
                                                 synthViewModel.showPresetBrowser(false)
+                                                padCatalogueReturnTrack?.let { returnTrack ->
+                                                    padCatalogueReturnTrack = null
+                                                    synthViewModel.selectTrack(returnTrack, focusTrack = false)
+                                                }
                                             }
                                         },
                                     )
@@ -194,6 +200,10 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             }
                             if (workspace != StudioWorkspace.CREATE) {
                                 synthViewModel.showPresetBrowser(false)
+                                padCatalogueReturnTrack?.let { returnTrack ->
+                                    padCatalogueReturnTrack = null
+                                    synthViewModel.selectTrack(returnTrack, focusTrack = false)
+                                }
                             }
                         },
                     )
@@ -226,6 +236,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             activeSoundName = activeSoundName,
                             onOpenSoundCatalogue = { synthViewModel.showPresetBrowser(true) },
                             onOpenPadCatalogue = { globalPadIndex ->
+                                if (padCatalogueReturnTrack == null && synthUiState.selectedPadIndex < 0) {
+                                    padCatalogueReturnTrack = synthUiState.selectedTrack
+                                }
                                 synthViewModel.selectPad(globalPadIndex)
                                 synthViewModel.setPresetCategory("Drums")
                                 synthViewModel.showPresetBrowser(true)
@@ -274,6 +287,8 @@ fun MainScreen(modifier: Modifier = Modifier) {
             suppressBackHandling = showUtilityDrawer || showFullHelp,
             onSelectCategory = synthViewModel::setPresetCategory,
             onSelectPreset = { preset ->
+                val returnTrack = padCatalogueReturnTrack
+                synthViewModel.releaseAllPreviewNotes()
                 if (isTrackTarget && activeFeluccaState != null) {
                     FeluccaTrackSessionStore.setTrackInstrument(
                         synthUiState.selectedTrack,
@@ -281,16 +296,29 @@ fun MainScreen(modifier: Modifier = Modifier) {
                     )
                 }
                 synthViewModel.loadPreset(preset)
+                if (returnTrack != null) {
+                    padCatalogueReturnTrack = null
+                    synthViewModel.selectTrack(returnTrack, focusTrack = false)
+                } else if (isTrackTarget) {
+                    ActiveTrackStore.selectTrack(synthUiState.selectedTrack, focusTrack = true)
+                }
             },
             onDeleteUserPreset = synthViewModel::deleteUserPreset,
             onRequestSavePreset = if (activeFeluccaState != null) null else { { synthViewModel.showSaveDialog(true) } },
-            onDismiss = { synthViewModel.showPresetBrowser(false) },
+            onDismiss = {
+                synthViewModel.showPresetBrowser(false)
+                padCatalogueReturnTrack?.let { returnTrack ->
+                    padCatalogueReturnTrack = null
+                    synthViewModel.selectTrack(returnTrack, focusTrack = false)
+                }
+            },
             feluccaItems = if (isTrackTarget) feluccaCatalogueItems else emptyList(),
             activeFeluccaEngine = activeFeluccaState?.engine,
             activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
             onSelectFeluccaItem =
                 if (isTrackTarget) {
                     { item ->
+                        synthViewModel.releaseAllPreviewNotes()
                         val track = synthUiState.selectedTrack
                         val acquired =
                             FeluccaTrackSessionStore.setTrackInstrument(
@@ -299,6 +327,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             )
                         if (acquired) {
                             FeluccaTrackSessionStore.selectEngine(track, item.engine, item.presetIndex)
+                            ActiveTrackStore.selectTrack(track, focusTrack = true)
                         } else {
                             Toast.makeText(appContext, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
                         }

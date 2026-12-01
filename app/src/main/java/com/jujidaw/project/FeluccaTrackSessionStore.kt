@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.update
 class FeluccaTrackManager(
     private val native: FeluccaNative = FeluccaNativeBridge,
     private val onApplyPresetFx: (trackIndex: Int, fxSends: List<Int>) -> Unit = { _, _ -> },
+    private val onClearPresetFx: (trackIndex: Int) -> Unit = { _ -> },
+    private val onResetFxTracking: () -> Unit = {},
 ) {
     private val lock = Any()
     private val controllers = mutableMapOf<Int, FeluccaController>()
@@ -40,11 +42,16 @@ class FeluccaTrackManager(
 
     fun setTrackInstrument(trackIndex: Int, kind: TrackInstrumentKind): Boolean {
         if (trackIndex !in 0 until TRACK_COUNT) return false
-        return synchronized(lock) {
+        var shouldClearFx = false
+        val result = synchronized(lock) {
             when (kind) {
                 TrackInstrumentKind.SUBTRACTIVE -> {
-                    controllers.remove(trackIndex)?.close()
+                    val wasFelucca = controllers.remove(trackIndex)?.let {
+                        it.close()
+                        true
+                    } == true || _trackInstruments.value[trackIndex] == TrackInstrumentKind.FELUCCA
                     _trackInstruments.update { it - trackIndex }
+                    shouldClearFx = wasFelucca
                     true
                 }
                 TrackInstrumentKind.FELUCCA -> {
@@ -64,6 +71,10 @@ class FeluccaTrackManager(
                 }
             }
         }
+        if (shouldClearFx) {
+            onClearPresetFx(trackIndex)
+        }
+        return result
     }
 
     fun selectEngine(
@@ -170,6 +181,7 @@ class FeluccaTrackManager(
         instruments: Map<Int, TrackInstrumentKind>,
         states: Map<Int, FeluccaTrackState>,
     ) {
+        onResetFxTracking()
         synchronized(lock) {
             controllers.values.forEach { it.close() }
             controllers.clear()
@@ -238,6 +250,8 @@ class FeluccaTrackManager(
 object FeluccaTrackSessionStore {
     private val manager = FeluccaTrackManager(
         onApplyPresetFx = { trackIndex, fxSends -> FeluccaPresetFxMapper.apply(trackIndex, fxSends) },
+        onClearPresetFx = { trackIndex -> FeluccaPresetFxMapper.clearTrack(trackIndex) },
+        onResetFxTracking = { FeluccaPresetFxMapper.resetTracking() },
     )
 
     val trackInstruments: StateFlow<Map<Int, TrackInstrumentKind>> get() = manager.trackInstruments
@@ -264,5 +278,8 @@ object FeluccaTrackSessionStore {
         manager.snapshotPair()
     fun restore(instruments: Map<Int, TrackInstrumentKind>, states: Map<Int, FeluccaTrackState>) =
         manager.restore(instruments, states)
-    fun clear() = manager.clear()
+    fun clear() {
+        manager.clear()
+        FeluccaPresetFxMapper.resetTracking()
+    }
 }

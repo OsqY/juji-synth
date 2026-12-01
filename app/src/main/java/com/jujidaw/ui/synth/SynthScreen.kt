@@ -50,6 +50,7 @@ import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.midi.MidiController
 import com.jujidaw.model.MidiLearnMode
+import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.create.SootSavePresetDialog
@@ -90,6 +91,7 @@ fun SynthScreen(
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
     var feluccaLearnMode by rememberSaveable { mutableStateOf(false) }
+    var miniKeysExpanded by rememberSaveable { mutableStateOf(false) }
 
     val isTrackTarget = uiState.selectedPadIndex < 0
     val activeInstrument =
@@ -103,6 +105,10 @@ fun SynthScreen(
 
     LaunchedEffect(uiState.selectedTrack, isFelucca) {
         feluccaLearnMode = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.releaseAllPreviewNotes() }
     }
 
     LaunchedEffect(uiState.toastMessage) {
@@ -221,26 +227,54 @@ fun SynthScreen(
                     )
                 }
 
-                if (isTrackTarget) {
-                    ShapeInstrumentSwitcher(
-                        activeInstrument = activeInstrument,
-                        onSelectInstrument = { kind ->
-                            if (kind == activeInstrument) return@ShapeInstrumentSwitcher
-                            if (kind == TrackInstrumentKind.FELUCCA) {
-                                val acquired = FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
-                                if (acquired) {
-                                    if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                        viewModel.clearMidiLearn()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (isTrackTarget) {
+                            ShapeInstrumentSwitcher(
+                                activeInstrument = activeInstrument,
+                                onSelectInstrument = { kind ->
+                                    if (kind == activeInstrument) return@ShapeInstrumentSwitcher
+                                    viewModel.releaseAllPreviewNotes()
+                                    if (kind == TrackInstrumentKind.FELUCCA) {
+                                        val acquired = FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                                        if (acquired) {
+                                            if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                                viewModel.clearMidiLearn()
+                                            }
+                                            feluccaLearnMode = false
+                                            ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
+                                        } else {
+                                            Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        feluccaLearnMode = false
+                                        FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                                        ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
                                     }
-                                    feluccaLearnMode = false
-                                } else {
-                                    Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                feluccaLearnMode = false
-                                FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                                },
+                            )
+                        } else {
+                            ShapePadTargetBanner(
+                                targetLabel = targetLabel,
+                                trackIndex = uiState.selectedTrack,
+                                onBackToTrack = { viewModel.selectTrack(uiState.selectedTrack) },
+                            )
+                        }
+                    }
+                    ShapePreviewToolbarControls(
+                        miniKeysExpanded = miniKeysExpanded,
+                        onToggleMiniKeys = {
+                            if (miniKeysExpanded) {
+                                viewModel.releaseAllPreviewNotes()
                             }
+                            miniKeysExpanded = !miniKeysExpanded
                         },
+                        onNoteOn = viewModel::previewNoteOn,
+                        onNoteOff = viewModel::previewNoteOff,
                     )
                 }
 
@@ -337,6 +371,25 @@ fun SynthScreen(
                     }
                 }
             }
+
+            if (miniKeysExpanded) {
+                ShapeMiniKeyboardStrip(
+                    resetKey =
+                        listOf(
+                            uiState.selectedTrack,
+                            uiState.selectedPadIndex,
+                            activeInstrument,
+                            uiState.activePresetName,
+                            activeFeluccaState?.presetIndex,
+                        ),
+                    onNoteOn = viewModel::previewNoteOn,
+                    onNoteOff = viewModel::previewNoteOff,
+                    onClose = {
+                        viewModel.releaseAllPreviewNotes()
+                        miniKeysExpanded = false
+                    },
+                )
+            }
         }
 
         // Standalone catalogue & save fallback when SynthScreen is mounted outside MainScreen (e.g. unit/UI harnesses).
@@ -352,6 +405,7 @@ fun SynthScreen(
                 targetLabel = targetLabel,
                 onSelectCategory = viewModel::setPresetCategory,
                 onSelectPreset = { preset ->
+                    viewModel.releaseAllPreviewNotes()
                     if (isTrackTarget && isFelucca) {
                         FeluccaTrackSessionStore.setTrackInstrument(
                             uiState.selectedTrack,
@@ -359,6 +413,9 @@ fun SynthScreen(
                         )
                     }
                     viewModel.loadPreset(preset)
+                    if (isTrackTarget) {
+                        ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
+                    }
                 },
                 onDeleteUserPreset = viewModel::deleteUserPreset,
                 onRequestSavePreset = if (isFelucca) null else { { viewModel.showSaveDialog(true) } },
@@ -369,6 +426,7 @@ fun SynthScreen(
                 onSelectFeluccaItem =
                     if (isTrackTarget) {
                         { item ->
+                            viewModel.releaseAllPreviewNotes()
                             val acquired =
                                 FeluccaTrackSessionStore.setTrackInstrument(
                                     uiState.selectedTrack,
@@ -380,6 +438,7 @@ fun SynthScreen(
                                     item.engine,
                                     item.presetIndex,
                                 )
+                                ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
                             } else {
                                 Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
                             }
@@ -399,6 +458,55 @@ fun SynthScreen(
                     onDismiss = { viewModel.showSaveDialog(false) },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ShapePadTargetBanner(
+    targetLabel: String,
+    trackIndex: Int,
+    onBackToTrack: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMin)
+                .clip(SynthControlShape)
+                .background(colors.soot0)
+                .border(BorderHairline, colors.amber.copy(alpha = 0.6f), SynthControlShape)
+                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "$targetLabel · Per-Pad Synth",
+            style = CaptionSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = Spacing.xs),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .defaultMinSize(minHeight = TouchTargetMin)
+                    .clip(SynthControlShape)
+                    .background(colors.amberSubtle)
+                    .border(BorderHairline, colors.amber, SynthControlShape)
+                    .clickable(role = Role.Button, onClick = onBackToTrack)
+                    .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                    .testTag("shape-back-to-track"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Back to T${trackIndex + 1}",
+                style = LabelSmall,
+                color = colors.amber,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -134,11 +134,19 @@ object PadSelectionStore {
     val selectedPad: StateFlow<Int> = _selectedPad
     private val _selectionEvents = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     val selectionEvents = _selectionEvents.asSharedFlow()
+    private val _synthDisabledEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    val synthDisabledEvents = _synthDisabledEvents.asSharedFlow()
 
     fun select(globalIndex: Int) {
         if (globalIndex in 0 until 32) {
             _selectedPad.value = globalIndex
             _selectionEvents.tryEmit(globalIndex)
+        }
+    }
+
+    fun notifySynthDisabled(globalIndex: Int) {
+        if (globalIndex in 0 until 32) {
+            _synthDisabledEvents.tryEmit(globalIndex)
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.TimeStretchListener
 import com.jujidaw.project.PadParamValues
+import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
@@ -228,7 +229,11 @@ class PadsViewModel :
         SynthEngine.setSamplerBank(b)
         _uiState.update {
             val selected = it.selectedPad.coerceIn(0, 15)
-            PadSelectionStore.select(b * 16 + selected)
+            val globalIndex = b * 16 + selected
+            if (it.padParams.getOrNull(globalIndex)?.synthMode == true) {
+                ActiveTrackStore.onSynthPadSelected()
+            }
+            PadSelectionStore.select(globalIndex)
             // A held pointer from the previous bank must not leave stale
             // highlights in the newly visible grid.
             it.copy(currentBank = b, selectedPad = selected, activePads = emptySet())
@@ -239,6 +244,9 @@ class PadsViewModel :
     fun selectPad(padIndex: Int) {
         val localIndex = padIndex.coerceIn(0, 15)
         val globalIndex = _uiState.value.currentBank * 16 + localIndex
+        if (_uiState.value.padParams.getOrNull(globalIndex)?.synthMode == true) {
+            ActiveTrackStore.onSynthPadSelected()
+        }
         PadSelectionStore.select(globalIndex)
         _uiState.update { it.copy(selectedPad = localIndex) }
     }
@@ -275,9 +283,13 @@ class PadsViewModel :
     /** Toggle the selected pad between sampler and synth mode from the main toolbar. */
     fun toggleSelectedSynthMode() {
         val state = _uiState.value
-        val current = state.padParams[state.currentBank * 16 + state.selectedPad].synthMode
-        setPadParam(state.selectedPad, PadParamIds.SYNTH_MODE, if (current) 0f else 1f)
-        if (!current) showEditSheet()
+        val globalIndex = state.currentBank * 16 + state.selectedPad
+        val current = state.padParams[globalIndex].synthMode
+        val next = !current
+        setPadParam(state.selectedPad, PadParamIds.SYNTH_MODE, if (next) 1f else 0f)
+        val bankLabel = if (state.currentBank == 0) "A" else "B"
+        val padLabel = "$bankLabel${state.selectedPad + 1}"
+        showToast("Pad $padLabel: Synth Mode ${if (next) "ON" else "OFF"}")
     }
 
     fun toggleFullVelocity() {
@@ -461,8 +473,13 @@ class PadsViewModel :
         publishPad(globalIndex)
         // Publish the synth-mode flag before notifying Keys, so a selected
         // synth pad is immediately recognised as a chromatic target.
-        if (paramId == PadParamIds.SYNTH_MODE && value > 0.5f) {
-            PadSelectionStore.select(globalIndex)
+        if (paramId == PadParamIds.SYNTH_MODE) {
+            if (value > 0.5f) {
+                ActiveTrackStore.onSynthPadSelected()
+                PadSelectionStore.select(globalIndex)
+            } else {
+                PadSelectionStore.notifySynthDisabled(globalIndex)
+            }
         }
     }
 

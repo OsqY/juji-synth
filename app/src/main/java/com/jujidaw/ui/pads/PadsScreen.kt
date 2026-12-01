@@ -371,6 +371,7 @@ private fun PadsEditTools(
             contentDescription = if (synthEnabled) "Disable synth pad" else "Enable synth pad",
             onClick = onSynthClick,
             active = synthEnabled,
+            modifier = Modifier.testTag("pads-synth"),
         )
         ToolbarButton(
             icon = Icons.Outlined.Tune,
@@ -735,7 +736,8 @@ private fun PadEditSheet(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(Spacing.lg),
+                .padding(Spacing.lg)
+                .testTag("pad-edit-sheet"),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         Text(

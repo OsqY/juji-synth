@@ -14,8 +14,11 @@ import com.jujidaw.model.SynthState
 import com.jujidaw.model.defaultTrackSynthState
 import com.jujidaw.model.toParamsArray
 import com.jujidaw.model.withParamValue
+import com.jujidaw.project.ActiveTrackStore
+import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PadSynthSessionStore
 import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.project.TrackSynthSessionStore
 import com.jujidaw.ui.pads.PadParamIds
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +63,8 @@ data class SynthUiState(
 class SynthViewModel(
     private val presetDao: PresetDao = JujiDawApp.instance.database.presetDao(),
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(SynthUiState())
+    private val initialTrack = ActiveTrackStore.activeTrack.value.coerceIn(0, 15)
+    private val _uiState = MutableStateFlow(SynthUiState(selectedTrack = initialTrack))
     val uiState: StateFlow<SynthUiState> = _uiState.asStateFlow()
 
     private val _presets = MutableStateFlow<List<PresetEntity>>(emptyList())
@@ -78,6 +82,15 @@ class SynthViewModel(
     private val padPresetNames = mutableMapOf<Int, String>()
     private val trackPresetIds = mutableMapOf<Int, Long?>()
     private val padPresetIds = mutableMapOf<Int, Long?>()
+    private val activePreviewEntries = mutableMapOf<Int, Pair<ResolvedPreviewDestination, Int>>()
+
+    private sealed interface ResolvedPreviewDestination {
+        data class PadSynth(val padIndex: Int) : ResolvedPreviewDestination
+
+        data class FeluccaTrack(val trackIndex: Int) : ResolvedPreviewDestination
+
+        data class SubtractiveTrack(val trackIndex: Int) : ResolvedPreviewDestination
+    }
 
     /** External MIDI mapping store; injected from the UI layer because it needs a [Context]. */
     var midiMappingStore: MidiMappingStore? = null
@@ -106,8 +119,13 @@ class SynthViewModel(
     }
 
     /** Switch the active synth track (0..15). */
-    fun selectTrack(index: Int) {
+    fun selectTrack(
+        index: Int,
+        focusTrack: Boolean = true,
+    ) {
         if (index !in 0..15) return
+        releaseAllPreviewNotes()
+        ActiveTrackStore.selectTrack(index, focusTrack = focusTrack)
         val state = trackStates.getOrPut(index) { defaultTrackSynthState() }
         TrackSynthSessionStore.setState(index, state)
         _uiState.value =
@@ -124,6 +142,7 @@ class SynthViewModel(
     /** Select a pad's synth for editing (0..31 across Banks A and B). */
     fun selectPad(padIndex: Int) {
         if (padIndex !in 0..31) return
+        releaseAllPreviewNotes()
         val state = PadSynthSessionStore.snapshot()[padIndex] ?: defaultTrackSynthState()
         PadSynthSessionStore.setPadState(padIndex, state)
         // Selecting a pad in the Synth screen is an explicit request to use
@@ -365,6 +384,90 @@ class SynthViewModel(
 
     fun clearToast() {
         _uiState.value = _uiState.value.copy(toastMessage = null)
+    }
+
+    fun previewNoteOn(
+        note: Int,
+        velocity: Int = 100,
+    ) {
+        val clampedNote = note.coerceIn(0, 127)
+        val clampedVel = velocity.coerceIn(1, 127)
+        val dest = currentPreviewDestination()
+        val prev = activePreviewEntries[clampedNote]
+        if (prev != null && prev.first != dest) {
+            dispatchPreviewNoteOff(prev.first, clampedNote)
+            activePreviewEntries.remove(clampedNote)
+        }
+        val nextCount = if (prev != null && prev.first == dest) prev.second + 1 else 1
+        activePreviewEntries[clampedNote] = dest to nextCount
+        when (dest) {
+            is ResolvedPreviewDestination.PadSynth ->
+                SynthEngine.synthNoteOn(dest.padIndex, clampedNote, clampedVel / 127f)
+            is ResolvedPreviewDestination.FeluccaTrack ->
+                FeluccaTrackSessionStore.noteOn(dest.trackIndex, clampedNote, clampedVel)
+            is ResolvedPreviewDestination.SubtractiveTrack ->
+                if (dest.trackIndex == 0) {
+                    SynthEngine.noteOn(clampedNote, clampedVel)
+                } else {
+                    SynthEngine.scheduleNoteOn(dest.trackIndex, clampedNote, clampedVel / 127f)
+                }
+        }
+    }
+
+    fun previewNoteOff(note: Int) {
+        val clampedNote = note.coerceIn(0, 127)
+        val entry = activePreviewEntries[clampedNote]
+        if (entry == null) {
+            dispatchPreviewNoteOff(currentPreviewDestination(), clampedNote)
+            return
+        }
+        if (entry.second > 1) {
+            activePreviewEntries[clampedNote] = entry.first to (entry.second - 1)
+            return
+        }
+        activePreviewEntries.remove(clampedNote)
+        dispatchPreviewNoteOff(entry.first, clampedNote)
+    }
+
+    fun releaseAllPreviewNotes() {
+        if (activePreviewEntries.isEmpty()) return
+        val toRelease = activePreviewEntries.entries.toList()
+        activePreviewEntries.clear()
+        toRelease.forEach { (note, entry) ->
+            dispatchPreviewNoteOff(entry.first, note)
+        }
+    }
+
+    private fun currentPreviewDestination(): ResolvedPreviewDestination {
+        val state = _uiState.value
+        val padIdx = state.selectedPadIndex
+        return when {
+            padIdx >= 0 -> ResolvedPreviewDestination.PadSynth(padIdx)
+            FeluccaTrackSessionStore.instrumentForTrack(state.selectedTrack) == TrackInstrumentKind.FELUCCA ->
+                ResolvedPreviewDestination.FeluccaTrack(state.selectedTrack)
+            else -> ResolvedPreviewDestination.SubtractiveTrack(state.selectedTrack)
+        }
+    }
+
+    private fun dispatchPreviewNoteOff(
+        dest: ResolvedPreviewDestination,
+        note: Int,
+    ) {
+        when (dest) {
+            is ResolvedPreviewDestination.PadSynth -> SynthEngine.synthNoteOff(dest.padIndex, note)
+            is ResolvedPreviewDestination.FeluccaTrack -> FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
+            is ResolvedPreviewDestination.SubtractiveTrack ->
+                if (dest.trackIndex == 0) {
+                    SynthEngine.noteOff(note)
+                } else {
+                    SynthEngine.scheduleNoteOff(dest.trackIndex, note)
+                }
+        }
+    }
+
+    override fun onCleared() {
+        releaseAllPreviewNotes()
+        super.onCleared()
     }
 
     private fun showToast(message: String) {
