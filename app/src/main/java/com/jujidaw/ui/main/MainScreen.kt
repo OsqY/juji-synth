@@ -81,9 +81,11 @@ import com.jujidaw.ui.SettingsScreen
 import com.jujidaw.ui.components.SootSectionCard
 import com.jujidaw.ui.components.SootSegmentedControl
 import com.jujidaw.ui.components.SootSlidePanel
+import com.jujidaw.ui.create.ModuleCatalogueItem
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.create.buildFeluccaCatalogue
+import com.jujidaw.ui.create.buildModuleCatalogue
 import com.jujidaw.ui.help.HelpScreen
 import com.jujidaw.ui.keyboard.KeyboardScreen
 import com.jujidaw.ui.mixer.MixerScreen
@@ -138,13 +140,44 @@ fun MainScreen(modifier: Modifier = Modifier) {
     val synthUiState by synthViewModel.uiState.collectAsStateWithLifecycle()
     val presets by synthViewModel.presets.collectAsStateWithLifecycle()
     val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
+    val registeredModules by TrackInstrumentRegistry.registeredModulesFlow.collectAsStateWithLifecycle()
+    val moduleStateRevision by TrackInstrumentRegistry.moduleStateRevision.collectAsStateWithLifecycle()
     val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
     val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val feluccaCatalogueItems = remember { buildFeluccaCatalogue(FeluccaTrackSessionStore.descriptors()) }
+    val moduleCatalogueItems = remember(registeredModules) { buildModuleCatalogue(registeredModules.map { it.descriptor() }) }
     val isTrackTarget = synthUiState.selectedPadIndex < 0
+    val activeTrackSource =
+        if (isTrackTarget) {
+            trackSources[synthUiState.selectedTrack] ?: TrackInstrumentRegistry.sourceForTrack(synthUiState.selectedTrack)
+        } else {
+            null
+        }
+    val activeModuleSource = activeTrackSource as? TrackSoundSource.FirmwareModule
+    val activeModuleBackend = activeModuleSource?.let { TrackInstrumentRegistry.moduleBackend(it.moduleId) }
+    val activeBackendRevision =
+        activeModuleBackend?.stateRevision?.collectAsStateWithLifecycle()?.value ?: 0L
+    val activeModuleProgram =
+        if (activeModuleSource != null && activeModuleBackend != null) {
+            @Suppress("UNUSED_EXPRESSION")
+            moduleStateRevision + activeBackendRevision
+            activeModuleBackend.currentProgram(synthUiState.selectedTrack, activeModuleSource.channel)
+        } else {
+            -1
+        }
+    val activeModuleLabel =
+        if (activeModuleSource != null && activeModuleBackend != null) {
+            val descriptor = activeModuleBackend.descriptor()
+            val patchName =
+                descriptor.presets.firstOrNull { it.program == activeModuleProgram }?.name
+                    ?: "PRG ${activeModuleProgram + 1}"
+            "${descriptor.displayName} CH${activeModuleSource.channel + 1}: $patchName"
+        } else {
+            null
+        }
     val activeFeluccaState =
         if (isTrackTarget) {
-            if (trackSources[synthUiState.selectedTrack] is TrackSoundSource.Felucca) {
+            if (activeTrackSource is TrackSoundSource.Felucca) {
                 trackFeluccaStates[synthUiState.selectedTrack]
             } else {
                 null
@@ -154,6 +187,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
         }
     val activeSoundName =
         activeFeluccaState?.let { "· ${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+            ?: activeModuleLabel?.let { "· $it" }
             ?: synthUiState.activePresetName
     val showSoundCatalogue = selectedWorkspace == StudioWorkspace.CREATE && synthUiState.showPresetBrowser
     val appContext = LocalContext.current
@@ -297,8 +331,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
             presets = presets,
             activePresetName =
                 activeFeluccaState?.let { "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+                    ?: activeModuleLabel
                     ?: synthUiState.activePresetName,
-            activePresetId = if (activeFeluccaState != null) null else synthUiState.activePresetId,
+            activePresetId = if (activeFeluccaState != null || activeModuleSource != null) null else synthUiState.activePresetId,
             selectedCategory = synthUiState.presetCategory,
             targetLabel = catalogueTargetLabel,
             suppressBackHandling = showUtilityDrawer || showFullHelp,
@@ -306,7 +341,7 @@ fun MainScreen(modifier: Modifier = Modifier) {
             onSelectPreset = { preset ->
                 val returnTrack = padCatalogueReturnTrack
                 synthViewModel.releaseAllPreviewNotes()
-                if (isTrackTarget && activeFeluccaState != null) {
+                if (isTrackTarget && (activeFeluccaState != null || activeModuleSource != null)) {
                     TrackInstrumentRegistry.setTrackSource(
                         synthUiState.selectedTrack,
                         TrackSoundSource.Subtractive,
@@ -321,7 +356,12 @@ fun MainScreen(modifier: Modifier = Modifier) {
                 }
             },
             onDeleteUserPreset = synthViewModel::deleteUserPreset,
-            onRequestSavePreset = if (activeFeluccaState != null) null else { { synthViewModel.showSaveDialog(true) } },
+            onRequestSavePreset =
+                if (activeFeluccaState != null || activeModuleSource != null) {
+                    null
+                } else {
+                    { synthViewModel.showSaveDialog(true) }
+                },
             onDismiss = {
                 synthViewModel.showPresetBrowser(false)
                 padCatalogueReturnTrack?.let { returnTrack ->
@@ -332,6 +372,53 @@ fun MainScreen(modifier: Modifier = Modifier) {
             feluccaItems = feluccaCatalogueItems,
             activeFeluccaEngine = activeFeluccaState?.engine,
             activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
+            moduleItems = if (isTrackTarget) moduleCatalogueItems else emptyList(),
+            activeModuleId = activeModuleSource?.moduleId,
+            activeModuleProgram = activeModuleProgram,
+            onSelectModuleItem =
+                if (!isTrackTarget) {
+                    null
+                } else {
+                    { item: ModuleCatalogueItem ->
+                        synthViewModel.releaseAllPreviewNotes()
+                        val backend = TrackInstrumentRegistry.moduleBackend(item.moduleId)
+                        if (backend == null) {
+                            Toast.makeText(appContext, "Module ${item.moduleName} unavailable", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val track = synthUiState.selectedTrack
+                            val targetChannel =
+                                if (activeModuleSource != null && activeModuleSource.moduleId == item.moduleId) {
+                                    activeModuleSource.channel
+                                } else {
+                                    backend.availableChannel(track, excludingTrackIndex = track)
+                                }
+                            if (targetChannel == null) {
+                                Toast.makeText(
+                                    appContext,
+                                    "No free channels on ${item.moduleName}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                val acquired =
+                                    TrackInstrumentRegistry.setTrackSource(
+                                        track,
+                                        TrackSoundSource.FirmwareModule(item.moduleId, targetChannel),
+                                    )
+                                if (acquired) {
+                                    TrackInstrumentRegistry.programChange(track, item.program)
+                                    synthViewModel.showPresetBrowser(false)
+                                    ActiveTrackStore.selectTrack(track, focusTrack = true)
+                                } else {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No free channels on ${item.moduleName}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                },
             onSelectFeluccaItem = { item ->
                 synthViewModel.releaseAllPreviewNotes()
                 if (isTrackTarget) {

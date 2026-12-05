@@ -56,15 +56,19 @@ import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
+import com.jujidaw.project.SoundModuleBackend
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.ui.components.SootTooltipBox
+import com.jujidaw.ui.create.ModuleCatalogueItem
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.create.buildFeluccaCatalogue
+import com.jujidaw.ui.create.buildModuleCatalogue
 import com.jujidaw.ui.felucca.FeluccaDeviceStore
 import com.jujidaw.ui.felucca.FeluccaDeviceView
+import com.jujidaw.ui.modules.ModuleDeviceView
 import com.jujidaw.ui.pads.PadParamIds
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.CaptionSmall
@@ -95,12 +99,15 @@ fun SynthScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
+    val registeredModules by TrackInstrumentRegistry.registeredModulesFlow.collectAsStateWithLifecycle()
+    val moduleStateRevision by TrackInstrumentRegistry.moduleStateRevision.collectAsStateWithLifecycle()
     val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
     val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
     var feluccaLearnMode by rememberSaveable { mutableStateOf(false) }
+    var moduleLearnMode by rememberSaveable { mutableStateOf(false) }
     var miniKeysExpanded by rememberSaveable { mutableStateOf(false) }
 
     val isTrackTarget = uiState.selectedPadIndex < 0
@@ -114,22 +121,48 @@ fun SynthScreen(
                 TrackSoundSource.Subtractive
             }
         }
+    val activeModuleSource = activeSource as? TrackSoundSource.FirmwareModule
     val activeInstrument =
         if (activeSource is TrackSoundSource.Felucca) {
             TrackInstrumentKind.FELUCCA
         } else {
             TrackInstrumentKind.SUBTRACTIVE
         }
-    val isFelucca = activeInstrument == TrackInstrumentKind.FELUCCA
+    val isFelucca = activeSource is TrackSoundSource.Felucca
+    val isModule = activeModuleSource != null
+    val isSubtractive = !isFelucca && !isModule
     val activeFeluccaState =
         when {
             !isFelucca -> null
             isTrackTarget -> trackFeluccaStates[uiState.selectedTrack]
             else -> padFeluccaStates[uiState.selectedPadIndex]
         }
+    val activeModuleBackend =
+        activeModuleSource?.let { TrackInstrumentRegistry.moduleBackend(it.moduleId) }
+    val activeBackendRevision =
+        activeModuleBackend?.stateRevision?.collectAsStateWithLifecycle()?.value ?: 0L
+    val activeModuleProgram =
+        if (activeModuleSource != null && activeModuleBackend != null) {
+            @Suppress("UNUSED_EXPRESSION")
+            moduleStateRevision + activeBackendRevision
+            activeModuleBackend.currentProgram(uiState.selectedTrack, activeModuleSource.channel)
+        } else {
+            -1
+        }
+    val activeModulePresetLabel =
+        if (activeModuleSource != null && activeModuleBackend != null) {
+            val descriptor = activeModuleBackend.descriptor()
+            val patchName =
+                descriptor.presets.firstOrNull { it.program == activeModuleProgram }?.name
+                    ?: "PRG ${activeModuleProgram + 1}"
+            "${descriptor.displayName} CH${activeModuleSource.channel + 1}: $patchName"
+        } else {
+            null
+        }
 
-    LaunchedEffect(uiState.selectedTrack, uiState.selectedPadIndex, isFelucca) {
+    LaunchedEffect(uiState.selectedTrack, uiState.selectedPadIndex, activeSource) {
         feluccaLearnMode = false
+        moduleLearnMode = false
     }
 
     DisposableEffect(Unit) {
@@ -149,11 +182,11 @@ fun SynthScreen(
 
     val midiRouter = remember(context) { (context.applicationContext as? JujiDawApp)?.midiRouter }
 
-    LaunchedEffect(midiRouter, isFelucca, uiState.midiLearnState) {
+    LaunchedEffect(midiRouter, isSubtractive, uiState.midiLearnState) {
         val router = midiRouter ?: return@LaunchedEffect
         val learnState = uiState.midiLearnState
         val selectedParam = learnState.selectedParamId
-        if (!isFelucca && learnState.mode == MidiLearnMode.CONTROL_SELECTED && selectedParam != null) {
+        if (isSubtractive && learnState.mode == MidiLearnMode.CONTROL_SELECTED && selectedParam != null) {
             router.startLearn(MidiTarget.SynthParam(selectedParam))
         } else if (router.learnTarget is MidiTarget.SynthParam) {
             router.stopLearn()
@@ -161,12 +194,12 @@ fun SynthScreen(
     }
 
     val currentLearnState by rememberUpdatedState(uiState.midiLearnState)
-    val latestIsFelucca by rememberUpdatedState(isFelucca)
+    val latestIsSubtractive by rememberUpdatedState(isSubtractive)
     DisposableEffect(midiRouter) {
         val router = midiRouter
         if (router != null) {
             val listener: (Int, MidiTarget, Float) -> Unit = { ccNumber, target, value ->
-                if (!latestIsFelucca && target is MidiTarget.SynthParam) {
+                if (latestIsSubtractive && target is MidiTarget.SynthParam) {
                     val learnState = currentLearnState
                     if (learnState.mode == MidiLearnMode.CONTROL_SELECTED && learnState.selectedParamId == target.paramId) {
                         viewModel.onMidiLearnCaptured(ccNumber, target.paramId, value)
@@ -187,10 +220,10 @@ fun SynthScreen(
 
     val feluccaSupportsMidiLearn = isTrackTarget
     val learnMode =
-        if (isFelucca) {
-            feluccaLearnMode && feluccaSupportsMidiLearn
-        } else {
-            uiState.midiLearnState.mode != MidiLearnMode.IDLE
+        when {
+            isFelucca -> feluccaLearnMode && feluccaSupportsMidiLearn
+            isModule -> moduleLearnMode && isTrackTarget
+            else -> uiState.midiLearnState.mode != MidiLearnMode.IDLE
         }
     val selectedParamId = uiState.midiLearnState.selectedParamId
     val targetLabel =
@@ -203,6 +236,10 @@ fun SynthScreen(
     val feluccaCatalogueItems =
         remember {
             buildFeluccaCatalogue(FeluccaTrackSessionStore.descriptors())
+        }
+    val moduleCatalogueItems =
+        remember(registeredModules) {
+            buildModuleCatalogue(registeredModules.map { it.descriptor() })
         }
 
     Box(
@@ -228,18 +265,30 @@ fun SynthScreen(
                     selectedPadIndex = uiState.selectedPadIndex,
                     learnMode = learnMode,
                     targetsVisible = showTargetPicker,
-                    saveEnabled = !isFelucca,
+                    saveEnabled = isSubtractive,
                     onToggleTargets = { showTargetPicker = !showTargetPicker },
                     onToggleMidiLearn = {
-                        if (isFelucca) {
-                            if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                viewModel.clearMidiLearn()
+                        when {
+                            isFelucca -> {
+                                if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                    viewModel.clearMidiLearn()
+                                }
+                                moduleLearnMode = false
+                                feluccaLearnMode =
+                                    if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
                             }
-                            feluccaLearnMode =
-                                if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
-                        } else {
-                            feluccaLearnMode = false
-                            viewModel.toggleMidiLearn()
+                            isModule -> {
+                                if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                    viewModel.clearMidiLearn()
+                                }
+                                feluccaLearnMode = false
+                                moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
+                            }
+                            else -> {
+                                feluccaLearnMode = false
+                                moduleLearnMode = false
+                                viewModel.toggleMidiLearn()
+                            }
                         }
                     },
                     onShowPresets = {
@@ -250,7 +299,7 @@ fun SynthScreen(
                         }
                     },
                     onShowSave = {
-                        if (!isFelucca) {
+                        if (isSubtractive) {
                             viewModel.showSaveDialog(true)
                         }
                     },
@@ -282,32 +331,51 @@ fun SynthScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (isTrackTarget) {
                             ShapeInstrumentSwitcher(
-                                activeInstrument = activeInstrument,
-                                onSelectInstrument = { kind ->
-                                    if (kind == activeInstrument) return@ShapeInstrumentSwitcher
+                                activeSource = activeSource,
+                                selectedTrack = uiState.selectedTrack,
+                                modules = registeredModules,
+                                onModuleUnavailable = { modName ->
+                                    Toast.makeText(
+                                        context,
+                                        "No free channels on $modName",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                onSelectSource = { nextSource ->
+                                    val sameKind =
+                                        (nextSource is TrackSoundSource.Subtractive && activeSource is TrackSoundSource.Subtractive) ||
+                                            (nextSource is TrackSoundSource.Felucca && activeSource is TrackSoundSource.Felucca) ||
+                                            (nextSource is TrackSoundSource.FirmwareModule &&
+                                                activeSource is TrackSoundSource.FirmwareModule &&
+                                                nextSource.moduleId == activeSource.moduleId)
+                                    if (sameKind) return@ShapeInstrumentSwitcher
                                     viewModel.releaseAllPreviewNotes()
-                                    if (kind == TrackInstrumentKind.FELUCCA) {
-                                        val acquired =
-                                            TrackInstrumentRegistry.setTrackSource(
-                                                uiState.selectedTrack,
-                                                TrackSoundSource.Felucca,
-                                            )
-                                        if (acquired) {
-                                            if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                                viewModel.clearMidiLearn()
-                                            }
-                                            feluccaLearnMode = false
-                                            ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
-                                        } else {
-                                            Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
-                                        }
-                                    } else {
-                                        feluccaLearnMode = false
+                                    val acquired =
                                         TrackInstrumentRegistry.setTrackSource(
                                             uiState.selectedTrack,
-                                            TrackSoundSource.Subtractive,
+                                            nextSource,
                                         )
+                                    if (acquired) {
+                                        if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                            viewModel.clearMidiLearn()
+                                        }
+                                        feluccaLearnMode = false
+                                        moduleLearnMode = false
                                         ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
+                                    } else {
+                                        val message =
+                                            when (nextSource) {
+                                                is TrackSoundSource.Felucca -> "All 8 Felucca slots in use"
+                                                is TrackSoundSource.FirmwareModule -> {
+                                                    val modName =
+                                                        TrackInstrumentRegistry
+                                                            .moduleBackend(nextSource.moduleId)
+                                                            ?.displayName ?: nextSource.moduleId
+                                                    "No free channels on $modName"
+                                                }
+                                                is TrackSoundSource.Subtractive -> "Unable to switch track source"
+                                            }
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                     }
                                 },
                             )
@@ -332,7 +400,7 @@ fun SynthScreen(
                     )
                 }
 
-                if (!isFelucca) {
+                if (isSubtractive) {
                     SynthSectionTabStrip(
                         activeTab = activeTab,
                         onSelectTab = { activeTab = it },
@@ -354,6 +422,35 @@ fun SynthScreen(
                     store = if (isTrackTarget) FeluccaDeviceStore.Session else FeluccaDeviceStore.Pads,
                     midiLearnMode = if (isTrackTarget) feluccaLearnMode else false,
                     onMidiLearnModeChange = { feluccaLearnMode = it },
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                )
+            } else if (activeModuleSource != null) {
+                ModuleDeviceView(
+                    trackIndex = uiState.selectedTrack,
+                    moduleId = activeModuleSource.moduleId,
+                    assignedChannel = activeModuleSource.channel,
+                    onAssignChannel = { nextCh ->
+                        if (nextCh != activeModuleSource.channel) {
+                            viewModel.releaseAllPreviewNotes()
+                            val updated =
+                                TrackInstrumentRegistry.setTrackSource(
+                                    uiState.selectedTrack,
+                                    TrackSoundSource.FirmwareModule(activeModuleSource.moduleId, nextCh),
+                                )
+                            if (!updated) {
+                                Toast.makeText(
+                                    context,
+                                    "Channel CH${nextCh + 1} unavailable",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                    midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
+                    onMidiLearnModeChange = { moduleLearnMode = it },
                     modifier =
                         Modifier
                             .weight(1f)
@@ -433,9 +530,10 @@ fun SynthScreen(
                         listOf(
                             uiState.selectedTrack,
                             uiState.selectedPadIndex,
-                            activeInstrument,
+                            activeSource,
                             uiState.activePresetName,
                             activeFeluccaState?.presetIndex,
+                            activeModuleProgram,
                         ),
                     onNoteOn = viewModel::previewNoteOn,
                     onNoteOff = viewModel::previewNoteOff,
@@ -454,14 +552,15 @@ fun SynthScreen(
                 presets = presets,
                 activePresetName =
                     activeFeluccaState?.let { "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+                        ?: activeModulePresetLabel
                         ?: uiState.activePresetName,
-                activePresetId = if (isFelucca) null else uiState.activePresetId,
+                activePresetId = if (isSubtractive) uiState.activePresetId else null,
                 selectedCategory = uiState.presetCategory,
                 targetLabel = targetLabel,
                 onSelectCategory = viewModel::setPresetCategory,
                 onSelectPreset = { preset ->
                     viewModel.releaseAllPreviewNotes()
-                    if (isTrackTarget && isFelucca) {
+                    if (isTrackTarget && !isSubtractive) {
                         TrackInstrumentRegistry.setTrackSource(
                             uiState.selectedTrack,
                             TrackSoundSource.Subtractive,
@@ -473,11 +572,57 @@ fun SynthScreen(
                     }
                 },
                 onDeleteUserPreset = viewModel::deleteUserPreset,
-                onRequestSavePreset = if (isFelucca) null else { { viewModel.showSaveDialog(true) } },
+                onRequestSavePreset = if (isSubtractive) { { viewModel.showSaveDialog(true) } } else null,
                 onDismiss = { viewModel.showPresetBrowser(false) },
                 feluccaItems = feluccaCatalogueItems,
                 activeFeluccaEngine = activeFeluccaState?.engine,
                 activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
+                moduleItems = if (isTrackTarget) moduleCatalogueItems else emptyList(),
+                activeModuleId = activeModuleSource?.moduleId,
+                activeModuleProgram = activeModuleProgram,
+                onSelectModuleItem =
+                    if (!isTrackTarget) {
+                        null
+                    } else {
+                        { item: ModuleCatalogueItem ->
+                            viewModel.releaseAllPreviewNotes()
+                            val backend = TrackInstrumentRegistry.moduleBackend(item.moduleId)
+                            if (backend == null) {
+                                Toast.makeText(context, "Module ${item.moduleName} unavailable", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val track = uiState.selectedTrack
+                                val targetChannel =
+                                    if (activeModuleSource != null && activeModuleSource.moduleId == item.moduleId) {
+                                        activeModuleSource.channel
+                                    } else {
+                                        backend.availableChannel(track, excludingTrackIndex = track)
+                                    }
+                                if (targetChannel == null) {
+                                    Toast.makeText(
+                                        context,
+                                        "No free channels on ${item.moduleName}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    val acquired =
+                                        TrackInstrumentRegistry.setTrackSource(
+                                            track,
+                                            TrackSoundSource.FirmwareModule(item.moduleId, targetChannel),
+                                        )
+                                    if (acquired) {
+                                        TrackInstrumentRegistry.programChange(track, item.program)
+                                        ActiveTrackStore.selectTrack(track, focusTrack = true)
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "No free channels on ${item.moduleName}",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+                    },
                 onSelectFeluccaItem = { item ->
                     viewModel.releaseAllPreviewNotes()
                     if (isTrackTarget) {
@@ -593,25 +738,45 @@ private fun ShapePadTargetBanner(
 
 @Composable
 private fun ShapeInstrumentSwitcher(
-    activeInstrument: TrackInstrumentKind,
-    onSelectInstrument: (TrackInstrumentKind) -> Unit,
+    activeSource: TrackSoundSource,
+    selectedTrack: Int,
+    modules: List<SoundModuleBackend>,
+    onSelectSource: (TrackSoundSource) -> Unit,
+    onModuleUnavailable: (String) -> Unit,
 ) {
     val colors = SootTheme.colors
+    val useCompactTabs = modules.isEmpty()
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .selectableGroup()
+                .then(if (useCompactTabs) Modifier else Modifier.horizontalScroll(rememberScrollState()))
                 .testTag("shape-instrument-selector"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SHAPE_INSTRUMENT_OPTIONS.forEach { (kind, label, tag) ->
-            val isSelected = activeInstrument == kind
+            val isSelected =
+                when (kind) {
+                    TrackInstrumentKind.SUBTRACTIVE -> activeSource is TrackSoundSource.Subtractive
+                    TrackInstrumentKind.FELUCCA -> activeSource is TrackSoundSource.Felucca
+                }
+            val nextSource =
+                when (kind) {
+                    TrackInstrumentKind.SUBTRACTIVE -> TrackSoundSource.Subtractive
+                    TrackInstrumentKind.FELUCCA -> TrackSoundSource.Felucca
+                }
             Box(
                 modifier =
                     Modifier
-                        .weight(1f)
+                        .then(
+                            if (useCompactTabs) {
+                                Modifier.weight(1f)
+                            } else {
+                                Modifier.defaultMinSize(minWidth = TouchTargetMin)
+                            },
+                        )
                         .defaultMinSize(minHeight = TouchTargetMin)
                         .clip(SynthControlShape)
                         .background(if (isSelected) colors.amberSubtle else colors.soot0)
@@ -623,7 +788,7 @@ private fun ShapeInstrumentSwitcher(
                         .selectable(
                             selected = isSelected,
                             role = Role.Tab,
-                            onClick = { onSelectInstrument(kind) },
+                            onClick = { onSelectSource(nextSource) },
                         )
                         .semantics { this.selected = isSelected }
                         .padding(horizontal = Spacing.sm)
@@ -632,6 +797,61 @@ private fun ShapeInstrumentSwitcher(
             ) {
                 Text(
                     text = label,
+                    style = LabelSmall,
+                    color = if (isSelected) colors.amber else colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        modules.forEach { backend ->
+            val descriptor = backend.descriptor()
+            val isSelected =
+                activeSource is TrackSoundSource.FirmwareModule &&
+                    activeSource.moduleId == backend.moduleId
+            Box(
+                modifier =
+                    Modifier
+                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                        .clip(SynthControlShape)
+                        .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                        .border(
+                            BorderHairline,
+                            if (isSelected) colors.amber else colors.hairlineSubtle,
+                            SynthControlShape,
+                        )
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.Tab,
+                            onClick = {
+                                val targetChannel =
+                                    if (activeSource is TrackSoundSource.FirmwareModule &&
+                                        activeSource.moduleId == backend.moduleId
+                                    ) {
+                                        activeSource.channel
+                                    } else {
+                                        backend.availableChannel(selectedTrack, excludingTrackIndex = selectedTrack)
+                                    }
+                                if (targetChannel != null) {
+                                    onSelectSource(
+                                        TrackSoundSource.FirmwareModule(
+                                            moduleId = backend.moduleId,
+                                            channel = targetChannel,
+                                        ),
+                                    )
+                                } else {
+                                    onModuleUnavailable(descriptor.displayName)
+                                }
+                            },
+                        )
+                        .semantics { this.selected = isSelected }
+                        .padding(horizontal = Spacing.sm)
+                        .testTag("shape-instrument-module-${backend.moduleId}"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = descriptor.shortName,
                     style = LabelSmall,
                     color = if (isSelected) colors.amber else colors.textPrimary,
                     maxLines = 1,

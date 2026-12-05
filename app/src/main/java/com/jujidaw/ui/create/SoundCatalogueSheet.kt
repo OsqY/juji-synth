@@ -82,14 +82,17 @@ import com.jujidaw.ui.theme.TouchTargetMin
 
 private val SheetItemShape = RoundedCornerShape(RadiusSm)
 
-internal enum class SoundCatalogueSource(
+private const val CATALOGUE_SOURCE_ALL = "__all__"
+private const val CATALOGUE_SOURCE_SYNTH = "__synth__"
+private const val CATALOGUE_SOURCE_FELUCCA = "__felucca__"
+
+private fun moduleSourceKey(moduleId: String): String = "module:$moduleId"
+
+private data class CatalogueSourceChip(
+    val key: String,
     val label: String,
-    val tagSuffix: String,
-) {
-    ALL("All", "all"),
-    SYNTH("Juji Synth", "synth"),
-    FELUCCA("Felucca", "felucca"),
-}
+    val tag: String,
+)
 
 /**
  * Shared overlay host (scrim + slide panel + LIFO BackHandler) for [SoundCatalogueSheet]
@@ -114,6 +117,10 @@ internal fun SoundCatalogueHost(
     activeFeluccaEngine: FeluccaEngine? = null,
     activeFeluccaPresetIndex: Int = -1,
     onSelectFeluccaItem: ((FeluccaCatalogueItem) -> Unit)? = null,
+    moduleItems: List<ModuleCatalogueItem> = emptyList(),
+    activeModuleId: String? = null,
+    activeModuleProgram: Int = -1,
+    onSelectModuleItem: ((ModuleCatalogueItem) -> Unit)? = null,
 ) {
     BackHandler(enabled = visible && !suppressBackHandling) {
         onDismiss()
@@ -152,6 +159,10 @@ internal fun SoundCatalogueHost(
             activeFeluccaEngine = activeFeluccaEngine,
             activeFeluccaPresetIndex = activeFeluccaPresetIndex,
             onSelectFeluccaItem = onSelectFeluccaItem,
+            moduleItems = moduleItems,
+            activeModuleId = activeModuleId,
+            activeModuleProgram = activeModuleProgram,
+            onSelectModuleItem = onSelectModuleItem,
             modifier = Modifier.align(Alignment.CenterEnd),
         )
     }
@@ -175,17 +186,57 @@ internal fun SoundCatalogueSheet(
     activeFeluccaEngine: FeluccaEngine? = null,
     activeFeluccaPresetIndex: Int = -1,
     onSelectFeluccaItem: ((FeluccaCatalogueItem) -> Unit)? = null,
+    moduleItems: List<ModuleCatalogueItem> = emptyList(),
+    activeModuleId: String? = null,
+    activeModuleProgram: Int = -1,
+    onSelectModuleItem: ((ModuleCatalogueItem) -> Unit)? = null,
 ) {
     val colors = SootTheme.colors
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var sourceFilter by rememberSaveable { mutableStateOf(SoundCatalogueSource.ALL) }
+    var sourceFilterKey by rememberSaveable { mutableStateOf(CATALOGUE_SOURCE_ALL) }
     var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
     var wasVisible by remember { mutableStateOf(visible) }
 
     val supportsFelucca = feluccaItems.isNotEmpty() && onSelectFeluccaItem != null
-    val activeSource = if (supportsFelucca) sourceFilter else SoundCatalogueSource.SYNTH
+    val moduleGroups =
+        remember(moduleItems, onSelectModuleItem) {
+            if (onSelectModuleItem != null && moduleItems.isNotEmpty()) {
+                moduleItems.groupBy { it.moduleId }
+            } else {
+                emptyMap()
+            }
+        }
+    val supportsModules = moduleGroups.isNotEmpty()
+    val hasExtraSources = supportsFelucca || supportsModules
+    val activeSourceKey =
+        when {
+            !hasExtraSources -> CATALOGUE_SOURCE_SYNTH
+            sourceFilterKey == CATALOGUE_SOURCE_FELUCCA && !supportsFelucca -> CATALOGUE_SOURCE_ALL
+            sourceFilterKey.startsWith("module:") &&
+                moduleGroups[sourceFilterKey.removePrefix("module:")] == null -> CATALOGUE_SOURCE_ALL
+            else -> sourceFilterKey
+        }
+    val sourceChips =
+        remember(supportsFelucca, moduleGroups) {
+            buildList {
+                add(CatalogueSourceChip(CATALOGUE_SOURCE_ALL, "All", "sound-catalogue-source-all"))
+                add(CatalogueSourceChip(CATALOGUE_SOURCE_SYNTH, "Juji Synth", "sound-catalogue-source-synth"))
+                if (supportsFelucca) {
+                    add(CatalogueSourceChip(CATALOGUE_SOURCE_FELUCCA, "Felucca", "sound-catalogue-source-felucca"))
+                }
+                moduleGroups.forEach { (modId, entries) ->
+                    add(
+                        CatalogueSourceChip(
+                            key = moduleSourceKey(modId),
+                            label = entries.first().moduleName,
+                            tag = "sound-catalogue-source-module-$modId",
+                        ),
+                    )
+                }
+            }
+        }
 
     val effectivePresets = remember(presets) { presets.ifEmpty { factoryPresets } }
     val synthCounts = remember(effectivePresets) { presetCategoryCounts(effectivePresets) }
@@ -198,38 +249,77 @@ internal fun SoundCatalogueSheet(
             }
             map
         }
+    val moduleCountsById =
+        remember(moduleGroups) {
+            moduleGroups.mapValues { (_, entries) ->
+                val map = linkedMapOf<String, Int>()
+                map["All"] = entries.size
+                for (item in entries) {
+                    map[item.category] = (map[item.category] ?: 0) + 1
+                }
+                map
+            }
+        }
     val counts =
-        remember(synthCounts, feluccaCounts, activeSource) {
-            when (activeSource) {
-                SoundCatalogueSource.SYNTH -> synthCounts
-                SoundCatalogueSource.FELUCCA -> feluccaCounts
-                SoundCatalogueSource.ALL ->
+        remember(synthCounts, feluccaCounts, moduleCountsById, activeSourceKey, supportsFelucca) {
+            when {
+                activeSourceKey == CATALOGUE_SOURCE_SYNTH -> synthCounts
+                activeSourceKey == CATALOGUE_SOURCE_FELUCCA -> feluccaCounts
+                activeSourceKey.startsWith("module:") -> {
+                    val modId = activeSourceKey.removePrefix("module:")
+                    moduleCountsById[modId].orEmpty()
+                }
+                else ->
                     SOUND_CATALOGUE_CATEGORIES.associateWith { cat ->
-                        (synthCounts[cat] ?: 0) + (feluccaCounts[cat] ?: 0)
+                        val feluccaCount = if (supportsFelucca) feluccaCounts[cat] ?: 0 else 0
+                        val modulesCount = moduleCountsById.values.sumOf { it[cat] ?: 0 }
+                        (synthCounts[cat] ?: 0) + feluccaCount + modulesCount
                     }
             }
         }
     val filteredSynth =
-        remember(effectivePresets, selectedCategory, searchQuery, activeSource) {
-            if (activeSource == SoundCatalogueSource.FELUCCA) {
-                emptyList()
-            } else {
+        remember(effectivePresets, selectedCategory, searchQuery, activeSourceKey) {
+            if (activeSourceKey == CATALOGUE_SOURCE_ALL || activeSourceKey == CATALOGUE_SOURCE_SYNTH) {
                 filterCataloguePresets(effectivePresets, selectedCategory, searchQuery)
+            } else {
+                emptyList()
             }
         }
     val filteredFelucca =
-        remember(feluccaItems, selectedCategory, searchQuery, activeSource) {
-            if (!supportsFelucca || activeSource == SoundCatalogueSource.SYNTH) {
+        remember(feluccaItems, selectedCategory, searchQuery, activeSourceKey, supportsFelucca) {
+            if (!supportsFelucca ||
+                (activeSourceKey != CATALOGUE_SOURCE_ALL && activeSourceKey != CATALOGUE_SOURCE_FELUCCA)
+            ) {
                 emptyList()
             } else {
                 filterFeluccaCatalogue(feluccaItems, selectedCategory, searchQuery)
             }
         }
+    val filteredModules =
+        remember(moduleItems, moduleGroups, selectedCategory, searchQuery, activeSourceKey, supportsModules) {
+            when {
+                !supportsModules -> emptyList()
+                activeSourceKey == CATALOGUE_SOURCE_ALL ->
+                    filterModuleCatalogue(moduleItems, selectedCategory, searchQuery)
+                activeSourceKey.startsWith("module:") -> {
+                    val modId = activeSourceKey.removePrefix("module:")
+                    filterModuleCatalogue(moduleGroups[modId].orEmpty(), selectedCategory, searchQuery)
+                }
+                else -> emptyList()
+            }
+        }
     val totalCount =
-        when (activeSource) {
-            SoundCatalogueSource.SYNTH -> effectivePresets.size
-            SoundCatalogueSource.FELUCCA -> feluccaItems.size
-            SoundCatalogueSource.ALL -> effectivePresets.size + feluccaItems.size
+        when {
+            activeSourceKey == CATALOGUE_SOURCE_SYNTH -> effectivePresets.size
+            activeSourceKey == CATALOGUE_SOURCE_FELUCCA -> feluccaItems.size
+            activeSourceKey.startsWith("module:") -> {
+                val modId = activeSourceKey.removePrefix("module:")
+                moduleGroups[modId]?.size ?: 0
+            }
+            else ->
+                effectivePresets.size +
+                    (if (supportsFelucca) feluccaItems.size else 0) +
+                    (if (supportsModules) moduleItems.size else 0)
         }
 
     LaunchedEffect(visible) {
@@ -370,22 +460,30 @@ internal fun SoundCatalogueSheet(
                 }
             }
 
-            // Source filter chips (All | Juji Synth | Felucca) when track supports Felucca engines
-            if (supportsFelucca) {
+            // Source filter chips (All | Juji Synth | Felucca | <registered modules>)
+            if (hasExtraSources) {
+                val useCompactChips = sourceChips.size <= 3
                 Row(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .selectableGroup(),
+                            .selectableGroup()
+                            .then(if (useCompactChips) Modifier else Modifier.horizontalScroll(rememberScrollState())),
                     horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SoundCatalogueSource.entries.forEach { source ->
-                        val isSelected = activeSource == source
+                    sourceChips.forEach { chip ->
+                        val isSelected = activeSourceKey == chip.key
                         Box(
                             modifier =
                                 Modifier
-                                    .weight(1f)
+                                    .then(
+                                        if (useCompactChips) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.defaultMinSize(minWidth = TouchTargetMin)
+                                        },
+                                    )
                                     .defaultMinSize(minHeight = TouchTargetMin)
                                     .clip(SheetItemShape)
                                     .background(if (isSelected) colors.amberSubtle else colors.soot1)
@@ -400,15 +498,15 @@ internal fun SoundCatalogueSheet(
                                         role = Role.Tab,
                                     ) {
                                         pendingDeleteId = null
-                                        sourceFilter = source
+                                        sourceFilterKey = chip.key
                                     }
                                     .semantics { this.selected = isSelected }
-                                    .padding(horizontal = Spacing.xs)
-                                    .testTag("sound-catalogue-source-${source.tagSuffix}"),
+                                    .padding(horizontal = Spacing.sm)
+                                    .testTag(chip.tag),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = source.label,
+                                text = chip.label,
                                 style = LabelSmall,
                                 color = if (isSelected) colors.amber else colors.textPrimary,
                                 maxLines = 1,
@@ -471,7 +569,7 @@ internal fun SoundCatalogueSheet(
                 }
             }
 
-            if (filteredSynth.isEmpty() && filteredFelucca.isEmpty()) {
+            if (filteredSynth.isEmpty() && filteredFelucca.isEmpty() && filteredModules.isEmpty()) {
                 SootSectionCard(
                     modifier = Modifier.fillMaxWidth(),
                     title = "No Matching Sounds",
@@ -491,7 +589,7 @@ internal fun SoundCatalogueSheet(
                                 .border(BorderHairline, colors.amber, SheetItemShape)
                                 .clickable(enabled = visible, role = Role.Button) {
                                     searchQuery = ""
-                                    sourceFilter = SoundCatalogueSource.ALL
+                                    sourceFilterKey = CATALOGUE_SOURCE_ALL
                                     onSelectCategory("All")
                                 }
                                 .padding(horizontal = Spacing.md),
@@ -513,6 +611,7 @@ internal fun SoundCatalogueSheet(
                     items(filteredSynth, key = { "synth-${it.id}-${it.name}" }) { preset ->
                         val isActive =
                             activeFeluccaEngine == null &&
+                                activeModuleId == null &&
                                 if (activePresetId != null && preset.id > 0L) {
                                     preset.id == activePresetId
                                 } else {
@@ -691,6 +790,85 @@ internal fun SoundCatalogueSheet(
                                     }
                                     Text(
                                         text = "${item.engineName} · ${item.category.uppercase()}",
+                                        style = CaptionSmall,
+                                        color = categoryHue,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredModules.isNotEmpty() && onSelectModuleItem != null) {
+                        items(
+                            filteredModules,
+                            key = { "module-${it.moduleId}-${it.bank}-${it.program}" },
+                        ) { item ->
+                            val isActive =
+                                activeModuleId == item.moduleId &&
+                                    activeModuleProgram == item.program
+                            val categoryIndex =
+                                SOUND_CATALOGUE_CATEGORIES.indexOf(item.category).coerceAtLeast(1)
+                            val categoryHue = SootTrackHues[categoryIndex % SootTrackHues.size]
+
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = TouchTargetMin)
+                                        .clip(SheetItemShape)
+                                        .background(if (isActive) colors.soot3 else colors.soot1)
+                                        .border(
+                                            BorderHairline,
+                                            if (isActive) colors.amber else colors.hairlineSubtle,
+                                            SheetItemShape,
+                                        )
+                                        .clickable(enabled = visible, role = Role.Button) {
+                                            pendingDeleteId = null
+                                            onSelectModuleItem(item)
+                                            onDismiss()
+                                        }
+                                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                                        .testTag(
+                                            if (item.bank == 0) {
+                                                "sound-catalogue-module-${item.moduleId}-${item.program}"
+                                            } else {
+                                                "sound-catalogue-module-${item.moduleId}-${item.bank}-${item.program}"
+                                            },
+                                        ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .size(width = 4.dp, height = 28.dp)
+                                            .clip(SheetItemShape)
+                                            .background(colors.signalTeal),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                    ) {
+                                        Text(
+                                            text = item.name,
+                                            style = BodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = if (isActive) colors.amber else colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Text(
+                                            text = item.moduleName.uppercase(),
+                                            style = CaptionSmall,
+                                            color = colors.signalTeal,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Text(
+                                        text = "PRG ${item.program + 1} · ${item.category.uppercase()}",
                                         style = CaptionSmall,
                                         color = categoryHue,
                                         maxLines = 1,

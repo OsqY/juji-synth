@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+private val NOOP_MODULE_STATE_REVISION: StateFlow<Long> = MutableStateFlow(0L).asStateFlow()
+
 /**
  * Host contract for pluggable synth/firmware sound modules (e.g. JIANT FM-1)
  * controlled via DAW tracks without hardcoding module specifics across UI/MIDI callers.
@@ -12,6 +14,9 @@ import kotlinx.coroutines.flow.update
 interface SoundModuleBackend {
     val moduleId: String
     val displayName: String
+
+    val stateRevision: StateFlow<Long>
+        get() = NOOP_MODULE_STATE_REVISION
 
     fun attachTrack(
         trackIndex: Int,
@@ -46,6 +51,38 @@ interface SoundModuleBackend {
         channel: Int = 0,
     ): Boolean = false
 
+    fun descriptor(): SoundModuleDescriptor =
+        SoundModuleDescriptor(
+            moduleId = moduleId,
+            displayName = displayName,
+        )
+
+    fun currentCcValues(
+        trackIndex: Int,
+        channel: Int = 0,
+    ): Map<Int, Int> = emptyMap()
+
+    fun currentProgram(
+        trackIndex: Int,
+        channel: Int = 0,
+    ): Int = 0
+
+    fun isChannelOccupied(
+        channel: Int,
+        excludingTrackIndex: Int? = null,
+    ): Boolean = false
+
+    fun availableChannel(
+        preferredTrackIndex: Int,
+        excludingTrackIndex: Int? = null,
+    ): Int? {
+        val count = descriptor().channelCount
+        if (count <= 0) return null
+        val preferred = preferredTrackIndex.coerceIn(0, count - 1)
+        if (!isChannelOccupied(preferred, excludingTrackIndex)) return preferred
+        return (0 until count).firstOrNull { !isChannelOccupied(it, excludingTrackIndex) }
+    }
+
     fun programChange(
         trackIndex: Int,
         program: Int,
@@ -73,8 +110,12 @@ class TrackInstrumentCoordinator(
     private val lock = Any()
     private val backends = linkedMapOf<String, SoundModuleBackend>()
     private val _trackSources = MutableStateFlow<Map<Int, TrackSoundSource>>(emptyMap())
+    private val _registeredModules = MutableStateFlow<List<SoundModuleBackend>>(emptyList())
+    private val _moduleStateRevision = MutableStateFlow(0L)
 
     val trackSources: StateFlow<Map<Int, TrackSoundSource>> = _trackSources.asStateFlow()
+    val registeredModulesFlow: StateFlow<List<SoundModuleBackend>> = _registeredModules.asStateFlow()
+    val moduleStateRevision: StateFlow<Long> = _moduleStateRevision.asStateFlow()
 
     init {
         syncFromFelucca(felucca.snapshotInstruments())
@@ -83,6 +124,7 @@ class TrackInstrumentCoordinator(
     fun registerModule(backend: SoundModuleBackend) {
         synchronized(lock) {
             backends[backend.moduleId] = backend
+            _registeredModules.value = backends.values.toList()
         }
     }
 
@@ -99,11 +141,15 @@ class TrackInstrumentCoordinator(
             if (boundTracks.isNotEmpty()) {
                 _trackSources.update { it - boundTracks }
             }
+            _registeredModules.value = backends.values.toList()
         }
     }
 
     fun registeredModules(): List<SoundModuleBackend> =
         synchronized(lock) { backends.values.toList() }
+
+    fun moduleBackend(moduleId: String): SoundModuleBackend? =
+        synchronized(lock) { backends[moduleId] }
 
     fun sourceForTrack(trackIndex: Int): TrackSoundSource {
         if (trackIndex !in 0 until TRACK_COUNT) return TrackSoundSource.Subtractive
@@ -178,6 +224,7 @@ class TrackInstrumentCoordinator(
                         releasePreviousLocked(trackIndex, previous, nextModuleId = source.moduleId)
                     }
                     _trackSources.update { it + (trackIndex to source) }
+                    _moduleStateRevision.update { it + 1L }
                     true
                 }
             }
@@ -242,7 +289,11 @@ class TrackInstrumentCoordinator(
         if (trackIndex !in 0 until TRACK_COUNT) return false
         val source = sourceForTrack(trackIndex) as? TrackSoundSource.FirmwareModule ?: return false
         val backend = synchronized(lock) { backends[source.moduleId] } ?: return false
-        return backend.sendCc(trackIndex, ccNumber, value, source.channel)
+        val sent = backend.sendCc(trackIndex, ccNumber, value, source.channel)
+        if (sent) {
+            _moduleStateRevision.update { it + 1L }
+        }
+        return sent
     }
 
     fun sendModuleCc(
@@ -253,7 +304,11 @@ class TrackInstrumentCoordinator(
     ): Boolean {
         if (channel !in 0 until MIDI_CHANNEL_COUNT) return false
         val backend = synchronized(lock) { backends[moduleId] } ?: return false
-        return backend.sendCc(-1, ccNumber, value, channel)
+        val sent = backend.sendCc(-1, ccNumber, value, channel)
+        if (sent) {
+            _moduleStateRevision.update { it + 1L }
+        }
+        return sent
     }
 
     fun pitchBend(
@@ -273,7 +328,15 @@ class TrackInstrumentCoordinator(
         if (trackIndex !in 0 until TRACK_COUNT) return false
         val source = sourceForTrack(trackIndex) as? TrackSoundSource.FirmwareModule ?: return false
         val backend = synchronized(lock) { backends[source.moduleId] } ?: return false
-        return backend.programChange(trackIndex, program, source.channel)
+        val changed = backend.programChange(trackIndex, program, source.channel)
+        if (changed) {
+            _moduleStateRevision.update { it + 1L }
+        }
+        return changed
+    }
+
+    fun notifyModuleStateChanged() {
+        _moduleStateRevision.update { it + 1L }
     }
 
     fun badgeLabelForTrack(trackIndex: Int): String? {
@@ -404,12 +467,16 @@ object TrackInstrumentRegistry {
     private val coordinator: TrackInstrumentCoordinator = TrackInstrumentCoordinator(FeluccaTrackSessionStore.manager)
 
     val trackSources: StateFlow<Map<Int, TrackSoundSource>> get() = coordinator.trackSources
+    val registeredModulesFlow: StateFlow<List<SoundModuleBackend>> get() = coordinator.registeredModulesFlow
+    val moduleStateRevision: StateFlow<Long> get() = coordinator.moduleStateRevision
 
     fun registerModule(backend: SoundModuleBackend) = coordinator.registerModule(backend)
 
     fun unregisterModule(moduleId: String) = coordinator.unregisterModule(moduleId)
 
     fun registeredModules(): List<SoundModuleBackend> = coordinator.registeredModules()
+
+    fun moduleBackend(moduleId: String): SoundModuleBackend? = coordinator.moduleBackend(moduleId)
 
     fun sourceForTrack(trackIndex: Int): TrackSoundSource = coordinator.sourceForTrack(trackIndex)
 
@@ -461,6 +528,8 @@ object TrackInstrumentRegistry {
         trackIndex: Int,
         program: Int,
     ): Boolean = coordinator.programChange(trackIndex, program)
+
+    fun notifyModuleStateChanged() = coordinator.notifyModuleStateChanged()
 
     fun badgeLabelForTrack(trackIndex: Int): String? = coordinator.badgeLabelForTrack(trackIndex)
 
