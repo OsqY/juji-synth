@@ -16,6 +16,7 @@ import com.jujidaw.model.toParamsArray
 import com.jujidaw.model.withParamValue
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadSynthSessionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.ProjectSessionEpoch
@@ -180,16 +181,22 @@ class SynthViewModel(
             existing.copy(params = existing.params.copy(synthMode = true)),
         )
         val bankLabel = if (padIndex < 16) "A${padIndex + 1}" else "B${padIndex - 15}"
+        val feluccaLabel =
+            PadFeluccaSessionStore.stateForPad(padIndex)?.let {
+                "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}"
+            }
         _uiState.value =
             _uiState.value.copy(
                 selectedPadIndex = padIndex,
-                activePresetName = padPresetNames[padIndex] ?: "Pad $bankLabel",
-                activePresetId = padPresetIds[padIndex],
+                activePresetName = feluccaLabel ?: padPresetNames[padIndex] ?: existing.synthPresetName.ifBlank { "Pad $bankLabel" },
+                activePresetId = if (feluccaLabel != null) null else padPresetIds[padIndex],
                 synthState = state,
             )
         // Push the state to the per-pad synth via the full-state API.
-        SynthEngine.applyPadSynthState(padIndex, state.toParamsArray())
-        SynthEngine.setPadSynthEnabled(padIndex, true)
+        if (!PadFeluccaSessionStore.hasFelucca(padIndex)) {
+            SynthEngine.applyPadSynthState(padIndex, state.toParamsArray())
+            SynthEngine.setPadSynthEnabled(padIndex, true)
+        }
     }
 
     /** Replace the current synth state (skipping effect tail resets during live drags). */
@@ -223,6 +230,7 @@ class SynthViewModel(
             val current = _uiState.value
             if (current.selectedPadIndex >= 0) {
                 val padIdx = current.selectedPadIndex
+                PadFeluccaSessionStore.clearPad(padIdx)
                 padPresetNames[padIdx] = preset.name
                 padPresetIds[padIdx] = preset.id
                 val existing = PadSessionStore.snapshot().getOrNull(padIdx) ?: com.jujidaw.project.PadSettings()
@@ -426,7 +434,11 @@ class SynthViewModel(
         activePreviewEntries[clampedNote] = dest to nextCount
         when (dest) {
             is ResolvedPreviewDestination.PadSynth ->
-                SynthEngine.synthNoteOn(dest.padIndex, clampedNote, clampedVel / 127f)
+                if (PadFeluccaSessionStore.hasFelucca(dest.padIndex)) {
+                    PadFeluccaSessionStore.noteOn(dest.padIndex, clampedNote, clampedVel)
+                } else {
+                    SynthEngine.synthNoteOn(dest.padIndex, clampedNote, clampedVel / 127f)
+                }
             is ResolvedPreviewDestination.FeluccaTrack ->
                 FeluccaTrackSessionStore.noteOn(dest.trackIndex, clampedNote, clampedVel)
             is ResolvedPreviewDestination.SubtractiveTrack ->
@@ -478,7 +490,12 @@ class SynthViewModel(
         note: Int,
     ) {
         when (dest) {
-            is ResolvedPreviewDestination.PadSynth -> SynthEngine.synthNoteOff(dest.padIndex, note)
+            is ResolvedPreviewDestination.PadSynth ->
+                if (PadFeluccaSessionStore.hasFelucca(dest.padIndex)) {
+                    PadFeluccaSessionStore.noteOff(dest.padIndex, note)
+                } else {
+                    SynthEngine.synthNoteOff(dest.padIndex, note)
+                }
             is ResolvedPreviewDestination.FeluccaTrack -> FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
             is ResolvedPreviewDestination.SubtractiveTrack ->
                 if (dest.trackIndex == 0) {

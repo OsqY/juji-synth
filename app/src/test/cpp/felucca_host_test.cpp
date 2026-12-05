@@ -421,6 +421,107 @@ void testAudioPartForTrackLookupAndRebind() {
     CHECK(host.audioPartForTrack(5) == 1);
 }
 
+void testDetachedPartAndOutputGain() {
+    FeluccaSynthHost host;
+    host.init(48000.0);
+
+    // Track 1 already holds a track-bound part (e.g. a sequencer track).
+    uint64_t trackPart = host.acquirePart(1);
+    CHECK(trackPart != 0);
+    host.prepareForBlock();
+    CHECK(host.audioPartForTrack(1) == 0);
+
+    // Two detached synth pads route to Mixer Row 2 (outputTrack = 1) without
+    // clobbering trackToPart_[1] or acquiring each other's slot.
+    uint64_t padPartA = host.acquireDetachedPart(1);
+    uint64_t padPartB = host.acquireDetachedPart(1);
+    CHECK(padPartA != 0 && padPartB != 0 && padPartA != padPartB);
+
+    int partIdxA = host.partIndexForHandle(padPartA);
+    int partIdxB = host.partIndexForHandle(padPartB);
+    CHECK(partIdxA == 1);
+    CHECK(partIdxB == 2);
+
+    host.prepareForBlock();
+    CHECK(host.audioPartForTrack(1) == 0);
+
+    CHECK(host.selectEngine(padPartA, FE_ENGINE_ANALOG));
+    CHECK(host.loadPreset(padPartA, 0));
+    CHECK(host.setParam(padPartA, FE_P_ATK, 0.0f));
+    CHECK(host.setPartOutputGain(padPartA, 1.0f));
+
+    CHECK(host.noteOnPart(partIdxA, 60, 127));
+    float tracks[4]{};
+    double fullEnergy = 0.0;
+    {
+        AllocGuard guard;
+        for (int i = 0; i < 512; ++i) {
+            for (float& x : tracks) x = 0.0f;
+            host.processToTracks(tracks, 4);
+            CHECK(tracks[0] == 0.0f);
+            CHECK(tracks[2] == 0.0f);
+            fullEnergy += static_cast<double>(tracks[1]) * tracks[1];
+        }
+    }
+    CHECK(fullEnergy > 0.01);
+
+    // Zeroing output gain mutes live output on that detached part cleanly.
+    CHECK(host.setPartOutputGain(padPartA, 0.0f));
+    double mutedEnergy = 0.0;
+    {
+        AllocGuard guard;
+        for (int i = 0; i < 256; ++i) {
+            for (float& x : tracks) x = 0.0f;
+            host.processToTracks(tracks, 4);
+            mutedEnergy += static_cast<double>(tracks[1]) * tracks[1];
+        }
+    }
+    CHECK(mutedEnergy == 0.0);
+    CHECK(host.noteOffPart(partIdxA, 60));
+
+    // Panic before drain must preserve detached trackBound == false and track-bound routing.
+    uint64_t padPartC = host.acquireDetachedPart(1);
+    CHECK(padPartC != 0);
+    const int partIdxC = host.partIndexForHandle(padPartC);
+    host.panic();
+    host.prepareForBlock();
+    CHECK(host.audioPartForTrack(1) == 0);
+
+    // Audio-thread note on detached pad with another clip trackIndex keeps fixed outputTrack == 1.
+    CHECK(host.selectEngine(padPartC, FE_ENGINE_ANALOG));
+    CHECK(host.loadPreset(padPartC, 0));
+    CHECK(host.setParam(padPartC, FE_P_ATK, 0.0f));
+    CHECK(host.setPartOutputGain(padPartC, 1.0f));
+    host.prepareForBlock();
+    host.noteOnFromAudioThread(partIdxC, 60, 127, 3);
+    double padCEnergy = 0.0;
+    double track3Energy = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        for (float& x : tracks) x = 0.0f;
+        host.processToTracks(tracks, 4);
+        padCEnergy += static_cast<double>(tracks[1]) * tracks[1];
+        track3Energy += static_cast<double>(tracks[3]) * tracks[3];
+    }
+    CHECK(padCEnergy > 0.01);
+    CHECK(track3Energy == 0.0);
+
+    // Releasing detached parts preserves track-bound part on track 1, and released part rejects resurrection.
+    host.releasePart(padPartA);
+    host.releasePart(padPartB);
+    host.releasePart(padPartC);
+    host.prepareForBlock();
+    CHECK(host.audioPartForTrack(1) == 0);
+    CHECK(host.partIndexForHandle(padPartA) == -1);
+    host.noteOnFromAudioThread(partIdxC, 64, 127, 2);
+    double staleEnergy = 0.0;
+    for (int i = 0; i < 128; ++i) {
+        for (float& x : tracks) x = 0.0f;
+        host.processToTracks(tracks, 4);
+        staleEnergy += static_cast<double>(tracks[2]) * tracks[2] + static_cast<double>(tracks[1]) * tracks[1];
+    }
+    CHECK(staleEnergy == 0.0);
+}
+
 }  // namespace
 
 int main() {
@@ -433,6 +534,7 @@ int main() {
     testStreamRestartPreservesLeasesAndPatches();
     testZeroAllocationsOnAudioThreadPaths();
     testAudioPartForTrackLookupAndRebind();
+    testDetachedPartAndOutputGain();
     std::printf("felucca_host_test: %d checks, %d failures (forbidden allocs=%llu)\n",
                 g_checks, g_fail,
                 static_cast<unsigned long long>(g_forbiddenAllocCount.load()));

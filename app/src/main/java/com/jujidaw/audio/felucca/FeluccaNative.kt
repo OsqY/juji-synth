@@ -24,11 +24,14 @@ interface FeluccaNative {
     fun paramDef(engine: Int, paramId: Int): Int
 
     fun acquirePart(trackIndex: Int): Long
+    fun acquireDetachedPart(trackIndex: Int): Long = acquirePart(trackIndex)
+    fun partIndexForHandle(handle: Long): Int = (handle and 0xFFFF_FFFFL).toInt()
     fun releasePart(handle: Long)
     fun bindTrack(handle: Long, trackIndex: Int): Boolean
     fun selectEngine(handle: Long, engineId: Int): Boolean
     fun loadPreset(handle: Long, presetIndex: Int): Boolean
     fun setParam(handle: Long, paramId: Int, normalized: Float): Boolean
+    fun setPartOutputGain(handle: Long, gain: Float): Boolean = true
     fun noteOn(handle: Long, note: Int, velocity: Int): Boolean
     fun noteOff(handle: Long, note: Int): Boolean
     fun allNotesOff(handle: Long, hard: Boolean): Boolean
@@ -79,6 +82,10 @@ internal object FeluccaNativeBridge : FeluccaNative {
 
     override fun acquirePart(trackIndex: Int): Long =
         if (isAvailable) nativeAcquirePart(trackIndex) else 0L
+    override fun acquireDetachedPart(trackIndex: Int): Long =
+        if (isAvailable) nativeAcquireDetachedPart(trackIndex) else 0L
+    override fun partIndexForHandle(handle: Long): Int =
+        if (isAvailable) nativePartIndexForHandle(handle) else -1
     override fun releasePart(handle: Long) {
         if (isAvailable) nativeReleasePart(handle)
     }
@@ -90,6 +97,8 @@ internal object FeluccaNativeBridge : FeluccaNative {
         isAvailable && nativeLoadPreset(handle, presetIndex)
     override fun setParam(handle: Long, paramId: Int, normalized: Float): Boolean =
         isAvailable && nativeSetParam(handle, paramId, normalized)
+    override fun setPartOutputGain(handle: Long, gain: Float): Boolean =
+        isAvailable && nativeSetPartOutputGain(handle, gain)
     override fun noteOn(handle: Long, note: Int, velocity: Int): Boolean =
         isAvailable && nativeNoteOn(handle, note, velocity)
     override fun noteOff(handle: Long, note: Int): Boolean =
@@ -122,11 +131,14 @@ internal object FeluccaNativeBridge : FeluccaNative {
     private external fun nativeParamDef(engine: Int, paramId: Int): Int
 
     private external fun nativeAcquirePart(trackIndex: Int): Long
+    private external fun nativeAcquireDetachedPart(trackIndex: Int): Long
+    private external fun nativePartIndexForHandle(handle: Long): Int
     private external fun nativeReleasePart(handle: Long)
     private external fun nativeBindTrack(handle: Long, trackIndex: Int): Boolean
     private external fun nativeSelectEngine(handle: Long, engineId: Int): Boolean
     private external fun nativeLoadPreset(handle: Long, presetIndex: Int): Boolean
     private external fun nativeSetParam(handle: Long, paramId: Int, normalized: Float): Boolean
+    private external fun nativeSetPartOutputGain(handle: Long, gain: Float): Boolean
     private external fun nativeNoteOn(handle: Long, note: Int, velocity: Int): Boolean
     private external fun nativeNoteOff(handle: Long, note: Int): Boolean
     private external fun nativeAllNotesOff(handle: Long, hard: Boolean): Boolean

@@ -45,6 +45,7 @@ FeluccaSynthHost::FeluccaSynthHost() noexcept : bank_(makeBankVTable(48000)) {
     trackToPart_.fill(-1);
     for (int p = 0; p < kMaxParts; ++p) {
         paramDirtyMask_[p].store(0u, std::memory_order_relaxed);
+        partOutputGains_[p].store(1.0f, std::memory_order_relaxed);
         for (int k = 0; k < FE_P_COUNT; ++k) {
             normalizedParams_[p][k].store(0.0f, std::memory_order_relaxed);
         }
@@ -98,7 +99,8 @@ void FeluccaSynthHost::init(double sampleRate) {
         const auto& prod = producerParts_[part];
         if (prod.leased) {
             audio.trackIndex = prod.trackIndex;
-            if (isValidTrack(prod.trackIndex)) {
+            audio.trackBound = prod.trackBound;
+            if (prod.trackBound && isValidTrack(prod.trackIndex)) {
                 trackToPart_[prod.trackIndex] = static_cast<int8_t>(part);
             }
             bank_.part_set_engine(part, prod.engineId);
@@ -136,22 +138,25 @@ void FeluccaSynthHost::resetNormalizedDefaultsLocked(int part, int engineId) noe
     }
 }
 
-uint64_t FeluccaSynthHost::acquirePart(int trackIndex) {
+uint64_t FeluccaSynthHost::acquirePartInternal(int trackIndex, bool trackBound) {
     if (!isValidTrack(trackIndex)) return 0u;
     std::lock_guard<std::mutex> lock(producerMutex_);
     for (int part = 0; part < kMaxParts; ++part) {
         auto& prod = producerParts_[part];
         if (!prod.leased) {
             prod.leased = true;
+            prod.trackBound = trackBound;
             prod.trackIndex = trackIndex;
             prod.engineId = FE_ENGINE_ANALOG;
             prod.lastPreset = -1;
             prod.overriddenMask = 0u;
             resetNormalizedDefaultsLocked(part, FE_ENGINE_ANALOG);
             paramDirtyMask_[part].store(0u, std::memory_order_release);
+            partOutputGains_[part].store(1.0f, std::memory_order_release);
 
             eventRing_.push(Event{EventType::BindTrack, static_cast<uint8_t>(part),
-                                  static_cast<int16_t>(trackIndex), 0});
+                                  static_cast<int16_t>(trackIndex),
+                                  static_cast<int16_t>(trackBound ? 1 : 0)});
             eventRing_.push(Event{EventType::SelectEngine, static_cast<uint8_t>(part),
                                   static_cast<int16_t>(FE_ENGINE_ANALOG), 0});
             leasedCount_.fetch_add(1, std::memory_order_release);
@@ -161,13 +166,28 @@ uint64_t FeluccaSynthHost::acquirePart(int trackIndex) {
     return 0u;
 }
 
+uint64_t FeluccaSynthHost::acquirePart(int trackIndex) {
+    return acquirePartInternal(trackIndex, true);
+}
+
+uint64_t FeluccaSynthHost::acquireDetachedPart(int outputTrack) {
+    return acquirePartInternal(outputTrack, false);
+}
+
+int FeluccaSynthHost::partIndexForHandle(uint64_t handle) const {
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    return decodeHandleLocked(handle);
+}
+
 void FeluccaSynthHost::releasePart(uint64_t handle) {
     std::lock_guard<std::mutex> lock(producerMutex_);
     const int part = decodeHandleLocked(handle);
     if (part < 0) return;
 
     auto& prod = producerParts_[part];
+    const int16_t boundFlag = prod.trackBound ? 1 : 0;
     prod.leased = false;
+    prod.trackBound = true;
     prod.trackIndex = -1;
     prod.lastPreset = -1;
     prod.overriddenMask = 0u;
@@ -175,9 +195,10 @@ void FeluccaSynthHost::releasePart(uint64_t handle) {
         prod.generation = 1u;
     }
     paramDirtyMask_[part].store(0u, std::memory_order_release);
+    partOutputGains_[part].store(1.0f, std::memory_order_release);
 
     eventRing_.push(Event{EventType::AllOff, static_cast<uint8_t>(part), 1, 0});
-    eventRing_.push(Event{EventType::BindTrack, static_cast<uint8_t>(part), -1, 0});
+    eventRing_.push(Event{EventType::BindTrack, static_cast<uint8_t>(part), -1, boundFlag});
     leasedCount_.fetch_sub(1, std::memory_order_release);
 }
 
@@ -186,8 +207,9 @@ bool FeluccaSynthHost::bindTrack(uint64_t handle, int trackIndex) {
     std::lock_guard<std::mutex> lock(producerMutex_);
     const int part = decodeHandleLocked(handle);
     if (part < 0) return false;
+    const int16_t boundFlag = producerParts_[part].trackBound ? 1 : 0;
     if (!eventRing_.push(Event{EventType::BindTrack, static_cast<uint8_t>(part),
-                                static_cast<int16_t>(trackIndex), 0})) {
+                                static_cast<int16_t>(trackIndex), boundFlag})) {
         return false;
     }
     producerParts_[part].trackIndex = trackIndex;
@@ -242,6 +264,42 @@ bool FeluccaSynthHost::setParam(uint64_t handle, int paramId, float normalizedVa
     normalizedParams_[part][paramId].store(clamped, std::memory_order_release);
     paramDirtyMask_[part].fetch_or(1u << paramId, std::memory_order_release);
     return true;
+}
+
+bool FeluccaSynthHost::setPartOutputGain(uint64_t handle, float gain) {
+    if (!std::isfinite(gain)) return false;
+    const float clamped = std::clamp(gain, 0.0f, 1.0f);
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    const int part = decodeHandleLocked(handle);
+    if (part < 0) return false;
+    partOutputGains_[part].store(clamped, std::memory_order_release);
+    return true;
+}
+
+bool FeluccaSynthHost::noteOnPart(int part, int note, int velocity, int trackIndex) {
+    if (part < 0 || part >= kMaxParts || note < 0 || note > 127) return false;
+    const int clampedVel = std::clamp(velocity, 1, 127);
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    auto& prod = producerParts_[part];
+    if (!prod.leased) return false;
+    // Only track-bound parts may dynamically rebind tracks; detached pad parts
+    // keep their fixed mixer bus (outputTrack) across Pad, Sequencer, Timeline, and MIDI triggers.
+    if (prod.trackBound && isValidTrack(trackIndex) && prod.trackIndex != trackIndex) {
+        if (eventRing_.push(Event{EventType::BindTrack, static_cast<uint8_t>(part),
+                                  static_cast<int16_t>(trackIndex), 1})) {
+            prod.trackIndex = trackIndex;
+        }
+    }
+    return eventRing_.push(Event{EventType::NoteOn, static_cast<uint8_t>(part),
+                                   static_cast<int16_t>(note), static_cast<int16_t>(clampedVel)});
+}
+
+bool FeluccaSynthHost::noteOffPart(int part, int note) {
+    if (part < 0 || part >= kMaxParts || note < 0 || note > 127) return false;
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    if (!producerParts_[part].leased) return false;
+    return eventRing_.push(Event{EventType::NoteOff, static_cast<uint8_t>(part),
+                                   static_cast<int16_t>(note), 0});
 }
 
 bool FeluccaSynthHost::noteOn(uint64_t handle, int note, int velocity) {
@@ -311,12 +369,16 @@ bool FeluccaSynthHost::needsProcessing() const noexcept {
 
 void FeluccaSynthHost::noteOnFromAudioThread(int part, int note, int velocity, int trackIndex) noexcept {
     if (part < 0 || part >= kMaxParts || note < 0 || note > 127) return;
-    if (isValidTrack(trackIndex)) {
-        audioParts_[part].trackIndex = trackIndex;
+    auto& st = audioParts_[part];
+    // Never resurrect a released/unbound part.
+    if (st.trackIndex < 0) return;
+    // Detached pad parts keep their fixed output mixer track regardless of clip trackIndex.
+    if (st.trackBound && isValidTrack(trackIndex)) {
+        st.trackIndex = trackIndex;
     }
     applyDirtyParams(part);
     bank_.part_note_on(part, note, std::clamp(velocity, 1, 127));
-    audioParts_[part].bankSounding = true;
+    st.bankSounding = true;
     anySounding_.store(true, std::memory_order_release);
 }
 
@@ -328,9 +390,15 @@ void FeluccaSynthHost::noteOffFromAudioThread(int part, int note) noexcept {
 void FeluccaSynthHost::executePanic() noexcept {
     Event discarded{};
     while (eventRing_.pop(discarded)) {
-        // Keep BindTrack routing updates so track bindings aren't lost across panic.
-        if (discarded.type == EventType::BindTrack && discarded.part < kMaxParts) {
+        if (discarded.part >= kMaxParts) continue;
+        // Keep BindTrack, SelectEngine, and LoadPreset updates so lease config isn't lost across panic.
+        if (discarded.type == EventType::BindTrack) {
             audioParts_[discarded.part].trackIndex = discarded.arg1;
+            audioParts_[discarded.part].trackBound = (discarded.arg2 != 0);
+        } else if (discarded.type == EventType::SelectEngine) {
+            bank_.part_set_engine(discarded.part, discarded.arg1);
+        } else if (discarded.type == EventType::LoadPreset) {
+            bank_.part_load_preset(discarded.part, discarded.arg1);
         }
     }
     trackToPart_.fill(-1);
@@ -346,7 +414,7 @@ void FeluccaSynthHost::executePanic() noexcept {
         st.lastOutput = 0.0f;
         st.fadeStart = 0.0f;
         st.fadeRemaining = 0;
-        if (isValidTrack(st.trackIndex)) {
+        if (st.trackBound && isValidTrack(st.trackIndex)) {
             trackToPart_[st.trackIndex] = static_cast<int8_t>(part);
         }
     }
@@ -387,7 +455,8 @@ void FeluccaSynthHost::drainEvents() noexcept {
                     trackToPart_[st.trackIndex] = -1;
                 }
                 st.trackIndex = ev.arg1;
-                if (isValidTrack(st.trackIndex)) {
+                st.trackBound = (ev.arg2 != 0);
+                if (st.trackBound && isValidTrack(st.trackIndex)) {
                     trackToPart_[st.trackIndex] = static_cast<int8_t>(part);
                 }
                 break;
@@ -488,6 +557,8 @@ float FeluccaSynthHost::renderPartSample(int part) noexcept {
             st.resamplerPrimed = false;
         }
     }
+
+    sample *= partOutputGains_[part].load(std::memory_order_acquire);
 
     if (st.fadeRemaining > 0) {
         --st.fadeRemaining;

@@ -88,6 +88,7 @@ object ProjectAutosave {
             padSynthStates = PadSynthSessionStore.snapshot(),
             trackInstruments = feluccaInstruments,
             trackFeluccaStates = feluccaStates,
+            padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
         )
     }
 
@@ -135,6 +136,7 @@ object ProjectAutosave {
         // Re-hydrate pad samplers + cached params so pads survive restart.
         applyPadSettings(project.pads, projectsBase)
         applyPadSynthStates(project.padSynthStates)
+        PadFeluccaSessionStore.restore(project.padFeluccaStates, normalizePads(project.pads))
         ProjectSessionEpoch.bump()
     }
 
@@ -169,6 +171,7 @@ object ProjectAutosave {
                             trackSynthStates = emptyMap(),
                             trackInstruments = emptyMap(),
                             trackFeluccaStates = emptyMap(),
+                            padFeluccaStates = emptyMap(),
                         )
 
                     // Validate target name & persist blank project BEFORE wiping live engine/session state.
@@ -203,6 +206,7 @@ object ProjectAutosave {
                     TrackSynthSessionStore.clear()
                     MixerSessionStore.set(MixerState())
                     FeluccaTrackSessionStore.clear()
+                    PadFeluccaSessionStore.clear()
                     PadSelectionStore.select(0)
                     PatternSelectionStore.select(0)
                     ActiveTrackStore.reset()

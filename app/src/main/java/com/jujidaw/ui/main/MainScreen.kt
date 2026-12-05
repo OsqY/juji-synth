@@ -67,9 +67,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.PadFeluccaSessionStore
+import com.jujidaw.project.PadSelectionStore
+import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.PadSettings
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.SettingsScreen
 import com.jujidaw.ui.components.SootSectionCard
@@ -81,6 +86,7 @@ import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.help.HelpScreen
 import com.jujidaw.ui.keyboard.KeyboardScreen
 import com.jujidaw.ui.mixer.MixerScreen
+import com.jujidaw.ui.pads.PadParamIds
 import com.jujidaw.ui.pads.PadsScreen
 import com.jujidaw.ui.project.ProjectScreen
 import com.jujidaw.ui.sequencer.SequencerScreen
@@ -132,13 +138,18 @@ fun MainScreen(modifier: Modifier = Modifier) {
     val presets by synthViewModel.presets.collectAsStateWithLifecycle()
     val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
     val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
+    val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val feluccaCatalogueItems = remember { buildFeluccaCatalogue(FeluccaTrackSessionStore.descriptors()) }
     val isTrackTarget = synthUiState.selectedPadIndex < 0
     val activeFeluccaState =
-        if (isTrackTarget && trackInstruments[synthUiState.selectedTrack] == TrackInstrumentKind.FELUCCA) {
-            trackFeluccaStates[synthUiState.selectedTrack]
+        if (isTrackTarget) {
+            if (trackInstruments[synthUiState.selectedTrack] == TrackInstrumentKind.FELUCCA) {
+                trackFeluccaStates[synthUiState.selectedTrack]
+            } else {
+                null
+            }
         } else {
-            null
+            padFeluccaStates[synthUiState.selectedPadIndex]
         }
     val activeSoundName =
         activeFeluccaState?.let { "· ${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
@@ -240,8 +251,13 @@ fun MainScreen(modifier: Modifier = Modifier) {
                                     padCatalogueReturnTrack = synthUiState.selectedTrack
                                 }
                                 synthViewModel.selectPad(globalPadIndex)
-                                synthViewModel.setPresetCategory("Drums")
+                                synthViewModel.setPresetCategory("All")
                                 synthViewModel.showPresetBrowser(true)
+                            },
+                            onOpenPadShape = { globalPadIndex ->
+                                padCatalogueReturnTrack = null
+                                synthViewModel.selectPad(globalPadIndex)
+                                createSubMode = CreateSubMode.SHAPE
                             },
                             onPlacePatternOnTimeline = { patternId ->
                                 val targetTrack = timelineViewModel.selectedTrack.value
@@ -312,29 +328,60 @@ fun MainScreen(modifier: Modifier = Modifier) {
                     synthViewModel.selectTrack(returnTrack, focusTrack = false)
                 }
             },
-            feluccaItems = if (isTrackTarget) feluccaCatalogueItems else emptyList(),
+            feluccaItems = feluccaCatalogueItems,
             activeFeluccaEngine = activeFeluccaState?.engine,
             activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
-            onSelectFeluccaItem =
+            onSelectFeluccaItem = { item ->
+                synthViewModel.releaseAllPreviewNotes()
                 if (isTrackTarget) {
-                    { item ->
-                        synthViewModel.releaseAllPreviewNotes()
-                        val track = synthUiState.selectedTrack
-                        val acquired =
-                            FeluccaTrackSessionStore.setTrackInstrument(
-                                track,
-                                TrackInstrumentKind.FELUCCA,
-                            )
-                        if (acquired) {
-                            FeluccaTrackSessionStore.selectEngine(track, item.engine, item.presetIndex)
-                            ActiveTrackStore.selectTrack(track, focusTrack = true)
-                        } else {
-                            Toast.makeText(appContext, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
-                        }
+                    val track = synthUiState.selectedTrack
+                    val acquired =
+                        FeluccaTrackSessionStore.setTrackInstrument(
+                            track,
+                            TrackInstrumentKind.FELUCCA,
+                        )
+                    if (acquired) {
+                        FeluccaTrackSessionStore.selectEngine(track, item.engine, item.presetIndex)
+                        synthViewModel.showPresetBrowser(false)
+                        ActiveTrackStore.selectTrack(track, focusTrack = true)
+                    } else {
+                        Toast.makeText(appContext, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
                     }
                 } else {
-                    null
-                },
+                    val padIdx = synthUiState.selectedPadIndex
+                    val existing = PadSessionStore.snapshot().getOrNull(padIdx) ?: PadSettings()
+                    val acquired =
+                        PadFeluccaSessionStore.selectPreset(
+                            padIndex = padIdx,
+                            engine = item.engine,
+                            presetIndex = item.presetIndex,
+                            outputGain = existing.params.volume,
+                        )
+                    if (acquired) {
+                        if (SynthEngine.isLoaded) {
+                            SynthEngine.setPadSynthEnabled(padIdx, false)
+                            SynthEngine.setPadParam(padIdx, PadParamIds.SYNTH_MODE, 1f)
+                        }
+                        val label = "${item.engine.displayName}: ${item.name.ifBlank { "INIT" }}"
+                        PadSessionStore.setPad(
+                            padIdx,
+                            existing.copy(
+                                synthPresetName = label,
+                                params = existing.params.copy(synthMode = true),
+                            ),
+                        )
+                        PadSelectionStore.select(padIdx)
+                        ActiveTrackStore.onSynthPadSelected()
+                        synthViewModel.showPresetBrowser(false)
+                        padCatalogueReturnTrack?.let { returnTrack ->
+                            padCatalogueReturnTrack = null
+                            synthViewModel.selectTrack(returnTrack, focusTrack = false)
+                        }
+                    } else {
+                        Toast.makeText(appContext, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
         )
 
         if (showUtilityDrawer) {
@@ -555,6 +602,7 @@ private fun CreateWorkspaceHost(
     activeSoundName: String,
     onOpenSoundCatalogue: () -> Unit,
     onOpenPadCatalogue: (Int) -> Unit,
+    onOpenPadShape: (Int) -> Unit,
     onPlacePatternOnTimeline: (Int) -> Unit,
     onSelectSubMode: (CreateSubMode) -> Unit,
     onSelectPerformMode: (PerformMode) -> Unit,
@@ -661,6 +709,7 @@ private fun CreateWorkspaceHost(
                         PerformMode.PADS ->
                             PadsScreen(
                                 onOpenPadCatalogue = onOpenPadCatalogue,
+                                onOpenPadShape = onOpenPadShape,
                             )
                         PerformMode.KEYS -> KeyboardScreen()
                     }

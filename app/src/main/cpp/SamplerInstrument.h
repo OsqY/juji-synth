@@ -24,7 +24,7 @@ struct PadConfig {
     std::atomic<const SampleBuffer*> activeBuffer{nullptr};
     float pitch = 0.0f;          // semitones
     float pan = 0.0f;
-    float volume = 1.0f;
+    std::atomic<float> volume{1.0f};
     float attack = 0.0f;
     float release = 0.0f;
     float filterCutoff = 1.0f;
@@ -34,6 +34,7 @@ struct PadConfig {
     bool oneShot = true;
     bool useFilter = false;
     std::atomic<bool> synthMode{false}; // if true, pad triggers synth instead
+    std::atomic<int> feluccaPart{-1};   // >= 0 when synth pad routes to Felucca part
     int synthRootNote = 60;      // C4
 };
 
@@ -57,6 +58,8 @@ public:
     std::shared_ptr<SampleBuffer> getPadBuffer(int index) const;
     void setPadBuffer(int index, std::shared_ptr<SampleBuffer> buffer);
     void clearPad(int index);
+    void setPadFeluccaPart(int padIndex, int partIndex);
+    int getPadFeluccaPart(int padIndex) const;
 
     // Apply SoundTouch time-stretch / pitch shift to a pad's buffer in place.
     // Returns true if the operation succeeded.

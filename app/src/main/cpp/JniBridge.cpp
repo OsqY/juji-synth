@@ -424,7 +424,7 @@ Java_com_jujidaw_audio_SynthEngine_nativeSetPadParam(JNIEnv* env, jclass /*clazz
     switch (paramId) {
         case 0: pad.pitch = value; break;
         case 1: pad.pan = value; break;
-        case 2: pad.volume = value; break;
+        case 2: pad.volume.store(std::clamp(value, 0.0f, 1.0f), std::memory_order_release); break;
         case 3: pad.attack = value; break;
         case 4: pad.release = value; break;
         case 5: pad.filterCutoff = value; break;
@@ -1173,6 +1173,12 @@ Java_com_jujidaw_audio_SynthEngine_nativeReorderChannelInserts(JNIEnv* /*env*/, 
             // so re-enabling the pad restores its own previous sound.
             synth->requestPanic();
         }
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeSetPadFeluccaPart(JNIEnv* /*env*/, jclass /*clazz*/,
+                                                                 jint padIndex, jint partIndex) {
+        SynthEngine::getInstance().getAudioEngine().getSampler().setPadFeluccaPart(padIndex, partIndex);
     }
     
     } // extern "C"

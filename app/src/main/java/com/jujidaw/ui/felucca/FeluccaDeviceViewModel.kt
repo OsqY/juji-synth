@@ -12,6 +12,9 @@ import com.jujidaw.audio.felucca.normalizeParamValue
 import com.jujidaw.project.FeluccaTrackManager
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.FeluccaTrackState
+import com.jujidaw.project.PadFeluccaSessionStore
+import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.PadSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +28,10 @@ import kotlinx.coroutines.launch
  */
 interface FeluccaDeviceStore {
     val trackStates: StateFlow<Map<Int, FeluccaTrackState>>
+
+    val maxSlotIndex: Int get() = 15
+
+    val supportsMidiLearn: Boolean get() = true
 
     fun descriptors(): List<FeluccaEngineDescriptor>
 
@@ -53,6 +60,45 @@ interface FeluccaDeviceStore {
 
         override fun setParam(trackIndex: Int, param: FeluccaParam, normalized: Float): Boolean =
             FeluccaTrackSessionStore.setParam(trackIndex, param, normalized)
+    }
+
+    object Pads : FeluccaDeviceStore {
+        override val trackStates: StateFlow<Map<Int, FeluccaTrackState>>
+            get() = PadFeluccaSessionStore.padStates
+
+        override val maxSlotIndex: Int = 31
+
+        override val supportsMidiLearn: Boolean = false
+
+        override fun descriptors(): List<FeluccaEngineDescriptor> = PadFeluccaSessionStore.descriptors()
+
+        override fun stateForTrack(trackIndex: Int): FeluccaTrackState? =
+            PadFeluccaSessionStore.stateForPad(trackIndex)
+
+        override fun selectEngine(trackIndex: Int, engine: FeluccaEngine, presetIndex: Int): Boolean {
+            val currentVolume = PadSessionStore.snapshot().getOrNull(trackIndex)?.params?.volume ?: 1f
+            val ok = PadFeluccaSessionStore.selectPreset(trackIndex, engine, presetIndex, outputGain = currentVolume)
+            if (ok) syncPadPresetLabel(trackIndex)
+            return ok
+        }
+
+        override fun loadPreset(trackIndex: Int, presetIndex: Int): Boolean {
+            val ok = PadFeluccaSessionStore.loadPreset(trackIndex, presetIndex)
+            if (ok) syncPadPresetLabel(trackIndex)
+            return ok
+        }
+
+        private fun syncPadPresetLabel(padIndex: Int) {
+            val feluccaState = PadFeluccaSessionStore.stateForPad(padIndex) ?: return
+            val existing = PadSessionStore.snapshot().getOrNull(padIndex) ?: PadSettings()
+            val label = "${feluccaState.engine.displayName}: ${feluccaState.presetName.ifBlank { "INIT" }}"
+            if (existing.synthPresetName != label) {
+                PadSessionStore.setPad(padIndex, existing.copy(synthPresetName = label))
+            }
+        }
+
+        override fun setParam(trackIndex: Int, param: FeluccaParam, normalized: Float): Boolean =
+            PadFeluccaSessionStore.setParam(trackIndex, param, normalized)
     }
 
     class FromManager(private val manager: FeluccaTrackManager) : FeluccaDeviceStore {
@@ -116,7 +162,7 @@ class FeluccaDeviceViewModel(
         cachedDescriptors.associate { desc ->
             desc.engine to desc.params.associateBy { it.param }
         }
-    private val safeInitialTrack = initialTrackIndex.coerceIn(0, 15)
+    private val safeInitialTrack = initialTrackIndex.coerceIn(0, store.maxSlotIndex)
     private val _uiState = MutableStateFlow(buildUiState(safeInitialTrack, store.stateForTrack(safeInitialTrack)))
     val uiState: StateFlow<FeluccaDeviceUiState> = _uiState.asStateFlow()
 
@@ -131,7 +177,7 @@ class FeluccaDeviceViewModel(
     }
 
     fun setTrack(trackIndex: Int) {
-        if (trackIndex !in 0..15) return
+        if (trackIndex !in 0..store.maxSlotIndex) return
         val trackState = store.stateForTrack(trackIndex)
         _uiState.update { prev ->
             val changed = prev.trackIndex != trackIndex

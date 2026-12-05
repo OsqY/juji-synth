@@ -6,8 +6,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.TimeStretchListener
+import com.jujidaw.audio.felucca.FeluccaEngine
 import com.jujidaw.project.PadParamValues
 import com.jujidaw.project.ActiveTrackStore
+import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
@@ -200,6 +202,26 @@ class PadsViewModel :
         viewModelScope.launch {
             PadSessionStore.state.collect { pads ->
                 reconcilePadStore(pads)
+            }
+        }
+        viewModelScope.launch {
+            PadFeluccaSessionStore.padStates.collect { padFeluccaStates ->
+                padFeluccaStates.forEach { (globalIndex, feluccaState) ->
+                    val label =
+                        "${feluccaState.engine.displayName}: ${feluccaState.presetName.ifBlank { "INIT" }}"
+                    val current = _uiState.value.synthPresetNames.getOrNull(globalIndex)
+                    if (current != label) {
+                        _uiState.update { state ->
+                            val names = state.synthPresetNames.toMutableList()
+                            names[globalIndex] = label
+                            state.copy(synthPresetNames = names)
+                        }
+                        val existing = PadSessionStore.snapshot().getOrNull(globalIndex) ?: PadSettings()
+                        if (existing.synthPresetName != label) {
+                            PadSessionStore.setPad(globalIndex, existing.copy(synthPresetName = label))
+                        }
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -479,6 +501,7 @@ class PadsViewModel :
         for (i in 0 until safeSlices) {
             val dest = startPad + i
             if (dest < NUM_PADS) {
+                PadFeluccaSessionStore.clearPad(dest)
                 if (SynthEngine.isLoaded) {
                     SynthEngine.setPadParam(dest, PadParamIds.SYNTH_MODE, 0f)
                     SynthEngine.setPadSynthEnabled(dest, false)
@@ -502,6 +525,7 @@ class PadsViewModel :
     fun clearPad(padIndex: Int) {
         val localIndex = padIndex.coerceIn(0, 15)
         val globalIndex = _uiState.value.currentBank * 16 + localIndex
+        PadFeluccaSessionStore.clearPad(globalIndex)
         if (SynthEngine.isLoaded) {
             SynthEngine.releasePad(globalIndex)
             SynthEngine.clearPad(globalIndex)
@@ -531,6 +555,7 @@ class PadsViewModel :
     fun clearBank() {
         val bank = _uiState.value.currentBank
         val startPad = bank * 16
+        PadFeluccaSessionStore.clearBank(bank)
         for (i in 0 until 16) {
             val globalIndex = startPad + i
             if (SynthEngine.isLoaded) {
@@ -643,16 +668,31 @@ class PadsViewModel :
             state.copy(padParams = params)
         }
 
+        if (paramId == PadParamIds.VOLUME) {
+            PadFeluccaSessionStore.setOutputGain(globalIndex, value)
+        }
+
         // Enable/disable per-pad synth engine on mode toggle.
         if (paramId == PadParamIds.SYNTH_MODE) {
             if (value > 0.5f) {
-                val state = PadSynthSessionStore.snapshot()[globalIndex] ?: defaultTrackSynthState()
-                PadSynthSessionStore.setPadState(globalIndex, state)
-                SynthEngine.setPadSynthEnabled(globalIndex, true)
-                // Apply default synth params so the pad makes audible sound.
-                SynthEngine.applyPadSynthState(globalIndex, state.toParamsArray())
+                if (!PadFeluccaSessionStore.hasFelucca(globalIndex)) {
+                    val state = PadSynthSessionStore.snapshot()[globalIndex] ?: defaultTrackSynthState()
+                    PadSynthSessionStore.setPadState(globalIndex, state)
+                    SynthEngine.setPadSynthEnabled(globalIndex, true)
+                    // Apply default synth params so the pad makes audible sound.
+                    SynthEngine.applyPadSynthState(globalIndex, state.toParamsArray())
+                }
             } else {
+                val hadFelucca = PadFeluccaSessionStore.hasFelucca(globalIndex)
+                PadFeluccaSessionStore.clearPad(globalIndex)
                 SynthEngine.setPadSynthEnabled(globalIndex, false)
+                if (hadFelucca) {
+                    _uiState.update { state ->
+                        val names = state.synthPresetNames.toMutableList()
+                        names[globalIndex] = ""
+                        state.copy(synthPresetNames = names)
+                    }
+                }
             }
         }
         publishPad(globalIndex)
@@ -685,6 +725,7 @@ class PadsViewModel :
                 showToast("Could not load: ${preset.name}")
                 return
             }
+        PadFeluccaSessionStore.clearPad(globalIndex)
         PadSynthSessionStore.setPadState(globalIndex, synthState)
         val existing = PadSessionStore.snapshot().getOrNull(globalIndex) ?: PadSettings()
         PadSessionStore.setPad(globalIndex, existing.copy(synthPresetName = preset.name))
@@ -695,6 +736,35 @@ class PadsViewModel :
         }
         setPadParam(safePad, PadParamIds.SYNTH_MODE, 1f)
         showToast("Loaded: ${preset.name}")
+    }
+
+    /** Load and persist a Felucca engine preset onto this synth pad. */
+    fun loadPadFeluccaPreset(
+        padIndex: Int,
+        engine: FeluccaEngine,
+        presetIndex: Int,
+        presetName: String,
+    ): Boolean {
+        val safePad = padIndex.coerceIn(0, 15)
+        val globalIndex = _uiState.value.currentBank * 16 + safePad
+        val currentVol = _uiState.value.padParams.getOrElse(globalIndex) { PadParams() }.volume
+        val ok = PadFeluccaSessionStore.selectPreset(globalIndex, engine, presetIndex, outputGain = currentVol)
+        if (!ok) {
+            showToast("All 8 Felucca slots in use")
+            return false
+        }
+        SynthEngine.setPadSynthEnabled(globalIndex, false)
+        val label = "${engine.displayName}: ${presetName.ifBlank { "INIT" }}"
+        val existing = PadSessionStore.snapshot().getOrNull(globalIndex) ?: PadSettings()
+        PadSessionStore.setPad(globalIndex, existing.copy(synthPresetName = label))
+        _uiState.update { state ->
+            val names = state.synthPresetNames.toMutableList()
+            names[globalIndex] = label
+            state.copy(synthPresetNames = names)
+        }
+        setPadParam(safePad, PadParamIds.SYNTH_MODE, 1f)
+        showToast("Loaded: $label")
+        return true
     }
 
     /** Load and persist the actual Room preset snapshot for this synth pad by name. */

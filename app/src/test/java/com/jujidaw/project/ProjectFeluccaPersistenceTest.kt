@@ -48,6 +48,26 @@ class ProjectFeluccaPersistenceTest {
     }
 
     @Test
+    fun projectRoundTripsPadFeluccaStates() {
+        val project = Project(
+            name = "FeluccaPadDemo",
+            padFeluccaStates = mapOf(
+                3 to FeluccaTrackState(
+                    engine = FeluccaEngine.ANALOG,
+                    presetIndex = 2,
+                    presetName = "SUB PAD",
+                    params = mapOf(FeluccaParam.E4.nativeId to 0.62f),
+                ),
+            ),
+        )
+
+        val encoded = json.encodeToString(project)
+        val decoded = json.decodeFromString<Project>(encoded)
+
+        assertEquals(project.padFeluccaStates, decoded.padFeluccaStates)
+    }
+
+    @Test
     fun legacyProjectJsonWithoutFeluccaFieldsDefaultsToSubtractive() {
         val legacyJson = """{"name":"LegacySong","bpm":128.0}"""
         val decoded = json.decodeFromString<Project>(legacyJson)
@@ -55,6 +75,7 @@ class ProjectFeluccaPersistenceTest {
         assertEquals("LegacySong", decoded.name)
         assertTrue(decoded.trackInstruments.isEmpty())
         assertTrue(decoded.trackFeluccaStates.isEmpty())
+        assertTrue(decoded.padFeluccaStates.isEmpty())
     }
 
     @Test

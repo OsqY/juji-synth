@@ -156,6 +156,8 @@ data class Project(
     val trackInstruments: Map<Int, TrackInstrumentKind> = emptyMap(),
     /** Per-track Felucca engine, preset, and parameter overrides for tracks using [TrackInstrumentKind.FELUCCA]. */
     val trackFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
+    /** Per-pad Felucca engine, preset, and parameter overrides for synth pads (0..31). */
+    val padFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
 )
 
 /** Instrument host kind assigned to a mixer/timeline track (0..15). */

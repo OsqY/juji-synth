@@ -8,6 +8,7 @@ import com.jujidaw.model.ParamIds
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.NotePerformanceEventBus
+import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
@@ -493,7 +494,11 @@ class KeyboardViewModel : ViewModel() {
                 PadPerformanceEventBus.emitNoteOn(dest.padIndex, velocity, sampleTime = sampleTime)
             }
             is ResolvedNoteDestination.SynthPad -> {
-                SynthEngine.synthNoteOn(dest.padIndex, note, velocity / 127f)
+                if (PadFeluccaSessionStore.hasFelucca(dest.padIndex)) {
+                    PadFeluccaSessionStore.noteOn(dest.padIndex, note, velocity)
+                } else {
+                    SynthEngine.synthNoteOn(dest.padIndex, note, velocity / 127f)
+                }
                 NotePerformanceEventBus.emitNoteOn(note, velocity, dest.padIndex % 16, padIndex = dest.padIndex, sampleTime = sampleTime)
             }
         }
@@ -532,7 +537,11 @@ class KeyboardViewModel : ViewModel() {
                 PadPerformanceEventBus.emitNoteOff(dest.padIndex, sampleTime = sampleTime)
             }
             is ResolvedNoteDestination.SynthPad -> {
-                SynthEngine.synthNoteOff(dest.padIndex, note)
+                if (PadFeluccaSessionStore.hasFelucca(dest.padIndex)) {
+                    PadFeluccaSessionStore.noteOff(dest.padIndex, note)
+                } else {
+                    SynthEngine.synthNoteOff(dest.padIndex, note)
+                }
                 NotePerformanceEventBus.emitNoteOff(note, dest.padIndex % 16, padIndex = dest.padIndex, sampleTime = sampleTime)
             }
         }

@@ -22,6 +22,14 @@ class FeluccaController internal constructor(
     val isClosed: Boolean
         get() = closed.get()
 
+    val partIndex: Int
+        get() = if (closed.get()) -1 else native.partIndexForHandle(handle)
+
+    fun setOutputGain(gain: Float): Boolean {
+        if (closed.get() || !gain.isFinite()) return false
+        return native.setPartOutputGain(handle, gain.coerceIn(0f, 1f))
+    }
+
     fun bindTrack(trackIndex: Int): Boolean {
         if (closed.get() || trackIndex < 0) return false
         val ok = native.bindTrack(handle, trackIndex)
@@ -82,6 +90,16 @@ class FeluccaController internal constructor(
             val handle = native.acquirePart(trackIndex)
             if (handle == 0L) return null
             return FeluccaController(native, handle, trackIndex)
+        }
+
+        fun acquireDetached(
+            outputTrack: Int = 1,
+            native: FeluccaNative = FeluccaNativeBridge,
+        ): FeluccaController? {
+            if (!native.isAvailable || outputTrack < 0) return null
+            val handle = native.acquireDetachedPart(outputTrack)
+            if (handle == 0L) return null
+            return FeluccaController(native, handle, outputTrack)
         }
 
         fun loadDescriptors(native: FeluccaNative = FeluccaNativeBridge): List<FeluccaEngineDescriptor> {

@@ -127,6 +127,22 @@ Java_com_jujidaw_audio_felucca_FeluccaNativeBridge_nativeAcquirePart(
     return static_cast<jlong>(handle);
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_jujidaw_audio_felucca_FeluccaNativeBridge_nativeAcquireDetachedPart(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint trackIndex) {
+    const uint64_t handle = host().acquireDetachedPart(static_cast<int>(trackIndex));
+    if (handle != 0u) {
+        SynthEngine::getInstance().getAudioEngine().ensureTrackActive(static_cast<int>(trackIndex));
+    }
+    return static_cast<jlong>(handle);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_jujidaw_audio_felucca_FeluccaNativeBridge_nativePartIndexForHandle(
+    JNIEnv* /*env*/, jclass /*clazz*/, jlong handle) {
+    return static_cast<jint>(host().partIndexForHandle(static_cast<uint64_t>(handle)));
+}
+
 JNIEXPORT void JNICALL
 Java_com_jujidaw_audio_felucca_FeluccaNativeBridge_nativeReleasePart(
     JNIEnv* /*env*/, jclass /*clazz*/, jlong handle) {
@@ -162,6 +178,15 @@ Java_com_jujidaw_audio_felucca_FeluccaNativeBridge_nativeSetParam(
     JNIEnv* /*env*/, jclass /*clazz*/, jlong handle, jint paramId, jfloat normalized) {
     return static_cast<jboolean>(
         host().setParam(static_cast<uint64_t>(handle), static_cast<int>(paramId), static_cast<float>(normalized))
+            ? JNI_TRUE
+            : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_felucca_FeluccaNativeBridge_nativeSetPartOutputGain(
+    JNIEnv* /*env*/, jclass /*clazz*/, jlong handle, jfloat gain) {
+    return static_cast<jboolean>(
+        host().setPartOutputGain(static_cast<uint64_t>(handle), static_cast<float>(gain))
             ? JNI_TRUE
             : JNI_FALSE);
 }

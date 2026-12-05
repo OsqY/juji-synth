@@ -69,10 +69,11 @@ void SamplerInstrument::processToTracks(float* outputs, int trackCount) {
             // active voice; checking only isActive() left new synth-pad notes
             // permanently silent.
             if (padSynth && padSynth->needsProcessing()) {
+                const float padVol = pads_[p].volume.load(std::memory_order_acquire);
                 std::array<float, AudioEngine::MAX_TRACKS> padOutputs{};
                 padSynth->processToTracks(padOutputs.data(), trackCount);
                 for (int track = 0; track < trackCount; ++track) {
-                    outputs[track] += padOutputs[track] * masterVolume_;
+                    outputs[track] += padOutputs[track] * padVol * masterVolume_;
                 }
                 active++;
             }
@@ -87,12 +88,14 @@ void SamplerInstrument::noteOn(int midiNote, int velocity) {
 
     const auto& pad = pads_[padIndex];
 
-    // Synth-pad mode: forward to the per-pad synth via AudioEngine pool.
+    // Synth-pad mode: forward to the pad's leased Felucca part or Juji per-pad synth.
     if (pad.synthMode.load(std::memory_order_acquire)) {
         if (audioEngine_) {
-            auto* padSynth = audioEngine_->getPadSynth(padIndex);
-            if (padSynth) {
-                int targetNote = pad.synthRootNote + (midiNote - padIndex);
+            const int targetNote = pad.synthRootNote + (midiNote - padIndex);
+            const int fPart = pad.feluccaPart.load(std::memory_order_acquire);
+            if (fPart >= 0) {
+                audioEngine_->getFelucca().noteOnPart(fPart, targetNote, velocity, 1);
+            } else if (auto* padSynth = audioEngine_->getPadSynth(padIndex)) {
                 padSynth->noteOnForTrack(targetNote, velocity, 1);
             }
         }
@@ -108,7 +111,7 @@ void SamplerInstrument::noteOn(int midiNote, int velocity) {
     auto& voice = voices_[voiceIdx];
     voice.pitch = pad.pitch;
     voice.pan = pad.pan;
-    voice.volume = pad.volume;
+    voice.volume = pad.volume.load(std::memory_order_acquire);
     voice.attack = pad.attack;
     voice.release = pad.release;
     voice.reverse = pad.reverse;
@@ -122,6 +125,18 @@ void SamplerInstrument::noteOn(int midiNote, int velocity) {
 }
 
 void SamplerInstrument::noteOff(int midiNote) {
+    int padIndex = padIndexFromNote(midiNote);
+    if (padIndex >= 0 && padIndex < NUM_PADS && audioEngine_ &&
+        pads_[padIndex].synthMode.load(std::memory_order_acquire)) {
+        const int targetNote = pads_[padIndex].synthRootNote + (midiNote - padIndex);
+        const int fPart = pads_[padIndex].feluccaPart.load(std::memory_order_acquire);
+        if (fPart >= 0) {
+            audioEngine_->getFelucca().noteOffPart(fPart, targetNote);
+        } else if (auto* padSynth = audioEngine_->getExistingPadSynth(padIndex)) {
+            padSynth->noteOffForTrack(targetNote, 1);
+        }
+        return;
+    }
     for (auto& voice : voices_) {
         if (voice.isActive() && voice.note == midiNote) {
             voice.stop();
@@ -145,7 +160,14 @@ void SamplerInstrument::releasePadInternal(int padIndex, int trackIndex, bool fr
     if (globalPadIndex < 0 || globalPadIndex >= NUM_PADS) return;
     int note = globalPadIndex;
     if (audioEngine_ && pads_[globalPadIndex].synthMode.load(std::memory_order_acquire)) {
-        if (auto* padSynth = audioEngine_->getExistingPadSynth(globalPadIndex)) {
+        const int fPart = pads_[globalPadIndex].feluccaPart.load(std::memory_order_acquire);
+        if (fPart >= 0) {
+            if (fromAudioThread) {
+                audioEngine_->getFelucca().noteOffFromAudioThread(fPart, pads_[globalPadIndex].synthRootNote);
+            } else {
+                audioEngine_->getFelucca().noteOffPart(fPart, pads_[globalPadIndex].synthRootNote);
+            }
+        } else if (auto* padSynth = audioEngine_->getExistingPadSynth(globalPadIndex)) {
             if (fromAudioThread) {
                 padSynth->noteOffFromAudioThread(pads_[globalPadIndex].synthRootNote, trackIndex, triggerId);
             } else {
@@ -227,8 +249,19 @@ void SamplerInstrument::clearPad(int index) {
     if (index >= 0 && index < NUM_PADS) {
         std::lock_guard<std::mutex> lock(bufferMutex_);
         pads_[index].synthMode.store(false, std::memory_order_release);
+        pads_[index].feluccaPart.store(-1, std::memory_order_release);
         replacePadBufferLocked(index, nullptr, true);
     }
+}
+
+void SamplerInstrument::setPadFeluccaPart(int padIndex, int partIndex) {
+    if (padIndex < 0 || padIndex >= NUM_PADS) return;
+    pads_[padIndex].feluccaPart.store(partIndex >= 0 ? partIndex : -1, std::memory_order_release);
+}
+
+int SamplerInstrument::getPadFeluccaPart(int padIndex) const {
+    if (padIndex < 0 || padIndex >= NUM_PADS) return -1;
+    return pads_[padIndex].feluccaPart.load(std::memory_order_acquire);
 }
 
 bool SamplerInstrument::timeStretchPad(int padIndex, double tempoChangePercent,
@@ -292,6 +325,7 @@ void SamplerInstrument::chopSample(int sourcePad, int startPad, int numSlices) {
     for (int i = 0; i < static_cast<int>(slicedBuffers.size()); i++) {
         const int destPad = startPad + i;
         pads_[destPad].synthMode.store(false, std::memory_order_release);
+        pads_[destPad].feluccaPart.store(-1, std::memory_order_release);
         replacePadBufferLocked(destPad, std::move(slicedBuffers[i]), true);
     }
 }
@@ -325,7 +359,16 @@ void SamplerInstrument::triggerPadInternal(int padIndex, int velocity, bool from
     const auto& pad = pads_[padIndex];
     if (pad.synthMode.load(std::memory_order_acquire)) {
         if (audioEngine_) {
-            if (auto* padSynth = audioEngine_->getExistingPadSynth(padIndex)) {
+            const int fPart = pad.feluccaPart.load(std::memory_order_acquire);
+            if (fPart >= 0) {
+                if (fromAudioThread) {
+                    audioEngine_->getFelucca().noteOnFromAudioThread(
+                        fPart, pad.synthRootNote, velocity, trackIndex);
+                } else {
+                    audioEngine_->getFelucca().noteOnPart(
+                        fPart, pad.synthRootNote, velocity, trackIndex);
+                }
+            } else if (auto* padSynth = audioEngine_->getExistingPadSynth(padIndex)) {
                 if (fromAudioThread) {
                     padSynth->noteOnFromAudioThread(pad.synthRootNote, velocity, trackIndex, triggerId);
                 } else {
@@ -344,7 +387,7 @@ void SamplerInstrument::triggerPadInternal(int padIndex, int velocity, bool from
     auto& voice = voices_[voiceIdx];
     voice.pitch = pad.pitch;
     voice.pan = pad.pan;
-    voice.volume = pad.volume;
+    voice.volume = pad.volume.load(std::memory_order_acquire);
     voice.attack = pad.attack;
     voice.release = pad.release;
     voice.reverse = pad.reverse;

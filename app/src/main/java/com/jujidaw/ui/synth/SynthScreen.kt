@@ -52,12 +52,18 @@ import com.jujidaw.midi.MidiController
 import com.jujidaw.model.MidiLearnMode
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
+import com.jujidaw.project.PadFeluccaSessionStore
+import com.jujidaw.project.PadSelectionStore
+import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.PadSettings
 import com.jujidaw.project.TrackInstrumentKind
 import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.create.buildFeluccaCatalogue
+import com.jujidaw.ui.felucca.FeluccaDeviceStore
 import com.jujidaw.ui.felucca.FeluccaDeviceView
+import com.jujidaw.ui.pads.PadParamIds
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.CaptionSmall
 import com.jujidaw.ui.theme.LabelSmall
@@ -88,6 +94,7 @@ fun SynthScreen(
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
     val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
+    val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
@@ -99,12 +106,21 @@ fun SynthScreen(
         if (isTrackTarget) {
             trackInstruments[uiState.selectedTrack] ?: TrackInstrumentKind.SUBTRACTIVE
         } else {
-            TrackInstrumentKind.SUBTRACTIVE
+            if (padFeluccaStates.containsKey(uiState.selectedPadIndex)) {
+                TrackInstrumentKind.FELUCCA
+            } else {
+                TrackInstrumentKind.SUBTRACTIVE
+            }
         }
-    val isFelucca = isTrackTarget && activeInstrument == TrackInstrumentKind.FELUCCA
-    val activeFeluccaState = if (isFelucca) trackFeluccaStates[uiState.selectedTrack] else null
+    val isFelucca = activeInstrument == TrackInstrumentKind.FELUCCA
+    val activeFeluccaState =
+        when {
+            !isFelucca -> null
+            isTrackTarget -> trackFeluccaStates[uiState.selectedTrack]
+            else -> padFeluccaStates[uiState.selectedPadIndex]
+        }
 
-    LaunchedEffect(uiState.selectedTrack, isFelucca) {
+    LaunchedEffect(uiState.selectedTrack, uiState.selectedPadIndex, isFelucca) {
         feluccaLearnMode = false
     }
 
@@ -147,7 +163,13 @@ fun SynthScreen(
         }
     }
 
-    val learnMode = if (isFelucca) feluccaLearnMode else uiState.midiLearnState.mode != MidiLearnMode.IDLE
+    val feluccaSupportsMidiLearn = isTrackTarget
+    val learnMode =
+        if (isFelucca) {
+            feluccaLearnMode && feluccaSupportsMidiLearn
+        } else {
+            uiState.midiLearnState.mode != MidiLearnMode.IDLE
+        }
     val selectedParamId = uiState.midiLearnState.selectedParamId
     val targetLabel =
         if (isTrackTarget) {
@@ -191,7 +213,8 @@ fun SynthScreen(
                             if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
                                 viewModel.clearMidiLearn()
                             }
-                            feluccaLearnMode = !feluccaLearnMode
+                            feluccaLearnMode =
+                                if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
                         } else {
                             feluccaLearnMode = false
                             viewModel.toggleMidiLearn()
@@ -297,8 +320,9 @@ fun SynthScreen(
 
             if (isFelucca) {
                 FeluccaDeviceView(
-                    trackIndex = uiState.selectedTrack,
-                    midiLearnMode = feluccaLearnMode,
+                    trackIndex = if (isTrackTarget) uiState.selectedTrack else uiState.selectedPadIndex,
+                    store = if (isTrackTarget) FeluccaDeviceStore.Session else FeluccaDeviceStore.Pads,
+                    midiLearnMode = if (isTrackTarget) feluccaLearnMode else false,
                     onMidiLearnModeChange = { feluccaLearnMode = it },
                     modifier =
                         Modifier
@@ -421,32 +445,57 @@ fun SynthScreen(
                 onDeleteUserPreset = viewModel::deleteUserPreset,
                 onRequestSavePreset = if (isFelucca) null else { { viewModel.showSaveDialog(true) } },
                 onDismiss = { viewModel.showPresetBrowser(false) },
-                feluccaItems = if (isTrackTarget) feluccaCatalogueItems else emptyList(),
+                feluccaItems = feluccaCatalogueItems,
                 activeFeluccaEngine = activeFeluccaState?.engine,
                 activeFeluccaPresetIndex = activeFeluccaState?.presetIndex ?: -1,
-                onSelectFeluccaItem =
+                onSelectFeluccaItem = { item ->
+                    viewModel.releaseAllPreviewNotes()
                     if (isTrackTarget) {
-                        { item ->
-                            viewModel.releaseAllPreviewNotes()
-                            val acquired =
-                                FeluccaTrackSessionStore.setTrackInstrument(
-                                    uiState.selectedTrack,
-                                    TrackInstrumentKind.FELUCCA,
-                                )
-                            if (acquired) {
-                                FeluccaTrackSessionStore.selectEngine(
-                                    uiState.selectedTrack,
-                                    item.engine,
-                                    item.presetIndex,
-                                )
-                                ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
-                            } else {
-                                Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
-                            }
+                        val acquired =
+                            FeluccaTrackSessionStore.setTrackInstrument(
+                                uiState.selectedTrack,
+                                TrackInstrumentKind.FELUCCA,
+                            )
+                        if (acquired) {
+                            FeluccaTrackSessionStore.selectEngine(
+                                uiState.selectedTrack,
+                                item.engine,
+                                item.presetIndex,
+                            )
+                            ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
+                        } else {
+                            Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
                         }
                     } else {
-                        null
-                    },
+                        val padIdx = uiState.selectedPadIndex
+                        val existing = PadSessionStore.snapshot().getOrNull(padIdx) ?: PadSettings()
+                        val acquired =
+                            PadFeluccaSessionStore.selectPreset(
+                                padIndex = padIdx,
+                                engine = item.engine,
+                                presetIndex = item.presetIndex,
+                                outputGain = existing.params.volume,
+                            )
+                        if (acquired) {
+                            if (SynthEngine.isLoaded) {
+                                SynthEngine.setPadSynthEnabled(padIdx, false)
+                                SynthEngine.setPadParam(padIdx, PadParamIds.SYNTH_MODE, 1f)
+                            }
+                            val label = "${item.engine.displayName}: ${item.name.ifBlank { "INIT" }}"
+                            PadSessionStore.setPad(
+                                padIdx,
+                                existing.copy(
+                                    synthPresetName = label,
+                                    params = existing.params.copy(synthMode = true),
+                                ),
+                            )
+                            PadSelectionStore.select(padIdx)
+                            ActiveTrackStore.onSynthPadSelected()
+                        } else {
+                            Toast.makeText(context, "All 8 Felucca slots in use", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
             )
 
             if (uiState.showSaveDialog) {

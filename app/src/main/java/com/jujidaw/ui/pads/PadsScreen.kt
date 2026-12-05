@@ -75,12 +75,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.ui.components.SootConfirmDialog
 import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootSegmentedControl
 import com.jujidaw.ui.components.SootToggle
 import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.create.SoundCatalogueHost
+import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.keyboard.padVisualIntensityFromNormalizedY
 import com.jujidaw.ui.theme.BodyMedium
 import com.jujidaw.ui.theme.BorderFocus
@@ -113,14 +115,16 @@ fun PadsScreen(
     modifier: Modifier = Modifier,
     viewModel: PadsViewModel = viewModel(),
     onOpenPadCatalogue: ((Int) -> Unit)? = null,
+    onOpenPadShape: ((Int) -> Unit)? = null,
 ) {
     val colors = SootTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
+    val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showEditTools by rememberSaveable { mutableStateOf(false) }
     var showPadCatalogue by rememberSaveable { mutableStateOf(false) }
-    var catalogueCategory by rememberSaveable { mutableStateOf("Drums") }
+    var catalogueCategory by rememberSaveable { mutableStateOf("All") }
     var pendingImportUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var showChopConfirm by rememberSaveable { mutableStateOf(false) }
     var chopSliceCount by rememberSaveable { mutableIntStateOf(16) }
@@ -211,6 +215,7 @@ fun PadsScreen(
                     padNames = state.padNames,
                     padLoaded = state.padLoaded,
                     padParams = state.padParams,
+                    padFeluccaIds = padFeluccaStates.keys,
                     synthPresetNames = state.synthPresetNames,
                     currentBank = state.currentBank,
                     onPadDown = viewModel::onPadDown,
@@ -221,10 +226,17 @@ fun PadsScreen(
         }
 
         if (onOpenPadCatalogue == null) {
+            val feluccaCatalogueItems =
+                remember {
+                    buildFeluccaCatalogue(PadFeluccaSessionStore.descriptors())
+                }
+            val activePadFelucca = padFeluccaStates[globalSelectedPad]
             SoundCatalogueHost(
                 visible = showPadCatalogue,
                 presets = presets,
-                activePresetName = state.synthPresetNames.getOrElse(globalSelectedPad) { "" }.ifBlank { "Default" },
+                activePresetName =
+                    activePadFelucca?.let { "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}" }
+                        ?: state.synthPresetNames.getOrElse(globalSelectedPad) { "" }.ifBlank { "Default" },
                 selectedCategory = catalogueCategory,
                 targetLabel = "Pad $selectedBankLabel${state.selectedPad + 1}",
                 onSelectCategory = { catalogueCategory = it },
@@ -235,6 +247,14 @@ fun PadsScreen(
                 onDeleteUserPreset = null,
                 onRequestSavePreset = null,
                 onDismiss = { showPadCatalogue = false },
+                feluccaItems = feluccaCatalogueItems,
+                activeFeluccaEngine = activePadFelucca?.engine,
+                activeFeluccaPresetIndex = activePadFelucca?.presetIndex ?: -1,
+                onSelectFeluccaItem = { item ->
+                    if (viewModel.loadPadFeluccaPreset(state.selectedPad, item.engine, item.presetIndex, item.name)) {
+                        showPadCatalogue = false
+                    }
+                },
             )
         }
     }
@@ -350,9 +370,19 @@ fun PadsScreen(
                     if (onOpenPadCatalogue != null) {
                         onOpenPadCatalogue(globalSelectedPad)
                     } else {
+                        catalogueCategory = "All"
                         showPadCatalogue = true
                     }
                 },
+                onOpenShape =
+                    if (onOpenPadShape != null) {
+                        {
+                            viewModel.dismissEditSheet()
+                            onOpenPadShape(globalSelectedPad)
+                        }
+                    } else {
+                        null
+                    },
                 onClearPad = { showClearPadConfirm = true },
             )
         }
@@ -590,6 +620,7 @@ private fun PadsGrid(
     padNames: List<String>,
     padLoaded: List<Boolean>,
     padParams: List<PadParams>,
+    padFeluccaIds: Set<Int>,
     synthPresetNames: List<String>,
     currentBank: Int,
     onPadDown: (Int, Float) -> Unit,
@@ -630,6 +661,7 @@ private fun PadsGrid(
                         }
                     val badgeText =
                         when {
+                            isSynth && globalIndex in padFeluccaIds -> "FEL"
                             isSynth -> "SYN"
                             isSampleLoaded -> "WAV"
                             else -> null
@@ -858,6 +890,7 @@ private fun PadEditSheet(
     onSliceEndChange: (Int, Float) -> Unit,
     onChokeGroupChange: (Int, Int) -> Unit,
     onBrowseCatalogue: () -> Unit,
+    onOpenShape: (() -> Unit)?,
     onClearPad: () -> Unit,
 ) {
     val colors = SootTheme.colors
@@ -915,7 +948,7 @@ private fun PadEditSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Browse 54+ factory & user presets",
+                        text = "Browse Juji & Felucca synth sounds",
                         style = CaptionSmall,
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -923,81 +956,137 @@ private fun PadEditSheet(
                 }
                 Text("Browse", style = LabelSmall, color = colors.amber)
             }
+
+            if (onOpenShape != null) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = TouchTargetMin)
+                            .clip(PadTileShape)
+                            .background(colors.soot0)
+                            .border(BorderHairline, colors.hairline, PadTileShape)
+                            .clickable(role = Role.Button, onClick = onOpenShape)
+                            .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                            .testTag("pad-edit-open-shape"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        tint = colors.signalTeal,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Edit in Shape",
+                            style = BodyMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "Adjust synth knobs & parameters",
+                            style = CaptionSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    Text("Shape", style = LabelSmall, color = colors.signalTeal)
+                }
+            }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+        if (params.synthMode) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.Center,
             ) {
-                SootDial(
-                    value = ((params.pitch + 24f) / 48f).coerceIn(0f, 1f),
-                    onValueChange = { onParamChange(padIndex, PadParamIds.PITCH, it * 48f - 24f) },
-                    label = "Tune",
-                    valueText = String.format(Locale.US, "%.1f", params.pitch),
-                    defaultValue = 0.5f,
-                    accentColor = colors.amber,
-                )
                 SootDial(
                     value = params.volume.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.VOLUME, it) },
                     label = "Volume",
                     valueText = "${(params.volume.coerceIn(0f, 1f) * 100f).toInt()}%",
-                    defaultValue = 0.85f,
-                    accentColor = colors.amber,
-                )
-                SootDial(
-                    value = ((params.pan + 1f) / 2f).coerceIn(0f, 1f),
-                    onValueChange = { onParamChange(padIndex, PadParamIds.PAN, it * 2f - 1f) },
-                    label = "Pan",
-                    valueText = "${(params.pan * 100f).toInt()}",
-                    defaultValue = 0.5f,
-                    accentColor = colors.signalTeal,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                SootDial(
-                    value = params.attack.coerceIn(0f, 1f),
-                    onValueChange = { onParamChange(padIndex, PadParamIds.ATTACK, it) },
-                    label = "Attack",
-                    valueText = String.format(Locale.US, "%.2f", params.attack),
-                    defaultValue = 0.01f,
-                    accentColor = colors.amber,
-                )
-                SootDial(
-                    value = params.release.coerceIn(0f, 1f),
-                    onValueChange = { onParamChange(padIndex, PadParamIds.RELEASE, it) },
-                    label = "Release",
-                    valueText = String.format(Locale.US, "%.2f", params.release),
-                    defaultValue = 0.25f,
-                    accentColor = colors.amber,
-                )
-                SootDial(
-                    value = params.filterCutoff.coerceIn(0f, 1f),
-                    onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_CUTOFF, it) },
-                    label = "Filter",
-                    valueText = "${(params.filterCutoff.coerceIn(0f, 1f) * 100f).toInt()}%",
                     defaultValue = 1f,
-                    accentColor = colors.signalTeal,
+                    accentColor = colors.amber,
+                    modifier = Modifier.testTag("pad-edit-synth-volume"),
                 )
             }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    SootDial(
+                        value = ((params.pitch + 24f) / 48f).coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.PITCH, it * 48f - 24f) },
+                        label = "Tune",
+                        valueText = String.format(Locale.US, "%.1f", params.pitch),
+                        defaultValue = 0.5f,
+                        accentColor = colors.amber,
+                    )
+                    SootDial(
+                        value = params.volume.coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.VOLUME, it) },
+                        label = "Volume",
+                        valueText = "${(params.volume.coerceIn(0f, 1f) * 100f).toInt()}%",
+                        defaultValue = 0.85f,
+                        accentColor = colors.amber,
+                    )
+                    SootDial(
+                        value = ((params.pan + 1f) / 2f).coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.PAN, it * 2f - 1f) },
+                        label = "Pan",
+                        valueText = "${(params.pan * 100f).toInt()}",
+                        defaultValue = 0.5f,
+                        accentColor = colors.signalTeal,
+                    )
+                }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                SootDial(
-                    value = params.filterResonance.coerceIn(0f, 1f),
-                    onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_RESONANCE, it) },
-                    label = "Resonance",
-                    valueText = "${(params.filterResonance.coerceIn(0f, 1f) * 100f).toInt()}%",
-                    defaultValue = 0f,
-                    accentColor = colors.signalTeal,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    SootDial(
+                        value = params.attack.coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.ATTACK, it) },
+                        label = "Attack",
+                        valueText = String.format(Locale.US, "%.2f", params.attack),
+                        defaultValue = 0.01f,
+                        accentColor = colors.amber,
+                    )
+                    SootDial(
+                        value = params.release.coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.RELEASE, it) },
+                        label = "Release",
+                        valueText = String.format(Locale.US, "%.2f", params.release),
+                        defaultValue = 0.25f,
+                        accentColor = colors.amber,
+                    )
+                    SootDial(
+                        value = params.filterCutoff.coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_CUTOFF, it) },
+                        label = "Filter",
+                        valueText = "${(params.filterCutoff.coerceIn(0f, 1f) * 100f).toInt()}%",
+                        defaultValue = 1f,
+                        accentColor = colors.signalTeal,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    SootDial(
+                        value = params.filterResonance.coerceIn(0f, 1f),
+                        onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_RESONANCE, it) },
+                        label = "Resonance",
+                        valueText = "${(params.filterResonance.coerceIn(0f, 1f) * 100f).toInt()}%",
+                        defaultValue = 0f,
+                        accentColor = colors.signalTeal,
+                    )
+                }
             }
         }
 

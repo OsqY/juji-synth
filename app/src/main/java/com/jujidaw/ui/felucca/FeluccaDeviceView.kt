@@ -99,9 +99,14 @@ private val FTYPE_FALLBACK_OPTIONS = listOf("LP", "BP", "HP")
 fun FeluccaDeviceView(
     trackIndex: Int,
     modifier: Modifier = Modifier,
+    store: FeluccaDeviceStore = FeluccaDeviceStore.Session,
     midiLearnMode: Boolean = false,
     onMidiLearnModeChange: ((Boolean) -> Unit)? = null,
-    viewModel: FeluccaDeviceViewModel = viewModel(factory = FeluccaDeviceViewModel.factory(trackIndex)),
+    viewModel: FeluccaDeviceViewModel =
+        viewModel(
+            key = if (store === FeluccaDeviceStore.Pads) "felucca-pad" else "felucca-track",
+            factory = FeluccaDeviceViewModel.factory(trackIndex, store),
+        ),
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -109,7 +114,7 @@ fun FeluccaDeviceView(
         (context.applicationContext as? JujiDawApp)?.midiRouter
     }
 
-    LaunchedEffect(trackIndex) {
+    LaunchedEffect(trackIndex, viewModel) {
         if (midiRouter?.learnTarget is MidiTarget.FeluccaParamTarget) {
             midiRouter.stopLearn()
         }
@@ -146,9 +151,10 @@ fun FeluccaDeviceView(
 
     val latestViewModel by rememberUpdatedState(viewModel)
     val latestTrackIndex by rememberUpdatedState(trackIndex)
-    DisposableEffect(midiRouter) {
+    val midiLearnEnabled = store.supportsMidiLearn
+    DisposableEffect(midiRouter, midiLearnEnabled) {
         val router = midiRouter
-        if (router != null) {
+        if (midiLearnEnabled && router != null) {
             val previousCallback = router.onLearnCaptured
             router.onLearnCaptured = { ccNumber, target, value ->
                 if (target is MidiTarget.FeluccaParamTarget && target.track == latestTrackIndex) {
@@ -186,8 +192,10 @@ fun FeluccaDeviceView(
         onSetParam = viewModel::setParam,
         onSetParamRaw = viewModel::setParamRaw,
         onSelectParamForLearn = { param ->
-            viewModel.selectParamForLearn(param)
-            midiRouter?.startLearn(MidiTarget.FeluccaParamTarget(trackIndex, param.nativeId))
+            if (midiLearnEnabled) {
+                viewModel.selectParamForLearn(param)
+                midiRouter?.startLearn(MidiTarget.FeluccaParamTarget(trackIndex, param.nativeId))
+            }
         },
         modifier = modifier,
     )

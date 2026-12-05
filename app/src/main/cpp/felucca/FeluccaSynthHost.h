@@ -57,14 +57,22 @@ public:
     // ---- Producer lease & control API (UI / MIDI threads) ----
     /** Acquire a part bound to `trackIndex` (0..kMaxTracks-1). Returns 0 on failure. */
     uint64_t acquirePart(int trackIndex);
+    /** Acquire a part whose audio routes to `outputTrack` without claiming `trackToPart_[outputTrack]`. */
+    uint64_t acquireDetachedPart(int outputTrack = 1);
     void releasePart(uint64_t handle);
+    int partIndexForHandle(uint64_t handle) const;
     bool bindTrack(uint64_t handle, int trackIndex);
     bool selectEngine(uint64_t handle, int engineId);
     bool loadPreset(uint64_t handle, int presetIndex);
     bool setParam(uint64_t handle, int paramId, float normalizedValue);
+    bool setPartOutputGain(uint64_t handle, float gain);
     bool noteOn(uint64_t handle, int note, int velocity);
     bool noteOff(uint64_t handle, int note);
     bool allNotesOff(uint64_t handle, bool hard = false);
+    /** Producer-thread note trigger targeting an explicit part slot (e.g. a synth pad). */
+    bool noteOnPart(int part, int note, int velocity, int trackIndex = -1);
+    /** Producer-thread note release targeting an explicit part slot. */
+    bool noteOffPart(int part, int note);
 
     // ---- Diagnostics ----
     double getSampleRate() const noexcept { return sampleRate_.load(std::memory_order_acquire); }
@@ -149,6 +157,7 @@ private:
 
     struct ProducerPartState {
         bool leased = false;
+        bool trackBound = true;
         uint32_t generation = 1;
         int32_t trackIndex = -1;
         int32_t engineId = FE_ENGINE_ANALOG;
@@ -160,6 +169,7 @@ private:
         std::array<float, FE_CTL> blockCache{};
         int cachePos = FE_CTL;
         bool bankSounding = false;
+        bool trackBound = true;
         float prevSample = 0.0f;
         float currSample = 0.0f;
         double resamplePhase = 1.0;
@@ -169,6 +179,8 @@ private:
         int fadeRemaining = 0;
         int32_t trackIndex = -1;
     };
+
+    uint64_t acquirePartInternal(int trackIndex, bool trackBound);
 
     static BankVTable makeBankVTable(int32_t rate) noexcept;
     static constexpr float kOutputScale = 0.5f / 32768.0f;
@@ -199,6 +211,7 @@ private:
     SpscRing<Event, kEventQueueCapacity> eventRing_;
     std::array<std::array<std::atomic<float>, FE_P_COUNT>, kMaxParts> normalizedParams_{};
     std::array<std::atomic<uint32_t>, kMaxParts> paramDirtyMask_{};
+    std::array<std::atomic<float>, kMaxParts> partOutputGains_{};
     std::atomic<bool> pendingPanic_{false};
     std::atomic<bool> anySounding_{false};
 
