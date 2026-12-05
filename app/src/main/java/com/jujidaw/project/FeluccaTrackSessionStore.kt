@@ -23,6 +23,7 @@ class FeluccaTrackManager(
     private val onApplyPresetFx: (trackIndex: Int, fxSends: List<Int>) -> Unit = { _, _ -> },
     private val onClearPresetFx: (trackIndex: Int) -> Unit = { _ -> },
     private val onResetFxTracking: () -> Unit = {},
+    private val onTrackInstrumentsChanged: (Map<Int, TrackInstrumentKind>) -> Unit = {},
 ) {
     private val lock = Any()
     private val controllers = mutableMapOf<Int, FeluccaController>()
@@ -43,37 +44,46 @@ class FeluccaTrackManager(
     fun setTrackInstrument(trackIndex: Int, kind: TrackInstrumentKind): Boolean {
         if (trackIndex !in 0 until TRACK_COUNT) return false
         var shouldClearFx = false
+        var instrumentsSnapshot: Map<Int, TrackInstrumentKind> = emptyMap()
         val result = synchronized(lock) {
-            when (kind) {
-                TrackInstrumentKind.SUBTRACTIVE -> {
-                    val wasFelucca = controllers.remove(trackIndex)?.let {
-                        it.close()
+            val ok =
+                when (kind) {
+                    TrackInstrumentKind.SUBTRACTIVE -> {
+                        val wasFelucca = controllers.remove(trackIndex)?.let {
+                            it.close()
+                            true
+                        } == true || _trackInstruments.value[trackIndex] == TrackInstrumentKind.FELUCCA
+                        _trackInstruments.update { it - trackIndex }
+                        shouldClearFx = wasFelucca
                         true
-                    } == true || _trackInstruments.value[trackIndex] == TrackInstrumentKind.FELUCCA
-                    _trackInstruments.update { it - trackIndex }
-                    shouldClearFx = wasFelucca
-                    true
-                }
-                TrackInstrumentKind.FELUCCA -> {
-                    if (controllers.containsKey(trackIndex)) {
-                        _trackInstruments.update { it + (trackIndex to TrackInstrumentKind.FELUCCA) }
-                        return@synchronized true
                     }
-                    val controller = FeluccaController.acquire(trackIndex, native)
-                        ?: return@synchronized false
-                    controllers[trackIndex] = controller
-                    val existing = _trackStates.value[trackIndex]
-                    val state = existing ?: defaultStateForEngine(FeluccaEngine.ANALOG)
-                    applyStateToController(controller, state)
-                    _trackInstruments.update { it + (trackIndex to TrackInstrumentKind.FELUCCA) }
-                    _trackStates.update { it + (trackIndex to state) }
-                    true
+                    TrackInstrumentKind.FELUCCA -> {
+                        if (controllers.containsKey(trackIndex)) {
+                            _trackInstruments.update { it + (trackIndex to TrackInstrumentKind.FELUCCA) }
+                            true
+                        } else {
+                            val controller = FeluccaController.acquire(trackIndex, native)
+                            if (controller == null) {
+                                false
+                            } else {
+                                controllers[trackIndex] = controller
+                                val existing = _trackStates.value[trackIndex]
+                                val state = existing ?: defaultStateForEngine(FeluccaEngine.ANALOG)
+                                applyStateToController(controller, state)
+                                _trackInstruments.update { it + (trackIndex to TrackInstrumentKind.FELUCCA) }
+                                _trackStates.update { it + (trackIndex to state) }
+                                true
+                            }
+                        }
+                    }
                 }
-            }
+            instrumentsSnapshot = _trackInstruments.value
+            ok
         }
         if (shouldClearFx) {
             onClearPresetFx(trackIndex)
         }
+        onTrackInstrumentsChanged(instrumentsSnapshot)
         return result
     }
 
@@ -206,6 +216,7 @@ class FeluccaTrackManager(
             _trackInstruments.value = nextInstruments
             _trackStates.value = nextStates
         }
+        onTrackInstrumentsChanged(snapshotInstruments())
     }
 
     fun clear() {
@@ -215,6 +226,7 @@ class FeluccaTrackManager(
             _trackInstruments.value = emptyMap()
             _trackStates.value = emptyMap()
         }
+        onTrackInstrumentsChanged(emptyMap())
     }
 
     private fun defaultStateForEngine(engine: FeluccaEngine): FeluccaTrackState {
@@ -248,10 +260,11 @@ class FeluccaTrackManager(
 
 /** Process-wide Felucca track session store backed by [FeluccaNativeBridge]. */
 object FeluccaTrackSessionStore {
-    private val manager = FeluccaTrackManager(
+    internal val manager: FeluccaTrackManager = FeluccaTrackManager(
         onApplyPresetFx = { trackIndex, fxSends -> FeluccaPresetFxMapper.apply(trackIndex, fxSends) },
         onClearPresetFx = { trackIndex -> FeluccaPresetFxMapper.clearTrack(trackIndex) },
         onResetFxTracking = { FeluccaPresetFxMapper.resetTracking() },
+        onTrackInstrumentsChanged = { instruments -> TrackInstrumentRegistry.syncFromFelucca(instruments) },
     )
 
     val trackInstruments: StateFlow<Map<Int, TrackInstrumentKind>> get() = manager.trackInstruments

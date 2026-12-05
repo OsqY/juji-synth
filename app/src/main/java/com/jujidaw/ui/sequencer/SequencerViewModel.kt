@@ -13,11 +13,11 @@ import com.jujidaw.model.TimeSignature
 import com.jujidaw.model.TransportPosition
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.AutomationPoint
-import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PatternSelectionStore
 import com.jujidaw.project.ProjectAutosave
 import com.jujidaw.project.ProjectSessionEpoch
-import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.project.TrackSoundSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -449,12 +449,13 @@ class SequencerViewModel(
         val safeNote = note.coerceIn(0, 127)
         val safeVel = velocity.coerceIn(1, 127)
         viewModelScope.launch {
-            if (FeluccaTrackSessionStore.instrumentForTrack(safeTrack) == TrackInstrumentKind.FELUCCA) {
-                FeluccaTrackSessionStore.noteOn(safeTrack, safeNote, safeVel)
+            val capturedSource = TrackInstrumentRegistry.sourceForTrack(safeTrack)
+            if (capturedSource !is TrackSoundSource.Subtractive) {
+                TrackInstrumentRegistry.noteOn(safeTrack, safeNote, safeVel)
                 try {
                     delay(180L)
                 } finally {
-                    FeluccaTrackSessionStore.noteOff(safeTrack, safeNote)
+                    TrackInstrumentRegistry.noteOffForSource(safeTrack, capturedSource, safeNote)
                 }
             } else {
                 if (safeTrack == 0) SynthEngine.noteOn(safeNote, safeVel)

@@ -42,17 +42,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        when (val result = (application as JujiDawApp).ensureAudioEngineStarted()) {
+        val app = application as JujiDawApp
+        when (val result = app.ensureAudioEngineStarted()) {
             is AudioEngineManager.StartResult.Success -> Unit
             is AudioEngineManager.StartResult.Failure ->
                 Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
         }
+        app.midiController.startScanning()
     }
 
     override fun onStop() {
         super.onStop()
         // Auto-save the current project when the app goes to background.
         val app = application as JujiDawApp
+        app.midiController.stopScanning()
         JujiDawApp.instance.applicationScope.launch {
             ProjectAutosave.autoSave(
                 app, app.transportController,

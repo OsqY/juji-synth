@@ -3,6 +3,7 @@ package com.jujidaw.midi
 import android.media.midi.MidiDeviceService
 import android.media.midi.MidiReceiver
 import android.util.Log
+import com.jujidaw.JujiDawApp
 
 /**
  * MIDI device service for Android's MIDI framework.
@@ -30,17 +31,8 @@ class MidiDeviceService : MidiDeviceService() {
     }
 
     private fun handleMidiMessage(msg: ByteArray?, offset: Int, count: Int) {
-        if (msg == null || count < 2) return
-
-        val status = msg[offset].toInt() and 0xFF
-        val command = status and 0xF0
-
-        when (command) {
-            0x90, 0x80 -> {
-                // Note on/off forwarded via JNI
-                // Uses MidiController companion handler
-            }
-        }
+        val app = applicationContext as? JujiDawApp ?: return
+        app.midiController.handleIncomingMessage(msg, offset, count)
     }
 
     companion object {

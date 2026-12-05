@@ -20,9 +20,11 @@ import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadSynthSessionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.ProjectSessionEpoch
-import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.project.TrackSynthSessionStore
 import com.jujidaw.ui.pads.PadParamIds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,6 +93,12 @@ class SynthViewModel(
         data class PadSynth(val padIndex: Int) : ResolvedPreviewDestination
 
         data class FeluccaTrack(val trackIndex: Int) : ResolvedPreviewDestination
+
+        data class ModuleTrack(
+            val trackIndex: Int,
+            val moduleId: String,
+            val channel: Int,
+        ) : ResolvedPreviewDestination
 
         data class SubtractiveTrack(val trackIndex: Int) : ResolvedPreviewDestination
     }
@@ -352,6 +360,28 @@ class SynthViewModel(
             )
     }
 
+    /** Apply an incoming value captured by `MidiRouter` learn mode on the main thread without duplicating persistence. */
+    fun onMidiLearnCaptured(
+        ccNumber: Int,
+        paramId: Int,
+        value: Float,
+    ) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val currentState = _uiState.value
+            val learnState = currentState.midiLearnState
+            if (learnState.mode != MidiLearnMode.CONTROL_SELECTED || learnState.selectedParamId != paramId) {
+                return@launch
+            }
+            val updated = currentState.synthState.withParamValue(paramId, value) ?: return@launch
+            updateSynthState(updated)
+            _uiState.value =
+                _uiState.value.copy(
+                    midiLearnState = MidiLearnState(mode = MidiLearnMode.LEARN_ACTIVE, selectedParamId = null),
+                    toastMessage = "CC$ccNumber mapped",
+                )
+        }
+    }
+
     /** Persist a MIDI mapping and apply the incoming value. */
     fun confirmMidiLearn(
         ccNumber: Int,
@@ -441,6 +471,8 @@ class SynthViewModel(
                 }
             is ResolvedPreviewDestination.FeluccaTrack ->
                 FeluccaTrackSessionStore.noteOn(dest.trackIndex, clampedNote, clampedVel)
+            is ResolvedPreviewDestination.ModuleTrack ->
+                TrackInstrumentRegistry.noteOn(dest.trackIndex, clampedNote, clampedVel)
             is ResolvedPreviewDestination.SubtractiveTrack ->
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOn(clampedNote, clampedVel)
@@ -479,9 +511,12 @@ class SynthViewModel(
         val padIdx = state.selectedPadIndex
         return when {
             padIdx >= 0 -> ResolvedPreviewDestination.PadSynth(padIdx)
-            FeluccaTrackSessionStore.instrumentForTrack(state.selectedTrack) == TrackInstrumentKind.FELUCCA ->
-                ResolvedPreviewDestination.FeluccaTrack(state.selectedTrack)
-            else -> ResolvedPreviewDestination.SubtractiveTrack(state.selectedTrack)
+            else -> when (val source = TrackInstrumentRegistry.sourceForTrack(state.selectedTrack)) {
+                is TrackSoundSource.Felucca -> ResolvedPreviewDestination.FeluccaTrack(state.selectedTrack)
+                is TrackSoundSource.FirmwareModule ->
+                    ResolvedPreviewDestination.ModuleTrack(state.selectedTrack, source.moduleId, source.channel)
+                is TrackSoundSource.Subtractive -> ResolvedPreviewDestination.SubtractiveTrack(state.selectedTrack)
+            }
         }
     }
 
@@ -497,6 +532,7 @@ class SynthViewModel(
                     SynthEngine.synthNoteOff(dest.padIndex, note)
                 }
             is ResolvedPreviewDestination.FeluccaTrack -> FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
+            is ResolvedPreviewDestination.ModuleTrack -> TrackInstrumentRegistry.noteOff(dest.trackIndex, note)
             is ResolvedPreviewDestination.SubtractiveTrack ->
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOff(note)

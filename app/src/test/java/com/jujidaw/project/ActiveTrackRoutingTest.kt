@@ -44,6 +44,29 @@ class ActiveTrackRoutingTest {
     }
 
     @Test
+    fun firmwareModuleSourcesRouteActiveAndExplicitTracksWithChannel() {
+        val sources =
+            mapOf(
+                1 to TrackSoundSource.Felucca,
+                4 to TrackSoundSource.FirmwareModule(moduleId = "jiant", channel = 3),
+            )
+        val lookup: (Int) -> TrackSoundSource = { track -> sources[track] ?: TrackSoundSource.Subtractive }
+
+        assertEquals(
+            ResolvedNoteDestination.ModuleTrack(trackIndex = 4, moduleId = "jiant", channel = 3),
+            resolveNoteDestination(KeyboardTarget.Synth, activeTrack = 4, sourceForTrack = lookup),
+        )
+        assertEquals(
+            ResolvedNoteDestination.ModuleTrack(trackIndex = 4, moduleId = "jiant", channel = 3),
+            resolveNoteDestination(KeyboardTarget.Track(4), activeTrack = 0, sourceForTrack = lookup),
+        )
+        assertEquals(
+            ResolvedNoteDestination.FeluccaTrack(trackIndex = 1),
+            resolveNoteDestination(KeyboardTarget.Track(1), activeTrack = 4, sourceForTrack = lookup),
+        )
+    }
+
+    @Test
     fun padAndSamplerTargetsResolveDirectly() {
         val lookup: (Int) -> TrackInstrumentKind = { TrackInstrumentKind.FELUCCA }
 

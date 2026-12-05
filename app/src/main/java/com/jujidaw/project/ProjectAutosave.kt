@@ -87,6 +87,7 @@ object ProjectAutosave {
             pads = normalizePads(PadSessionStore.snapshot()),
             padSynthStates = PadSynthSessionStore.snapshot(),
             trackInstruments = feluccaInstruments,
+            trackSoundSources = TrackInstrumentRegistry.snapshotSources(),
             trackFeluccaStates = feluccaStates,
             padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
         )
@@ -122,7 +123,11 @@ object ProjectAutosave {
         applyMixerState(project.mixerState)
         JujiDawApp.instance.midiRouter.replaceMappings(project.midiMappings)
         applyTrackSynthStates(project.trackSynthStates)
-        FeluccaTrackSessionStore.restore(project.trackInstruments, project.trackFeluccaStates)
+        TrackInstrumentRegistry.restore(
+            sources = project.trackSoundSources,
+            legacyInstruments = project.trackInstruments,
+            feluccaStates = project.trackFeluccaStates,
+        )
         for (clip in project.arrangement.clips) {
             if (clip is AudioClip) {
                 val full = ProjectPathPolicy.audioFile(projectsBase, clip.audioFilePath)
@@ -205,7 +210,7 @@ object ProjectAutosave {
                     PadSynthSessionStore.clear()
                     TrackSynthSessionStore.clear()
                     MixerSessionStore.set(MixerState())
-                    FeluccaTrackSessionStore.clear()
+                    TrackInstrumentRegistry.clear()
                     PadFeluccaSessionStore.clear()
                     PadSelectionStore.select(0)
                     PatternSelectionStore.select(0)

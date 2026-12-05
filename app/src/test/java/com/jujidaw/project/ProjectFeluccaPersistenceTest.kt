@@ -74,8 +74,29 @@ class ProjectFeluccaPersistenceTest {
 
         assertEquals("LegacySong", decoded.name)
         assertTrue(decoded.trackInstruments.isEmpty())
+        assertTrue(decoded.trackSoundSources.isEmpty())
         assertTrue(decoded.trackFeluccaStates.isEmpty())
         assertTrue(decoded.padFeluccaStates.isEmpty())
+    }
+
+    @Test
+    fun projectRoundTripsTrackSoundSourcesAndModuleCcTarget() {
+        val project = Project(
+            name = "ModularDemo",
+            trackSoundSources = mapOf(
+                1 to TrackSoundSource.Felucca,
+                3 to TrackSoundSource.FirmwareModule(moduleId = "jiant", channel = 2),
+            ),
+        )
+        val encoded = json.encodeToString(project)
+        val decoded = json.decodeFromString<Project>(encoded)
+        assertEquals(project.trackSoundSources, decoded.trackSoundSources)
+
+        val target: MidiTarget = MidiTarget.ModuleCcTarget(moduleId = "jiant", channel = 2, ccNumber = 74)
+        val encodedTarget = json.encodeToString(target)
+        val decodedTarget = json.decodeFromString<MidiTarget>(encodedTarget)
+        assertEquals(target, decodedTarget)
+        assertEquals("JIANT Ch3 CC74", decodedTarget.displayLabel)
     }
 
     @Test

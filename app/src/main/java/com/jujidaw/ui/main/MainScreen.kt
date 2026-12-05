@@ -75,7 +75,8 @@ import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
-import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.ui.SettingsScreen
 import com.jujidaw.ui.components.SootSectionCard
 import com.jujidaw.ui.components.SootSegmentedControl
@@ -136,14 +137,14 @@ fun MainScreen(modifier: Modifier = Modifier) {
     val synthViewModel: SynthViewModel = viewModel { SynthViewModel() }
     val synthUiState by synthViewModel.uiState.collectAsStateWithLifecycle()
     val presets by synthViewModel.presets.collectAsStateWithLifecycle()
-    val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
+    val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
     val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
     val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val feluccaCatalogueItems = remember { buildFeluccaCatalogue(FeluccaTrackSessionStore.descriptors()) }
     val isTrackTarget = synthUiState.selectedPadIndex < 0
     val activeFeluccaState =
         if (isTrackTarget) {
-            if (trackInstruments[synthUiState.selectedTrack] == TrackInstrumentKind.FELUCCA) {
+            if (trackSources[synthUiState.selectedTrack] is TrackSoundSource.Felucca) {
                 trackFeluccaStates[synthUiState.selectedTrack]
             } else {
                 null
@@ -306,9 +307,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
                 val returnTrack = padCatalogueReturnTrack
                 synthViewModel.releaseAllPreviewNotes()
                 if (isTrackTarget && activeFeluccaState != null) {
-                    FeluccaTrackSessionStore.setTrackInstrument(
+                    TrackInstrumentRegistry.setTrackSource(
                         synthUiState.selectedTrack,
-                        TrackInstrumentKind.SUBTRACTIVE,
+                        TrackSoundSource.Subtractive,
                     )
                 }
                 synthViewModel.loadPreset(preset)
@@ -336,9 +337,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
                 if (isTrackTarget) {
                     val track = synthUiState.selectedTrack
                     val acquired =
-                        FeluccaTrackSessionStore.setTrackInstrument(
+                        TrackInstrumentRegistry.setTrackSource(
                             track,
-                            TrackInstrumentKind.FELUCCA,
+                            TrackSoundSource.Felucca,
                         )
                     if (acquired) {
                         FeluccaTrackSessionStore.selectEngine(track, item.engine, item.presetIndex)

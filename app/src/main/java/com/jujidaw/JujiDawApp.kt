@@ -10,6 +10,7 @@ import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.data.seedFactoryPresets
 import com.jujidaw.engine.TransportController
+import com.jujidaw.midi.MidiController
 import com.jujidaw.midi.MidiRouter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +35,11 @@ class JujiDawApp : Application() {
     /** Application-wide MIDI router.  Created on first access. */
     val midiRouter: MidiRouter by lazy {
         MidiRouter(MidiMappingStore(this)).also { it.load() }
+    }
+
+    /** App-scoped USB MIDI device scanner and receiver connected to [midiRouter]. */
+    val midiController: MidiController by lazy {
+        MidiController(this, midiRouter)
     }
 
     // Current project name (null = no project loaded / autosave only).

@@ -48,8 +48,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.data.MidiMappingStore
-import com.jujidaw.midi.MidiController
 import com.jujidaw.model.MidiLearnMode
+import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.PadFeluccaSessionStore
@@ -57,6 +57,8 @@ import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
 import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
@@ -92,7 +94,7 @@ fun SynthScreen(
     val colors = SootTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
-    val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
+    val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
     val trackFeluccaStates by FeluccaTrackSessionStore.trackStates.collectAsStateWithLifecycle()
     val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -102,15 +104,21 @@ fun SynthScreen(
     var miniKeysExpanded by rememberSaveable { mutableStateOf(false) }
 
     val isTrackTarget = uiState.selectedPadIndex < 0
-    val activeInstrument =
+    val activeSource =
         if (isTrackTarget) {
-            trackInstruments[uiState.selectedTrack] ?: TrackInstrumentKind.SUBTRACTIVE
+            trackSources[uiState.selectedTrack] ?: TrackInstrumentRegistry.sourceForTrack(uiState.selectedTrack)
         } else {
             if (padFeluccaStates.containsKey(uiState.selectedPadIndex)) {
-                TrackInstrumentKind.FELUCCA
+                TrackSoundSource.Felucca
             } else {
-                TrackInstrumentKind.SUBTRACTIVE
+                TrackSoundSource.Subtractive
             }
+        }
+    val activeInstrument =
+        if (activeSource is TrackSoundSource.Felucca) {
+            TrackInstrumentKind.FELUCCA
+        } else {
+            TrackInstrumentKind.SUBTRACTIVE
         }
     val isFelucca = activeInstrument == TrackInstrumentKind.FELUCCA
     val activeFeluccaState =
@@ -139,27 +147,41 @@ fun SynthScreen(
         viewModel.setMidiMappingStore(MidiMappingStore(context))
     }
 
-    val app = context.applicationContext as JujiDawApp
-    val midiRouter = remember { app.midiRouter }
-    val midiController = remember { MidiController(context, midiRouter) }
-    DisposableEffect(Unit) {
-        midiController.startScanning()
-        onDispose { midiController.stopScanning() }
+    val midiRouter = remember(context) { (context.applicationContext as? JujiDawApp)?.midiRouter }
+
+    LaunchedEffect(midiRouter, isFelucca, uiState.midiLearnState) {
+        val router = midiRouter ?: return@LaunchedEffect
+        val learnState = uiState.midiLearnState
+        val selectedParam = learnState.selectedParamId
+        if (!isFelucca && learnState.mode == MidiLearnMode.CONTROL_SELECTED && selectedParam != null) {
+            router.startLearn(MidiTarget.SynthParam(selectedParam))
+        } else if (router.learnTarget is MidiTarget.SynthParam) {
+            router.stopLearn()
+        }
     }
 
     val currentLearnState by rememberUpdatedState(uiState.midiLearnState)
     val latestIsFelucca by rememberUpdatedState(isFelucca)
-    DisposableEffect(Unit) {
-        MidiController.onCcLearnCallback = { ccNumber, value ->
-            if (!latestIsFelucca) {
-                val learnState = currentLearnState
-                if (learnState.mode == MidiLearnMode.CONTROL_SELECTED && learnState.selectedParamId != null) {
-                    viewModel.confirmMidiLearn(ccNumber, value)
+    DisposableEffect(midiRouter) {
+        val router = midiRouter
+        if (router != null) {
+            val listener: (Int, MidiTarget, Float) -> Unit = { ccNumber, target, value ->
+                if (!latestIsFelucca && target is MidiTarget.SynthParam) {
+                    val learnState = currentLearnState
+                    if (learnState.mode == MidiLearnMode.CONTROL_SELECTED && learnState.selectedParamId == target.paramId) {
+                        viewModel.onMidiLearnCaptured(ccNumber, target.paramId, value)
+                    }
                 }
             }
-        }
-        onDispose {
-            MidiController.onCcLearnCallback = null
+            router.addLearnCapturedListener(listener)
+            onDispose {
+                if (router.learnTarget is MidiTarget.SynthParam) {
+                    router.stopLearn()
+                }
+                router.removeLearnCapturedListener(listener)
+            }
+        } else {
+            onDispose {}
         }
     }
 
@@ -237,6 +259,7 @@ fun SynthScreen(
                         for (track in 0 until 16) {
                             FeluccaTrackSessionStore.allNotesOff(track, hard = true)
                         }
+                        TrackInstrumentRegistry.panicAll()
                         Toast.makeText(context, "Panic! All sound stopped", Toast.LENGTH_SHORT).show()
                     },
                 )
@@ -264,7 +287,11 @@ fun SynthScreen(
                                     if (kind == activeInstrument) return@ShapeInstrumentSwitcher
                                     viewModel.releaseAllPreviewNotes()
                                     if (kind == TrackInstrumentKind.FELUCCA) {
-                                        val acquired = FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                                        val acquired =
+                                            TrackInstrumentRegistry.setTrackSource(
+                                                uiState.selectedTrack,
+                                                TrackSoundSource.Felucca,
+                                            )
                                         if (acquired) {
                                             if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
                                                 viewModel.clearMidiLearn()
@@ -276,7 +303,10 @@ fun SynthScreen(
                                         }
                                     } else {
                                         feluccaLearnMode = false
-                                        FeluccaTrackSessionStore.setTrackInstrument(uiState.selectedTrack, kind)
+                                        TrackInstrumentRegistry.setTrackSource(
+                                            uiState.selectedTrack,
+                                            TrackSoundSource.Subtractive,
+                                        )
                                         ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
                                     }
                                 },
@@ -432,9 +462,9 @@ fun SynthScreen(
                 onSelectPreset = { preset ->
                     viewModel.releaseAllPreviewNotes()
                     if (isTrackTarget && isFelucca) {
-                        FeluccaTrackSessionStore.setTrackInstrument(
+                        TrackInstrumentRegistry.setTrackSource(
                             uiState.selectedTrack,
-                            TrackInstrumentKind.SUBTRACTIVE,
+                            TrackSoundSource.Subtractive,
                         )
                     }
                     viewModel.loadPreset(preset)
@@ -452,9 +482,9 @@ fun SynthScreen(
                     viewModel.releaseAllPreviewNotes()
                     if (isTrackTarget) {
                         val acquired =
-                            FeluccaTrackSessionStore.setTrackInstrument(
+                            TrackInstrumentRegistry.setTrackSource(
                                 uiState.selectedTrack,
-                                TrackInstrumentKind.FELUCCA,
+                                TrackSoundSource.Felucca,
                             )
                         if (acquired) {
                             FeluccaTrackSessionStore.selectEngine(

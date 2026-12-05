@@ -155,23 +155,21 @@ fun FeluccaDeviceView(
     DisposableEffect(midiRouter, midiLearnEnabled) {
         val router = midiRouter
         if (midiLearnEnabled && router != null) {
-            val previousCallback = router.onLearnCaptured
-            router.onLearnCaptured = { ccNumber, target, value ->
+            val listener: (Int, MidiTarget, Float) -> Unit = { ccNumber, target, _ ->
                 if (target is MidiTarget.FeluccaParamTarget && target.track == latestTrackIndex) {
                     val param = FeluccaParam.fromNativeId(target.paramId)
                     if (param != null) {
                         // Thread-safe StateFlow update; LaunchedEffect(learnCaptureCount) notifies Compose on main.
                         latestViewModel.onMidiLearnCaptured(ccNumber, param)
                     }
-                } else {
-                    previousCallback?.invoke(ccNumber, target, value)
                 }
             }
+            router.addLearnCapturedListener(listener)
             onDispose {
                 if (router.learnTarget is MidiTarget.FeluccaParamTarget) {
                     router.stopLearn()
                 }
-                router.onLearnCaptured = previousCallback
+                router.removeLearnCapturedListener(listener)
             }
         } else {
             onDispose {}

@@ -14,7 +14,7 @@ import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.ProjectSessionEpoch
 import com.jujidaw.project.ResolvedNoteDestination
-import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.project.resolveNoteDestination
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -165,7 +165,7 @@ class KeyboardViewModel : ViewModel() {
             }
         }
         viewModelScope.launch {
-            FeluccaTrackSessionStore.trackInstruments.drop(1).collect {
+            TrackInstrumentRegistry.trackSources.drop(1).collect {
                 if (_uiState.value.target == KeyboardTarget.Synth || _uiState.value.target is KeyboardTarget.Track) {
                     releaseAllActiveNotes()
                 }
@@ -468,7 +468,7 @@ class KeyboardViewModel : ViewModel() {
             resolveNoteDestination(
                 target = _uiState.value.target,
                 activeTrack = ActiveTrackStore.activeTrack.value,
-                instrumentForTrack = FeluccaTrackSessionStore::instrumentForTrack,
+                sourceForTrack = TrackInstrumentRegistry::sourceForTrack,
                 note = note,
             )
         activeNoteDestinations.remove(note)?.let { prev ->
@@ -479,6 +479,10 @@ class KeyboardViewModel : ViewModel() {
         when (dest) {
             is ResolvedNoteDestination.FeluccaTrack -> {
                 FeluccaTrackSessionStore.noteOn(dest.trackIndex, note, velocity)
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.ModuleTrack -> {
+                TrackInstrumentRegistry.noteOn(dest.trackIndex, note, velocity)
                 NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
             is ResolvedNoteDestination.SubtractiveTrack -> {
@@ -509,7 +513,7 @@ class KeyboardViewModel : ViewModel() {
             activeNoteDestinations.remove(note) ?: resolveNoteDestination(
                 target = _uiState.value.target,
                 activeTrack = ActiveTrackStore.activeTrack.value,
-                instrumentForTrack = FeluccaTrackSessionStore::instrumentForTrack,
+                sourceForTrack = TrackInstrumentRegistry::sourceForTrack,
                 note = note,
             )
         dispatchNoteOff(dest, note)
@@ -523,6 +527,10 @@ class KeyboardViewModel : ViewModel() {
         when (dest) {
             is ResolvedNoteDestination.FeluccaTrack -> {
                 FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
+                NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.ModuleTrack -> {
+                TrackInstrumentRegistry.noteOff(dest.trackIndex, note)
                 NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
             is ResolvedNoteDestination.SubtractiveTrack -> {

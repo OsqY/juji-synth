@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,8 +62,7 @@ import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.AutomationPoint
-import com.jujidaw.project.FeluccaTrackSessionStore
-import com.jujidaw.project.TrackInstrumentKind
+import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.ui.components.SootConfirmDialog
 import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootFader
@@ -126,7 +126,7 @@ fun MixerScreen(
     // Intentional non-delegated State<FloatArray> holder so peakLevel lambdas read values
     // strictly inside Canvas draw scope without triggering MixerScreen recomposition.
     val peakLevelsState = viewModel.peakLevels.collectAsStateWithLifecycle()
-    val trackInstruments by FeluccaTrackSessionStore.trackInstruments.collectAsStateWithLifecycle()
+    val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showPerformFx by rememberSaveable { mutableStateOf(false) }
@@ -135,16 +135,20 @@ fun MixerScreen(
 
     val app = remember { context.applicationContext as JujiDawApp }
     val router = remember { app.midiRouter }
-    LaunchedEffect(router) {
+    DisposableEffect(router) {
         viewModel.midiRouter = router
-        router.onLearnCaptured = { ccNumber, target, _ ->
-            viewModel.stopLearn()
-            Toast
-                .makeText(
-                    context,
-                    "MIDI learned: CC $ccNumber -> ${target.displayLabel}",
-                    Toast.LENGTH_SHORT,
-                ).show()
+        val listener: (Int, MidiTarget, Float) -> Unit = { ccNumber, target, _ ->
+            val armed = viewModel.uiState.value.midiLearnTarget
+            if (armed != null && armed == target) {
+                viewModel.onMidiLearnCaptured(ccNumber, target)
+            }
+        }
+        router.addLearnCapturedListener(listener)
+        onDispose {
+            router.removeLearnCapturedListener(listener)
+            if (viewModel.uiState.value.midiLearnTarget != null) {
+                viewModel.stopLearn()
+            }
         }
     }
 
@@ -198,15 +202,12 @@ fun MixerScreen(
                     ) { index ->
                         val ch = state.channels[index]
                         val roleLabel =
-                            when (trackInstruments[index] ?: TrackInstrumentKind.SUBTRACTIVE) {
-                                TrackInstrumentKind.FELUCCA -> "FELUCCA"
-                                TrackInstrumentKind.SUBTRACTIVE ->
-                                    when (index) {
-                                        0 -> "SYNTH"
-                                        1 -> "PADS"
-                                        else -> "TRK"
-                                    }
-                            }
+                            trackSources[index]?.let { TrackInstrumentRegistry.badgeLabelForTrack(index) }
+                                ?: when (index) {
+                                    0 -> "SYNTH"
+                                    1 -> "PADS"
+                                    else -> "TRK"
+                                }
                         ChannelStrip(
                             trackIndex = index,
                             roleLabel = roleLabel,

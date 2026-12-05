@@ -6,6 +6,7 @@ import com.jujidaw.model.Arrangement
 import com.jujidaw.model.Pattern
 import com.jujidaw.model.SynthState
 import com.jujidaw.model.TimeSignature
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -154,13 +155,34 @@ data class Project(
     val padSynthStates: Map<Int, SynthState> = emptyMap(),
     /** Per-track instrument host assignment (missing keys default to [TrackInstrumentKind.SUBTRACTIVE]). */
     val trackInstruments: Map<Int, TrackInstrumentKind> = emptyMap(),
+    /** Extensible per-track sound source assignment (supersedes [trackInstruments] when non-empty). */
+    val trackSoundSources: Map<Int, TrackSoundSource> = emptyMap(),
     /** Per-track Felucca engine, preset, and parameter overrides for tracks using [TrackInstrumentKind.FELUCCA]. */
     val trackFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
     /** Per-pad Felucca engine, preset, and parameter overrides for synth pads (0..31). */
     val padFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
 )
 
-/** Instrument host kind assigned to a mixer/timeline track (0..15). */
+/** Extensible sound source assignment for a mixer/timeline track (`0..15`). */
+@Serializable
+sealed class TrackSoundSource {
+    @Serializable
+    @SerialName("subtractive")
+    data object Subtractive : TrackSoundSource()
+
+    @Serializable
+    @SerialName("felucca")
+    data object Felucca : TrackSoundSource()
+
+    @Serializable
+    @SerialName("firmware")
+    data class FirmwareModule(
+        val moduleId: String,
+        val channel: Int = 0,
+    ) : TrackSoundSource()
+}
+
+/** Legacy 2-way track instrument enum kept for backward-compatible project JSON deserialization. */
 @Serializable
 enum class TrackInstrumentKind {
     SUBTRACTIVE,

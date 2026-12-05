@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -414,7 +415,20 @@ class MixerViewModel : ViewModel() {
     /** Cancel MIDI learn mode without capturing. */
     fun stopLearn() {
         midiRouter?.stopLearn()
-        _uiState.value = _uiState.value.copy(midiLearnTarget = null)
+        _uiState.update { it.copy(midiLearnTarget = null) }
+    }
+
+    /** Thread-safe completion notification invoked by [MidiRouter] on CC learn capture. */
+    fun onMidiLearnCaptured(
+        ccNumber: Int,
+        target: MidiTarget,
+    ) {
+        _uiState.update {
+            it.copy(
+                midiLearnTarget = null,
+                toastMessage = "MIDI learned: CC $ccNumber -> ${target.displayLabel}",
+            )
+        }
     }
 
     // ---- Sheets ----
