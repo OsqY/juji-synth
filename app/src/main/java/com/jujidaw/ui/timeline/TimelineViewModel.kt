@@ -584,6 +584,7 @@ class TimelineViewModel(
                 startTick = snapped,
                 durationTicks = normalizeDuration(durationTicks),
                 padIndex = padIndex,
+                velocity = DEFAULT_PAD_CLIP_VELOCITY,
                 gateMode = PadGateMode.TIMELINE_GATE,
             )
         val before = timelineSnapshot()
@@ -1243,6 +1244,8 @@ enum class TimelineTool {
     DRAW_PAD,
     DRAW_PATTERN,
 }
+
+internal const val DEFAULT_PAD_CLIP_VELOCITY = 100f / 127f
 
 private fun Set<String>.toggle(id: String): Set<String> = if (id in this) this - id else this + id
 

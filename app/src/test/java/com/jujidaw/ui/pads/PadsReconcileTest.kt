@@ -82,4 +82,18 @@ class PadsReconcileTest {
         assertEquals("Kick", result.padNames[2])
         assertEquals(1, decodeCalls)
     }
+
+    @Test
+    fun padVelocityCurveMatchesSequencerAndTimelineCenterDefault() {
+        assertEquals(127, padVelocityFromNormalizedY(0.0f))
+        assertEquals(100, padVelocityFromNormalizedY(0.5f))
+        assertEquals(100, padVelocityFromNormalizedY(Float.NaN))
+        assertEquals(1, padVelocityFromNormalizedY(1.0f))
+        assertTrue(padVelocityFromNormalizedY(0.25f) > padVelocityFromNormalizedY(0.5f))
+        assertTrue(padVelocityFromNormalizedY(0.5f) > padVelocityFromNormalizedY(0.75f))
+        assertEquals(
+            100,
+            kotlin.math.round(com.jujidaw.ui.timeline.DEFAULT_PAD_CLIP_VELOCITY * 127f).toInt(),
+        )
+    }
 }

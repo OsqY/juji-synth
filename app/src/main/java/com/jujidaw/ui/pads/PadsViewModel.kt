@@ -27,6 +27,9 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
 private const val NUM_PADS = 32
 private val padPresetJson = Json { ignoreUnknownKeys = true }
 
@@ -414,7 +417,7 @@ class PadsViewModel :
             if (_uiState.value.fullVelocity) {
                 127
             } else {
-                ((1f - normalizedY.coerceIn(0f, 1f)) * 127).toInt().coerceIn(1, 127)
+                padVelocityFromNormalizedY(normalizedY)
             }
         triggerPad(padIndex, velocity)
     }
@@ -903,4 +906,14 @@ class PadsViewModel :
                     ((buf[offset + 1].toInt() and 0xFF) shl 8)
             ).toShort()
     }
+}
+
+/**
+ * Map vertical pad touch position (`0.0 = top`, `1.0 = bottom`) to MIDI velocity `1..127`
+ * centered cleanly at `100` (`0.5f`) to align with Sequencer and Timeline pad hits.
+ */
+internal fun padVelocityFromNormalizedY(normalizedY: Float): Int {
+    if (!normalizedY.isFinite()) return 100
+    val clamped = normalizedY.coerceIn(0f, 1f)
+    return ((1f - clamped).pow(0.3445f) * 127f).roundToInt().coerceIn(1, 127)
 }

@@ -83,6 +83,8 @@ interface SynthEngineScheduler {
         trackIndex: Int,
         startOffsetInBuffer: Int,
     ): Boolean
+
+    fun stopAudioClip(trackIndex: Int) = Unit
 }
 
 /**
@@ -159,4 +161,6 @@ class NativeSynthEngineScheduler : SynthEngineScheduler {
         trackIndex: Int,
         startOffsetInBuffer: Int,
     ): Boolean = SynthEngine.startAudioClip(clipId, trackIndex, startOffsetInBuffer)
+
+    override fun stopAudioClip(trackIndex: Int) = SynthEngine.stopAudioClip(trackIndex)
 }

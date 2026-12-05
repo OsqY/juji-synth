@@ -1,3 +1,4 @@
+#include "AudioClipPlayer.h"
 #include "Envelope.h"
 #include "Filter.h"
 #include "MasterBus.h"
@@ -219,13 +220,13 @@ void testSamplerVoiceOneShotAndFullSustain() {
     v.release = 0.0f;
     v.start(buf.get(), 0, 127);
 
-    // Release key immediately; one-shot must keep playing past frame 20000 at full ~0.8f!
+    // Release key immediately; one-shot must keep playing past frame 20000 at -6 dB headroom (~0.4f).
     v.stop();
     for (int i = 0; i < 20000; ++i) {
         float out = v.process();
         if (i == 19999) {
             REQUIRE(v.isActive());
-            REQUIRE(std::abs(out - 0.8f) < 0.02f);
+            REQUIRE(std::abs(out - 0.4f) < 0.02f);
         }
     }
 
@@ -281,14 +282,45 @@ void testMixerPostFaderSendsAndUnityPanAndSoftLimiter() {
     REQUIRE(std::abs(sendA - 0.4f) < 0.01f);
     REQUIRE(std::abs(sendB - 0.25f) < 0.01f);
 
-    // Soft limiter in MasterBus preserves monotonic ordering above threshold instead of flat-clipping
+    // MasterBus soft limiter stays transparent below 0.90 (-1 dBFS) and preserves monotonic ordering above threshold.
     MasterBus master;
     master.init(48000.0);
     master.setFader(0.0f);
+    float linearOut = master.process(0.85f);
+    REQUIRE(std::abs(linearOut - 0.85f) < 1e-5f);
     float lim1 = master.process(1.0f);
     float lim2 = master.process(2.0f);
-    REQUIRE(lim1 > 0.7f && lim1 < 0.99f);
+    REQUIRE(lim1 > 0.90f && lim1 < 0.99f);
     REQUIRE(lim2 > lim1 && lim2 <= 0.99f);
+}
+
+void testSamplerAndAudioClipHeadroomParity() {
+    std::vector<float> bufData(4096, 0.8f);
+    auto buf = std::make_shared<SampleBuffer>(bufData, 48000, 1);
+
+    SamplerVoice sampler;
+    sampler.init(48000.0);
+    sampler.volume = 1.0f;
+    sampler.attack = 0.0f;
+    sampler.release = 0.0f;
+    sampler.start(buf.get(), 0, 200); // > 127 velocity must clamp to 127
+
+    AudioClipPlayer clip;
+    clip.init(48000.0);
+    clip.setBuffer(buf);
+    clip.setGain(1.0f);
+    clip.start(0, 0, 0);
+
+    float samplerSample = 0.0f;
+    float clipSample = 0.0f;
+    for (int i = 0; i < 64; ++i) {
+        samplerSample = sampler.process();
+        clipSample = clip.process();
+    }
+    // Both deliver matched -6 dB headroom (0.8f * 0.5f = 0.4f) without overdrive.
+    REQUIRE(std::abs(samplerSample - 0.4f) < 0.01f);
+    REQUIRE(std::abs(clipSample - 0.4f) < 0.01f);
+    REQUIRE(std::abs(samplerSample - clipSample) < 0.01f);
 }
 
 } // namespace
@@ -300,6 +332,7 @@ int main() {
     testSamplerVoiceOneShotAndFullSustain();
     testExtensibleWavLoadsWithoutOvershoot();
     testMixerPostFaderSendsAndUnityPanAndSoftLimiter();
+    testSamplerAndAudioClipHeadroomParity();
     std::cout << "Juji DSP host tests passed\n";
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "SamplerVoice.h"
+#include <algorithm>
 #include <cmath>
 
 void SamplerVoice::init(double sr) {
@@ -11,7 +12,7 @@ void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel, int pad
     buffer = buf;
     note = midiNote;
     padIndex = padIdx;
-    velocity = vel;
+    velocity = std::clamp(vel, 0, 127);
     active = true;
 
     playbackSpeed = getSpeedForSemitones(pitch);
@@ -83,10 +84,12 @@ float SamplerVoice::process() {
     }
 
     // Channel pan handles stereo positioning; keep mono gain at 0 dB.
+    // Match SynthVoice and AudioClipPlayer nominal -6 dB headroom to prevent bus saturation.
+    constexpr float kSampleHeadroom = 0.5f;
     float mono = sample;
 
     float velGain = velocity / 127.0f;
-    float out = mono * volume * velGain * env;
+    float out = mono * kSampleHeadroom * volume * velGain * env;
 
     // Advance position
     if (reverse) {

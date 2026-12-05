@@ -80,8 +80,14 @@ class TransportController(
     // Held notes per track, used to send note-offs on pattern switch / stop.
     internal val heldNotes: MutableMap<Int, MutableSet<Int>> = mutableMapOf()
 
+    private data class ActiveAudioClip(
+        val trackIndex: Int,
+        val endSample: Long,
+    )
+
     // Clips that have already been started, so we don't re-trigger them.
     internal val startedClips: MutableSet<String> = mutableSetOf()
+    private val activeAudioClips: MutableMap<String, ActiveAudioClip> = mutableMapOf()
 
     // ---- Scheduled-event de-duplication ----
     //
@@ -151,7 +157,7 @@ class TransportController(
         currentStep = 0
         clearScheduledEventKeys()
         stopAllHeldNotes()
-        startedClips.clear()
+        stopActiveAudioClips()
         scheduler.resetTransport(scheduler.getPlayheadSample(), false, false)
         scheduler.setSequencerEnabled(true)
     }
@@ -189,7 +195,7 @@ class TransportController(
         currentStep = 0
         clearScheduledEventKeys()
         stopAllHeldNotes()
-        startedClips.clear()
+        stopActiveAudioClips()
         scheduler.resetTransport(0L, false, false)
         scheduler.setSequencerEnabled(true)
     }
@@ -205,7 +211,7 @@ class TransportController(
         val sample = tickToSample(position.toTicks(transportState.timeSignature))
         clearScheduledEventKeys()
         stopAllHeldNotes()
-        startedClips.clear()
+        stopActiveAudioClips()
         scheduler.resetTransport(sample, wasPlaying, wasRecording)
     }
 
@@ -445,6 +451,7 @@ class TransportController(
         bpm: Float,
         timeSignature: TimeSignature,
     ) {
+        retireFinishedOrRemovedAudioClips(currentSample, bpm)
         val startTick = sampleToTick(currentSample, bpm)
         val endTick = sampleToTick(windowEnd, bpm)
         val clips = arrangement.clipsInRange(startTick, endTick)
@@ -584,18 +591,24 @@ class TransportController(
                     else -> note.note % 16
                 }
             if (effectivePadIndex >= 0) {
+                // Route step-grid pad hits on default track 0 to Mixer Row 2 (PADS = 1)
+                // so track 0 synth inserts never distort drum steps.
+                val padTrack = if (!note.isMelodic && note.padIndex >= 0 && track == 0) 1 else track
                 // De-duplicate: a pad trigger whose start sample was already
                 // pushed in a previous scheduler tick must not fire again.
                 val sourceId = "${pattern.id}:$patternStartTickOffset:$noteIndex"
                 val padKey =
-                    ScheduledEventKey.Pad(noteStartSample, track, effectivePadIndex, sourceId)
+                    ScheduledEventKey.Pad(noteStartSample, padTrack, effectivePadIndex, sourceId)
                 if (padKey in scheduledEventKeys) continue
                 scheduledEventKeys.add(padKey)
                 val triggerId = timelineTriggerId(sourceId, noteStartSample)
-                schedulePadTrigger(track, effectivePadIndex, note.velocity, noteStartSample, triggerId)
-                val releaseKey = ScheduledEventKey.PadRelease(noteEndSample, track, effectivePadIndex, sourceId)
+                schedulePadTrigger(padTrack, effectivePadIndex, note.velocity, noteStartSample, triggerId)
+                // Pattern-level step hits pass triggerId = 0L on release so oneShot samples ring out
+                // while gated pads obey step gate.
+                val releaseTriggerId = if (note.padIndex >= 0 && padIndex < 0) 0L else triggerId
+                val releaseKey = ScheduledEventKey.PadRelease(noteEndSample, padTrack, effectivePadIndex, sourceId)
                 if (scheduledEventKeys.add(releaseKey)) {
-                    schedulePadRelease(track, effectivePadIndex, noteEndSample, triggerId)
+                    schedulePadRelease(padTrack, effectivePadIndex, noteEndSample, releaseTriggerId)
                 }
             } else {
                 val finalNote = (note.note + transpose).coerceIn(0, 127)
@@ -621,10 +634,53 @@ class TransportController(
     ) {
         if (clip.id in startedClips) return
         val clipStartSample = tickToSample(clip.startTick, bpm)
-        if (clipStartSample in currentSample..windowEnd) {
-            val offsetInBuffer = (clipStartSample - currentSample).toInt()
-            scheduler.startAudioClip(clip.id, clip.trackIndex, offsetInBuffer)
-            startedClips.add(clip.id)
+        val clipEndSample = clipStartSample + tickToSampleDelta(clip.durationTicks, bpm)
+        if (currentSample in clipStartSample until clipEndSample) {
+            val startOffsetInBuffer =
+                (clip.audioStartOffsetSamples + (currentSample - clipStartSample))
+                    .coerceIn(0L, Int.MAX_VALUE.toLong())
+                    .toInt()
+            if (scheduler.startAudioClip(clip.id, clip.trackIndex, startOffsetInBuffer)) {
+                startedClips.add(clip.id)
+                activeAudioClips[clip.id] = ActiveAudioClip(clip.trackIndex, clipEndSample)
+            }
+        }
+    }
+
+    private fun retireFinishedOrRemovedAudioClips(
+        currentSample: Long,
+        bpm: Float,
+    ) {
+        if (activeAudioClips.isEmpty()) return
+        val unmutedById =
+            arrangement.clips
+                .filterIsInstance<AudioClip>()
+                .filterNot { it.mute }
+                .associateBy { it.id }
+
+        val retiredIds = mutableListOf<String>()
+        val tracksToCheck = mutableSetOf<Int>()
+        for ((clipId, active) in activeAudioClips) {
+            val live = unmutedById[clipId]
+            val liveEndSample =
+                live?.let { tickToSample(it.startTick, bpm) + tickToSampleDelta(it.durationTicks, bpm) }
+                    ?: active.endSample
+            if (live == null || live.trackIndex != active.trackIndex || currentSample >= liveEndSample) {
+                retiredIds += clipId
+                tracksToCheck += active.trackIndex
+            }
+        }
+        if (retiredIds.isEmpty()) return
+
+        for (id in retiredIds) {
+            activeAudioClips.remove(id)
+            startedClips.remove(id)
+        }
+        val remainingTracks = activeAudioClips.values.mapTo(mutableSetOf()) { it.trackIndex }
+        for (track in tracksToCheck) {
+            if (track !in remainingTracks) {
+                scheduler.stopAudioClip(track)
+            }
         }
     }
 
@@ -643,7 +699,7 @@ class TransportController(
             // Wrap back to loop start. Clear stale events and re-seek.
             clearScheduledEventKeys()
             stopAllHeldNotes()
-            startedClips.clear()
+            stopActiveAudioClips()
             scheduler.resetTransport(loopStartSample, true, transportState.recording)
             transportState =
                 transportState.copy(
@@ -747,6 +803,17 @@ class TransportController(
             hash = (hash xor char.code.toLong()) * 0x100000001b3L
         }
         return (hash xor startSample) and Long.MAX_VALUE
+    }
+
+    private fun stopActiveAudioClips() {
+        val tracksToStop =
+            buildSet {
+                activeAudioClips.values.forEach { add(it.trackIndex) }
+                arrangement.clips.filterIsInstance<AudioClip>().forEach { add(it.trackIndex) }
+            }
+        tracksToStop.forEach { scheduler.stopAudioClip(it) }
+        activeAudioClips.clear()
+        startedClips.clear()
     }
 
     internal fun stopAllNotesOnTrack(track: Int) {

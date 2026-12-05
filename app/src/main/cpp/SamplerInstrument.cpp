@@ -381,6 +381,14 @@ void SamplerInstrument::triggerPadInternal(int padIndex, int velocity, bool from
 
     const SampleBuffer* buf = pad.activeBuffer.load(std::memory_order_acquire);
     if (!buf || !buf->isLoaded()) return;
+
+    // Self-choke active voices on the same pad & track so rapid step re-triggers do not stack amplitude.
+    for (auto& existing : voices_) {
+        if (existing.isActive() && existing.padIndex == padIndex && existing.trackIndex == trackIndex) {
+            existing.stop(true);
+        }
+    }
+
     int voiceIdx = allocateVoice();
     if (voiceIdx < 0) return;
 

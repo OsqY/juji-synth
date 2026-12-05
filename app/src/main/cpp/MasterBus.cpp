@@ -113,9 +113,9 @@ float MasterBus::applyInserts(float sample) {
 }
 
 float MasterBus::limit(float sample) {
-    // Smooth soft-knee saturation above ~0.707 * threshold asymptotically capped at threshold
+    // Smooth soft-knee saturation above ~0.90 * threshold (~ -1 dBFS) asymptotically capped at threshold
     float threshold = dbToLinear(limiterThreshold_);
-    float knee = threshold * 0.707f;
+    float knee = threshold * 0.90f;
     float absS = std::abs(sample);
     if (absS <= knee) return sample;
     float excess = absS - knee;

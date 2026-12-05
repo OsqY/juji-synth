@@ -61,11 +61,13 @@ float AudioClipPlayer::process() {
         sample *= static_cast<float>(remaining) / static_cast<float>(fadeOutSamples_);
     }
 
-    sample *= gain_;
+    // Match SamplerVoice nominal -6 dB headroom so sample/clip levels align across views.
+    constexpr float kClipHeadroom = 0.5f;
+    sample *= gain_ * kClipHeadroom;
     readPos_ += speed_;
     samplesPlayed_++;
 
-    if (readIdx >= frames) {
+    if (readPos_ >= frames) {
         active_.store(false, std::memory_order_release);
     }
 

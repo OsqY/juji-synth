@@ -249,29 +249,11 @@ class ProjectRepository(private val context: Context) {
                 ProjectPathPolicy.projectDirectory(projectsDir, projectName)
                     ?: return@withContext Result.failure(IOException("Invalid project name"))
             val samplesDir = projectDir.resolve("samples").apply { mkdirs() }
-            val mimeType = context.contentResolver.getType(uri).orEmpty()
-            val isWav = mimeType.contains("wav", ignoreCase = true)
             val stamp = System.currentTimeMillis()
-            val outFile =
-                if (isWav) {
-                    File(samplesDir, "clip_${stamp}.wav").also { dest ->
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        } ?: return@withContext Result.failure(IOException("Cannot open content URI"))
-                    }
-                } else {
-                    File(samplesDir, "clip_${stamp}.wav").also { dest ->
-                        if (!AudioConverter.convertToWav(context, uri, dest.absolutePath)) {
-                            dest.delete()
-                            return@withContext Result.failure(IOException("Cannot decode audio format"))
-                        }
-                    }
-                }
-
+            val outFile = File(samplesDir, "clip_${stamp}.wav")
             val resolvedClipId = clipId ?: outFile.nameWithoutExtension
-            if (!SynthEngine.loadAudioClip(resolvedClipId, outFile.absolutePath)) {
-                outFile.delete()
-                return@withContext Result.failure(IOException("Audio clip could not be loaded"))
+            if (!stageAudioAsWav(uri, outFile) { path -> SynthEngine.loadAudioClip(resolvedClipId, path) }) {
+                return@withContext Result.failure(IOException("Audio clip could not be imported"))
             }
 
             Result.success(
@@ -283,7 +265,7 @@ class ProjectRepository(private val context: Context) {
         }
     }
 
-    /** Decode and package a pad sample directly under the active project. */
+    /** Decode or directly copy WAV audio for a pad under the active project. */
     suspend fun importPadSample(uri: Uri, projectName: String, padIndex: Int): Result<String> =
         withContext(Dispatchers.IO) {
             try {
@@ -293,13 +275,8 @@ class ProjectRepository(private val context: Context) {
                         ?: return@withContext Result.failure(IOException("Invalid project name"))
                 val wavFile = projectDir.resolve("samples/pad_${padIndex}_${System.currentTimeMillis()}.wav")
                 wavFile.parentFile?.mkdirs()
-                if (!AudioConverter.convertToWav(context, uri, wavFile.absolutePath)) {
-                    wavFile.delete()
-                    return@withContext Result.failure(IOException("Cannot decode audio format"))
-                }
-                if (!SynthEngine.loadSampleToPad(wavFile.absolutePath, padIndex)) {
-                    wavFile.delete()
-                    return@withContext Result.failure(IOException("Audio file could not be loaded"))
+                if (!stageAudioAsWav(uri, wavFile) { path -> SynthEngine.loadSampleToPad(path, padIndex) }) {
+                    return@withContext Result.failure(IOException("Audio file could not be imported"))
                 }
                 Result.success(
                     ProjectPathPolicy.relativeAudioPath(projectDir, wavFile.absolutePath)
@@ -309,6 +286,44 @@ class ProjectRepository(private val context: Context) {
                 Result.failure(e)
             }
         }
+
+    private fun isWavSource(uri: Uri): Boolean {
+        val mimeType = context.contentResolver.getType(uri).orEmpty()
+        if (mimeType.contains("wav", ignoreCase = true)) return true
+        return uri.lastPathSegment?.endsWith(".wav", ignoreCase = true) == true
+    }
+
+    private fun stageAudioAsWav(
+        uri: Uri,
+        dest: File,
+        loadNative: (String) -> Boolean,
+    ): Boolean {
+        if (isWavSource(uri)) {
+            val copied =
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                        true
+                    } ?: false
+                } catch (_: Exception) {
+                    dest.delete()
+                    false
+                }
+            if (copied && loadNative(dest.absolutePath)) {
+                return true
+            }
+            dest.delete()
+        }
+        if (!AudioConverter.convertToWav(context, uri, dest.absolutePath)) {
+            dest.delete()
+            return false
+        }
+        if (!loadNative(dest.absolutePath)) {
+            dest.delete()
+            return false
+        }
+        return true
+    }
 
     private fun normalizeAudioPaths(
         project: Project,

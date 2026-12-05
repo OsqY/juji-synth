@@ -528,7 +528,7 @@ private fun SequencerPattern.toStepPattern(): Pattern {
     return Pattern(
         id = id,
         name = name,
-        trackIndex = 0,
+        trackIndex = 1,
         lengthSteps = lengthSteps,
         notes = noteEvents,
     )
@@ -576,8 +576,10 @@ internal fun SequencerPattern.toCanonicalPattern(): Pattern {
     val barRoundedPreserved =
         if (maxPreservedStep <= 0) 0 else (((maxPreservedStep + 15) / 16) * 16)
     val effectiveSteps = maxOf(lengthSteps, barRoundedPiano, barRoundedPreserved).coerceIn(1, 64)
+    val effectiveTrack =
+        if (piano.notes.isEmpty() && trackIndex == 0) 1 else trackIndex.coerceIn(0, 15)
     return step.copy(
-        trackIndex = trackIndex.coerceIn(0, 15),
+        trackIndex = effectiveTrack,
         lengthSteps = effectiveSteps,
         lengthTicks = effectiveSteps * TICKS_PER_STEP.toLong(),
         notes = (step.notes + preservedPadNotes + piano.notes).sortedBy { it.startTick },

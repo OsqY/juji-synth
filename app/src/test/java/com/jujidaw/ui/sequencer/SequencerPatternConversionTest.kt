@@ -80,4 +80,25 @@ class SequencerPatternConversionTest {
         assertTrue(roundTripped.notes.any { it.padIndex == 16 && it.startTick == 120L })
         assertTrue(roundTripped.notes.any { it.padIndex == 0 && it.startTick == 16L * TICKS_PER_STEP })
     }
+
+    @Test
+    fun pureStepPatternRoutesToPadsTrackOneWhileMelodicKeepsExplicitTrack() {
+        val tracks = List(16) { StepTrack(padIndex = it) }.toMutableList()
+        val steps0 = tracks[0].steps.toMutableList()
+        steps0[0] = StepCell(active = true, velocity = 100)
+        tracks[0] = tracks[0].copy(steps = steps0)
+
+        val drumPattern = SequencerPattern(id = 0, tracks = tracks, trackIndex = 0)
+        val drumCanonical = drumPattern.toCanonicalPattern()
+        assertEquals(1, drumCanonical.trackIndex)
+        assertEquals(100f / 127f, drumCanonical.notes.single().velocity, 1e-5f)
+
+        val synthPattern =
+            SequencerPattern(
+                id = 1,
+                trackIndex = 0,
+                pianoRollNotes = listOf(PianoRollNote(note = 60, startStep = 0f, duration = 1f)),
+            )
+        assertEquals(0, synthPattern.toCanonicalPattern().trackIndex)
+    }
 }
