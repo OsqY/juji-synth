@@ -1,6 +1,7 @@
 #ifndef JUJIDAW_SCHEDULED_EVENT_H
 #define JUJIDAW_SCHEDULED_EVENT_H
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -13,7 +14,10 @@ enum class ScheduledEventType : uint8_t {
     AUTOMATION = 3,
     TRANSPORT = 4,
     PAD_RELEASE = 5,
-    TRANSPORT_RESET = 6
+    TRANSPORT_RESET = 6,
+    MIDI_CC = 7,
+    PITCH_BEND = 8,
+    PROGRAM_CHANGE = 9
 };
 
 /**
@@ -57,6 +61,11 @@ struct ScheduledEvent {
             uint8_t playing;
             uint8_t recording;
         } reset;
+        struct {
+            uint8_t status;
+            uint8_t d1;
+            uint8_t d2;
+        } midi;
 
         EventData() { std::memset(this, 0, sizeof(*this)); }
         ~EventData() = default;
@@ -143,6 +152,41 @@ struct ScheduledEvent {
         e.data.transport.playing = playing ? 1u : 0u;
         e.data.transport.recording = recording ? 1u : 0u;
         e.data.transport.tempoBpm = tempoBpm;
+        return e;
+    }
+
+    static ScheduledEvent makeMidiCc(int track, int ccNumber, int value7Bit,
+                                     int64_t targetSample = -1) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::MIDI_CC;
+        e.trackIndex = track;
+        e.targetSample = targetSample;
+        e.data.midi.status = 0xB0u;
+        e.data.midi.d1 = static_cast<uint8_t>(ccNumber & 0x7F);
+        e.data.midi.d2 = static_cast<uint8_t>(value7Bit & 0x7F);
+        return e;
+    }
+
+    static ScheduledEvent makePitchBend(int track, int bend14Bit, int64_t targetSample = -1) {
+        int clamped = std::clamp(bend14Bit, 0, 16383);
+        ScheduledEvent e;
+        e.type = ScheduledEventType::PITCH_BEND;
+        e.trackIndex = track;
+        e.targetSample = targetSample;
+        e.data.midi.status = 0xE0u;
+        e.data.midi.d1 = static_cast<uint8_t>(clamped & 0x7F);
+        e.data.midi.d2 = static_cast<uint8_t>((clamped >> 7) & 0x7F);
+        return e;
+    }
+
+    static ScheduledEvent makeProgramChange(int track, int program, int64_t targetSample = -1) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::PROGRAM_CHANGE;
+        e.trackIndex = track;
+        e.targetSample = targetSample;
+        e.data.midi.status = 0xC0u;
+        e.data.midi.d1 = static_cast<uint8_t>(program & 0x7F);
+        e.data.midi.d2 = 0u;
         return e;
     }
 };

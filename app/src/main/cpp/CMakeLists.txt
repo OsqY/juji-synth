@@ -113,6 +113,9 @@ set(HEADERS
     felucca/SpscRing.h
     felucca/FeluccaSynthHost.h
     felucca/felucca_bank.h
+    modules/MidiEventRing.h
+    modules/RateAdapter.h
+    modules/SoundModuleHost.h
 )
 
 add_library(jujisynth SHARED ${SOURCES} ${HEADERS})

@@ -387,6 +387,50 @@ void FeluccaSynthHost::noteOffFromAudioThread(int part, int note) noexcept {
     bank_.part_note_off(part, note);
 }
 
+void FeluccaSynthHost::onMidiFromAudioThread(int trackIndex, uint8_t status, uint8_t d1,
+                                             uint8_t d2) noexcept {
+    const int part = audioPartForTrack(trackIndex);
+    if (part < 0) return;
+
+    const uint8_t cmd = status & 0xF0u;
+    switch (cmd) {
+        case 0x90u: {
+            const int note = static_cast<int>(d1 & 0x7Fu);
+            const int vel = static_cast<int>(d2 & 0x7Fu);
+            if (vel > 0) {
+                noteOnFromAudioThread(part, note, vel, trackIndex);
+            } else {
+                noteOffFromAudioThread(part, note);
+            }
+            break;
+        }
+        case 0x80u:
+            noteOffFromAudioThread(part, static_cast<int>(d1 & 0x7Fu));
+            break;
+        case 0xB0u: {
+            const int cc = static_cast<int>(d1 & 0x7Fu);
+            if (cc == 120 || cc == 123) {
+                bank_.part_all_off(part, cc == 120 ? 1 : 0);
+                if (cc == 120) {
+                    auto& st = audioParts_[part];
+                    st.bankSounding = false;
+                    st.cachePos = FE_CTL;
+                    st.prevSample = 0.0f;
+                    st.currSample = 0.0f;
+                    st.resamplePhase = 1.0;
+                    st.resamplerPrimed = false;
+                    st.lastOutput = 0.0f;
+                    st.fadeStart = 0.0f;
+                    st.fadeRemaining = 0;
+                }
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void FeluccaSynthHost::executePanic() noexcept {
     Event discarded{};
     while (eventRing_.pop(discarded)) {

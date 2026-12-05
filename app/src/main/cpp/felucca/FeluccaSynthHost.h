@@ -4,6 +4,7 @@
 #include "Instrument.h"
 #include "SpscRing.h"
 #include "felucca_bank.h"
+#include "../modules/SoundModuleHost.h"
 
 #include <array>
 #include <atomic>
@@ -23,7 +24,7 @@ namespace jujidaw::felucca {
  *    before pushing discrete events to the SPSC ring and managing part leases.
  *  - `init(sampleRate)`: called off the audio thread at stream start/restart.
  */
-class FeluccaSynthHost final : public Instrument {
+class FeluccaSynthHost final : public Instrument, public jujidaw::modules::SoundModuleHost {
 public:
     static constexpr int kMaxParts = FE_NPART;
     static constexpr int kMaxTracks = 16;
@@ -35,7 +36,8 @@ public:
     FeluccaSynthHost(const FeluccaSynthHost&) = delete;
     FeluccaSynthHost& operator=(const FeluccaSynthHost&) = delete;
 
-    // ---- Instrument interface ----
+    // ---- SoundModuleHost / Instrument interface ----
+    const char* moduleId() const noexcept override { return "felucca"; }
     void init(double sampleRate) override;
     float process() override;
     void noteOn(int note, int velocity) override;
@@ -45,14 +47,16 @@ public:
 
     // ---- Audio-thread / mixer integration ----
     /** Drain pending panic and ring events once per audio buffer before Transport dispatches notes. */
-    void prepareForBlock() noexcept;
+    void prepareForBlock() noexcept override;
     /** O(1) audio-thread lookup of the Felucca part bound to `trackIndex`, or -1 if none. */
     int audioPartForTrack(int trackIndex) const noexcept;
-    void processToTracks(float* outputs, int trackCount) noexcept;
+    bool handlesTrack(int trackIndex) const noexcept override { return audioPartForTrack(trackIndex) >= 0; }
+    void onMidiFromAudioThread(int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept override;
+    void processToTracks(float* outputs, int trackCount) noexcept override;
     void noteOnFromAudioThread(int part, int note, int velocity, int trackIndex = -1) noexcept;
     void noteOffFromAudioThread(int part, int note) noexcept;
-    void requestPanic() noexcept;
-    bool needsProcessing() const noexcept;
+    void requestPanic() noexcept override;
+    bool needsProcessing() const noexcept override;
 
     // ---- Producer lease & control API (UI / MIDI threads) ----
     /** Acquire a part bound to `trackIndex` (0..kMaxTracks-1). Returns 0 on failure. */

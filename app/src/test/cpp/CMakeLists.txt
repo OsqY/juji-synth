@@ -43,6 +43,23 @@ if(FELUCCA_SANITIZE)
 endif()
 add_test(NAME felucca_host COMMAND felucca_host_test)
 
+add_executable(sound_module_host_test
+    SoundModuleHostTest.cpp
+    ../../main/cpp/felucca/FeluccaSynthHost.cpp
+)
+target_include_directories(sound_module_host_test PRIVATE ../../main/cpp ../../main/cpp/felucca)
+target_link_libraries(sound_module_host_test PRIVATE felucca_44100 felucca_48000 felucca_96000 Threads::Threads)
+set_target_properties(sound_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(sound_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(sound_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(sound_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME sound_module_host COMMAND sound_module_host_test)
+
 set(SOUNDTOUCH_HOST_DIR ${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/soundtouch)
 add_library(soundtouch_host STATIC
     ${SOUNDTOUCH_HOST_DIR}/source/AAFilter.cpp

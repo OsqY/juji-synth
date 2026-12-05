@@ -105,22 +105,39 @@ void Transport::firePendingEvents(AudioEngine& engine, int64_t bufferStartSample
 
         switch (event.type) {
             case ScheduledEventType::NOTE_ON: {
-                int vel = static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f);
-                const int feluccaPart = engine.getFelucca().audioPartForTrack(track);
-                if (feluccaPart >= 0) {
-                    engine.getFelucca().noteOnFromAudioThread(
-                        feluccaPart, event.data.noteEvent.note, vel, track);
+                int vel = std::clamp(static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f), 1, 127);
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(
+                        track,
+                        0x90u,
+                        static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
+                        static_cast<uint8_t>(vel & 0x7F));
                 } else {
                     engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
                 }
                 break;
             }
             case ScheduledEventType::NOTE_OFF: {
-                const int feluccaPart = engine.getFelucca().audioPartForTrack(track);
-                if (feluccaPart >= 0) {
-                    engine.getFelucca().noteOffFromAudioThread(feluccaPart, event.data.noteEvent.note);
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(
+                        track,
+                        0x80u,
+                        static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
+                        0u);
                 } else {
                     engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
+                }
+                break;
+            }
+            case ScheduledEventType::MIDI_CC:
+            case ScheduledEventType::PITCH_BEND:
+            case ScheduledEventType::PROGRAM_CHANGE: {
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(
+                        track,
+                        event.data.midi.status,
+                        event.data.midi.d1,
+                        event.data.midi.d2);
                 }
                 break;
             }
