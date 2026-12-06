@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.room.Room
 import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.fimba.FimbaModuleBackend
 import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
@@ -59,6 +60,7 @@ class JujiDawApp : Application() {
             ensureAudioEngineStarted()
         }
         TrackInstrumentRegistry.registerModule(JiantModuleBackend)
+        TrackInstrumentRegistry.registerModule(FimbaModuleBackend)
 
         // Hydrate persisted app settings and seed any missing factory presets.
         applicationScope.launch {

@@ -200,6 +200,12 @@ void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
                     std::memory_order_release);
             }
         }
+    } else if (ops_.channelProgram != nullptr) {
+        for (int ch = 0; ch < chCount; ++ch) {
+            channelPrograms_[static_cast<size_t>(ch)].store(
+                ops_.channelProgram(static_cast<uint32_t>(ch)),
+                std::memory_order_release);
+        }
     }
 
     if (screenActive_.load(std::memory_order_acquire) &&

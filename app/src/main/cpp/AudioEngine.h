@@ -17,6 +17,7 @@
 #include "AudioClipPlayer.h"
 #include "Filter.h"
 #include "felucca/FeluccaSynthHost.h"
+#include "fimba/FimbaModuleHost.h"
 #include "fm1/Fm1ModuleHost.h"
 #include "jiant/JiantModuleHost.h"
 #include "modules/SoundModuleHost.h"
@@ -213,6 +214,7 @@ private:
     std::unique_ptr<SamplerInstrument> sampler_;
     jujidaw::felucca::FeluccaSynthHost feluccaHost_;
     jujidaw::jiant::JiantModuleHost jiantHost_;
+    jujidaw::fimba::FimbaModuleHost fimbaHost_;
     std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
     std::atomic<int> soundModuleCount_{0};
     std::array<jujidaw::fm1::Fm1ModuleHost*, MAX_SOUND_MODULES> fm1Modules_{};

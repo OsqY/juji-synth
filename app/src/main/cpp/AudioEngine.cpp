@@ -18,6 +18,7 @@ AudioEngine::AudioEngine() {
     }
     registerSoundModule(&feluccaHost_);
     registerFm1Module(&jiantHost_);
+    registerFm1Module(&fimbaHost_);
 }
 
 bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {

@@ -51,6 +51,9 @@ endforeach()
 # JIANT (GPL-3.0-only): headless M-VAVE FM-1 C core isolated into libjiant_core.a
 include(${CMAKE_CURRENT_SOURCE_DIR}/jiant/jiant.cmake)
 
+# FiMba-1 (GPL-3.0-only): modal kalimba & granular cloud isolated into libfimba_core.a
+include(${CMAKE_CURRENT_SOURCE_DIR}/fimba/fimba.cmake)
+
 set(SOURCES
     AudioEngine.cpp
     Oscillator.cpp
@@ -84,6 +87,7 @@ set(SOURCES
     fm1/Fm1Jni.cpp
     jiant/JiantModuleHost.cpp
     jiant/JiantJni.cpp
+    fimba/FimbaModuleHost.cpp
 )
 
 set(HEADERS
@@ -124,6 +128,8 @@ set(HEADERS
     fm1/Fm1ModuleHost.h
     jiant/JiantModuleHost.h
     jiant/jiant_bridge.h
+    fimba/FimbaModuleHost.h
+    fimba/fimba_bridge.h
     modules/MidiEventRing.h
     modules/RateAdapter.h
     modules/SoundModuleHost.h
@@ -137,7 +143,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core)
+target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)

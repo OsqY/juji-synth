@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import com.jujidaw.audio.fimba.FimbaModuleBackend
 import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.FeluccaTrackSessionStore
@@ -39,6 +40,7 @@ class JiantGrooveboxUiTest {
         TrackInstrumentRegistry.clear()
         FeluccaTrackSessionStore.clear()
         TrackInstrumentRegistry.registerModule(JiantModuleBackend)
+        TrackInstrumentRegistry.registerModule(FimbaModuleBackend)
         ActiveTrackStore.selectTrack(0, focusTrack = true)
     }
 
@@ -47,6 +49,7 @@ class JiantGrooveboxUiTest {
         TrackInstrumentRegistry.clear()
         FeluccaTrackSessionStore.clear()
         TrackInstrumentRegistry.registerModule(JiantModuleBackend)
+        TrackInstrumentRegistry.registerModule(FimbaModuleBackend)
     }
 
     @Test
@@ -57,8 +60,9 @@ class JiantGrooveboxUiTest {
             }
         }
 
+        composeRule.onNodeWithTag("shape-instrument-fm1-picker").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("shape-instrument-module-jiant").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("shape-instrument-module-jiant").assertIsSelected()
+        composeRule.onNodeWithTag("shape-instrument-fm1-picker").assertIsSelected()
 
         composeRule.onNodeWithTag("jiant-mode-groovebox").assertIsDisplayed().assertIsSelected()
         composeRule.onNodeWithTag("jiant-groovebox-root").assertIsDisplayed()
