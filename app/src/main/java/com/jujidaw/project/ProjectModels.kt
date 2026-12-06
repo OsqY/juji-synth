@@ -161,6 +161,15 @@ data class Project(
     val trackFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
     /** Per-pad Felucca engine, preset, and parameter overrides for synth pads (0..31). */
     val padFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
+    /** Per-module, per-channel persisted state (`moduleId -> (channel -> state)`). */
+    val moduleChannelStates: Map<String, Map<Int, ModuleChannelState>> = emptyMap(),
+)
+
+/** Serializable program & CC state for one MIDI channel of an external/firmware sound module. */
+@Serializable
+data class ModuleChannelState(
+    val program: Int = 0,
+    val ccValues: Map<Int, Int> = emptyMap(),
 )
 
 /** Extensible sound source assignment for a mixer/timeline track (`0..15`). */

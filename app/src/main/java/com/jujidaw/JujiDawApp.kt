@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.room.Room
 import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.SettingsDataStore
@@ -12,6 +13,7 @@ import com.jujidaw.data.seedFactoryPresets
 import com.jujidaw.engine.TransportController
 import com.jujidaw.midi.MidiController
 import com.jujidaw.midi.MidiRouter
+import com.jujidaw.project.TrackInstrumentRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,7 @@ class JujiDawApp : Application() {
         if (SynthEngine.isLoaded) {
             ensureAudioEngineStarted()
         }
+        TrackInstrumentRegistry.registerModule(JiantModuleBackend)
 
         // Hydrate persisted app settings and seed any missing factory presets.
         applicationScope.launch {

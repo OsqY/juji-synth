@@ -17,6 +17,7 @@
 #include "AudioClipPlayer.h"
 #include "Filter.h"
 #include "felucca/FeluccaSynthHost.h"
+#include "jiant/JiantModuleHost.h"
 #include "modules/SoundModuleHost.h"
 #include <array>
 #include <memory>
@@ -151,6 +152,8 @@ public:
     SynthInstrument& getSynth() { return *synthInstrument_; }
     jujidaw::felucca::FeluccaSynthHost& getFelucca() { return feluccaHost_; }
     const jujidaw::felucca::FeluccaSynthHost& getFelucca() const { return feluccaHost_; }
+    jujidaw::jiant::JiantModuleHost& getJiant() { return jiantHost_; }
+    const jujidaw::jiant::JiantModuleHost& getJiant() const { return jiantHost_; }
     static constexpr int MAX_SOUND_MODULES = 8;
     bool registerSoundModule(jujidaw::modules::SoundModuleHost* host);
     jujidaw::modules::SoundModuleHost* findSoundModuleForTrack(int trackIndex) const noexcept;
@@ -206,6 +209,7 @@ private:
     std::unique_ptr<SynthInstrument> synthInstrument_;
     std::unique_ptr<SamplerInstrument> sampler_;
     jujidaw::felucca::FeluccaSynthHost feluccaHost_;
+    jujidaw::jiant::JiantModuleHost jiantHost_;
     std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
     std::atomic<int> soundModuleCount_{0};
     // Per-pad synth pool: lazily created SynthInstrument instances,

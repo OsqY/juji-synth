@@ -98,6 +98,10 @@ interface SoundModuleBackend {
         trackIndex: Int,
         channel: Int,
     ): String = "${displayName.uppercase()} CH${channel + 1}"
+
+    fun snapshotChannelStates(): Map<Int, ModuleChannelState> = emptyMap()
+
+    fun restoreChannelStates(states: Map<Int, ModuleChannelState>) = Unit
 }
 
 /**
@@ -401,15 +405,40 @@ class TrackInstrumentCoordinator(
             }
 
             _trackSources.value = restored
+            _moduleStateRevision.update { it + 1L }
         }
     }
 
-    fun clear() {
-        synchronized(lock) {
-            detachAllFirmwareLocked()
-            felucca.clear()
-            _trackSources.value = emptyMap()
+    fun snapshotModuleStates(): Map<String, Map<Int, ModuleChannelState>> {
+        val entries = synchronized(lock) { backends.entries.map { it.key to it.value } }
+        return buildMap {
+            entries.forEach { (moduleId, backend) ->
+                val state = backend.snapshotChannelStates()
+                if (state.isNotEmpty()) {
+                    put(moduleId, state)
+                }
+            }
         }
+    }
+
+    fun restoreModuleStates(states: Map<String, Map<Int, ModuleChannelState>>) {
+        val entries = synchronized(lock) { backends.entries.map { it.key to it.value } }
+        entries.forEach { (moduleId, backend) ->
+            backend.restoreChannelStates(states[moduleId].orEmpty())
+        }
+        _moduleStateRevision.update { it + 1L }
+    }
+
+    fun clear() {
+        val entries =
+            synchronized(lock) {
+                detachAllFirmwareLocked()
+                felucca.clear()
+                _trackSources.value = emptyMap()
+                backends.values.toList()
+            }
+        entries.forEach { it.restoreChannelStates(emptyMap()) }
+        _moduleStateRevision.update { it + 1L }
     }
 
     internal fun syncFromFelucca(instruments: Map<Int, TrackInstrumentKind>) {
@@ -540,6 +569,10 @@ object TrackInstrumentRegistry {
         legacyInstruments: Map<Int, TrackInstrumentKind>,
         feluccaStates: Map<Int, FeluccaTrackState>,
     ) = coordinator.restore(sources, legacyInstruments, feluccaStates)
+
+    fun snapshotModuleStates(): Map<String, Map<Int, ModuleChannelState>> = coordinator.snapshotModuleStates()
+
+    fun restoreModuleStates(states: Map<String, Map<Int, ModuleChannelState>>) = coordinator.restoreModuleStates(states)
 
     fun clear() {
         coordinator.clear()

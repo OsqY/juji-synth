@@ -4,6 +4,7 @@ project(felucca_host_test LANGUAGES C CXX)
 # Linux host tests for the Felucca bank. Run through the Gradle task `feluccaHostTest`
 # (or: cmake -S app/src/test/cpp -B build/felucca-host-test && cmake --build ... && ctest).
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/felucca/felucca.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/jiant/jiant.cmake)
 
 option(FELUCCA_SANITIZE "Build the bank and tests with ASan + UBSan" OFF)
 
@@ -122,3 +123,26 @@ foreach(RATE 44100 48000 96000)
     add_test(NAME no_heap_or_io_symbols_${RATE}
         COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_no_heap_symbols.sh $<TARGET_FILE:felucca_${RATE}>)
 endforeach()
+
+if(FELUCCA_SANITIZE)
+    target_compile_options(jiant_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
+endif()
+
+add_executable(jiant_module_host_test
+    JiantModuleHostTest.cpp
+    ../../main/cpp/jiant/JiantModuleHost.cpp
+)
+target_include_directories(jiant_module_host_test PRIVATE ../../main/cpp ../../main/cpp/jiant)
+target_link_libraries(jiant_module_host_test PRIVATE jiant_core Threads::Threads)
+set_target_properties(jiant_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(jiant_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(jiant_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(jiant_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME jiant_module_host COMMAND jiant_module_host_test)
+add_test(NAME jiant_symbol_hygiene
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_jiant_symbols.sh $<TARGET_FILE:jiant_core>)

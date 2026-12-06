@@ -90,6 +90,7 @@ object ProjectAutosave {
             trackSoundSources = TrackInstrumentRegistry.snapshotSources(),
             trackFeluccaStates = feluccaStates,
             padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
+            moduleChannelStates = TrackInstrumentRegistry.snapshotModuleStates(),
         )
     }
 
@@ -128,6 +129,7 @@ object ProjectAutosave {
             legacyInstruments = project.trackInstruments,
             feluccaStates = project.trackFeluccaStates,
         )
+        TrackInstrumentRegistry.restoreModuleStates(project.moduleChannelStates)
         for (clip in project.arrangement.clips) {
             if (clip is AudioClip) {
                 val full = ProjectPathPolicy.audioFile(projectsBase, clip.audioFilePath)

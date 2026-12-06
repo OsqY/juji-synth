@@ -48,6 +48,9 @@ foreach(FELUCCA_RATE 44100 48000 96000)
     felucca_add_variant(${FELUCCA_RATE})
 endforeach()
 
+# JIANT (GPL-3.0-only): headless M-VAVE FM-1 C core isolated into libjiant_core.a
+include(${CMAKE_CURRENT_SOURCE_DIR}/jiant/jiant.cmake)
+
 set(SOURCES
     AudioEngine.cpp
     Oscillator.cpp
@@ -77,6 +80,8 @@ set(SOURCES
     JniBridge.cpp
     felucca/FeluccaSynthHost.cpp
     felucca/FeluccaJni.cpp
+    jiant/JiantModuleHost.cpp
+    jiant/JiantJni.cpp
 )
 
 set(HEADERS
@@ -113,6 +118,8 @@ set(HEADERS
     felucca/SpscRing.h
     felucca/FeluccaSynthHost.h
     felucca/felucca_bank.h
+    jiant/JiantModuleHost.h
+    jiant/jiant_bridge.h
     modules/MidiEventRing.h
     modules/RateAdapter.h
     modules/SoundModuleHost.h
@@ -126,7 +133,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000)
+target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)

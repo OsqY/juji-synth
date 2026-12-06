@@ -17,6 +17,7 @@ AudioEngine::AudioEngine() {
         scopeBuffer_[i] = 0.0f;
     }
     registerSoundModule(&feluccaHost_);
+    registerSoundModule(&jiantHost_);
 }
 
 bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {
