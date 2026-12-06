@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiLearnMode
 import com.jujidaw.model.MidiTarget
@@ -68,6 +69,8 @@ import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.create.buildModuleCatalogue
 import com.jujidaw.ui.felucca.FeluccaDeviceStore
 import com.jujidaw.ui.felucca.FeluccaDeviceView
+import com.jujidaw.ui.jiant.JiantGrooveboxView
+import com.jujidaw.ui.jiant.JiantSurfaceMode
 import com.jujidaw.ui.modules.ModuleDeviceView
 import com.jujidaw.ui.pads.PadParamIds
 import com.jujidaw.ui.theme.BorderHairline
@@ -94,6 +97,7 @@ fun SynthScreen(
     viewModel: SynthViewModel = viewModel(),
     modifier: Modifier = Modifier,
     onOpenSoundCatalogue: (() -> Unit)? = null,
+    onResampleToArrange: ((trackIndex: Int, wavPath: String, durationTicks: Long) -> Unit)? = null,
 ) {
     val colors = SootTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -108,6 +112,7 @@ fun SynthScreen(
     var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
     var feluccaLearnMode by rememberSaveable { mutableStateOf(false) }
     var moduleLearnMode by rememberSaveable { mutableStateOf(false) }
+    var jiantSurfaceMode by rememberSaveable { mutableStateOf(JiantSurfaceMode.GROOVEBOX) }
     var miniKeysExpanded by rememberSaveable { mutableStateOf(false) }
 
     val isTrackTarget = uiState.selectedPadIndex < 0
@@ -131,6 +136,8 @@ fun SynthScreen(
     val isFelucca = activeSource is TrackSoundSource.Felucca
     val isModule = activeModuleSource != null
     val isSubtractive = !isFelucca && !isModule
+    val isJiantModule = isTrackTarget && activeModuleSource?.moduleId == JiantModuleBackend.MODULE_ID
+    val showingJiantGroovebox = isJiantModule && jiantSurfaceMode == JiantSurfaceMode.GROOVEBOX
     val activeFeluccaState =
         when {
             !isFelucca -> null
@@ -163,6 +170,12 @@ fun SynthScreen(
     LaunchedEffect(uiState.selectedTrack, uiState.selectedPadIndex, activeSource) {
         feluccaLearnMode = false
         moduleLearnMode = false
+    }
+
+    LaunchedEffect(showingJiantGroovebox) {
+        if (showingJiantGroovebox) {
+            moduleLearnMode = false
+        }
     }
 
     DisposableEffect(Unit) {
@@ -282,7 +295,12 @@ fun SynthScreen(
                                     viewModel.clearMidiLearn()
                                 }
                                 feluccaLearnMode = false
-                                moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
+                                if (showingJiantGroovebox) {
+                                    jiantSurfaceMode = JiantSurfaceMode.QUICK_CCS
+                                    moduleLearnMode = isTrackTarget
+                                } else {
+                                    moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
+                                }
                             }
                             else -> {
                                 feluccaLearnMode = false
@@ -405,6 +423,11 @@ fun SynthScreen(
                         activeTab = activeTab,
                         onSelectTab = { activeTab = it },
                     )
+                } else if (isJiantModule) {
+                    JiantSurfaceModeStrip(
+                        mode = jiantSurfaceMode,
+                        onSelectMode = { jiantSurfaceMode = it },
+                    )
                 }
             }
 
@@ -428,34 +451,48 @@ fun SynthScreen(
                             .fillMaxWidth(),
                 )
             } else if (activeModuleSource != null) {
-                ModuleDeviceView(
-                    trackIndex = uiState.selectedTrack,
-                    moduleId = activeModuleSource.moduleId,
-                    assignedChannel = activeModuleSource.channel,
-                    onAssignChannel = { nextCh ->
-                        if (nextCh != activeModuleSource.channel) {
-                            viewModel.releaseAllPreviewNotes()
-                            val updated =
-                                TrackInstrumentRegistry.setTrackSource(
-                                    uiState.selectedTrack,
-                                    TrackSoundSource.FirmwareModule(activeModuleSource.moduleId, nextCh),
-                                )
-                            if (!updated) {
-                                Toast.makeText(
-                                    context,
-                                    "Channel CH${nextCh + 1} unavailable",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
+                val assignModuleChannel: (Int) -> Unit = { nextCh ->
+                    if (nextCh != activeModuleSource.channel) {
+                        viewModel.releaseAllPreviewNotes()
+                        val updated =
+                            TrackInstrumentRegistry.setTrackSource(
+                                uiState.selectedTrack,
+                                TrackSoundSource.FirmwareModule(activeModuleSource.moduleId, nextCh),
+                            )
+                        if (!updated) {
+                            Toast.makeText(
+                                context,
+                                "Channel CH${nextCh + 1} unavailable",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
-                    },
-                    midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
-                    onMidiLearnModeChange = { moduleLearnMode = it },
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                )
+                    }
+                }
+                if (showingJiantGroovebox) {
+                    JiantGrooveboxView(
+                        trackIndex = uiState.selectedTrack,
+                        assignedChannel = activeModuleSource.channel,
+                        onAssignChannel = assignModuleChannel,
+                        onResampleToArrange = onResampleToArrange,
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                    )
+                } else {
+                    ModuleDeviceView(
+                        trackIndex = uiState.selectedTrack,
+                        moduleId = activeModuleSource.moduleId,
+                        assignedChannel = activeModuleSource.channel,
+                        onAssignChannel = assignModuleChannel,
+                        midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
+                        onMidiLearnModeChange = { moduleLearnMode = it },
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                    )
+                }
             } else {
                 Column(
                     modifier =
@@ -898,6 +935,56 @@ private fun SynthSectionTabStrip(
             ) {
                 Text(
                     text = tab.label,
+                    style = LabelSmall,
+                    color = if (isSelected) colors.amber else colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun JiantSurfaceModeStrip(
+    mode: JiantSurfaceMode,
+    onSelectMode: (JiantSurfaceMode) -> Unit,
+) {
+    val colors = SootTheme.colors
+    val options =
+        listOf(
+            Triple(JiantSurfaceMode.GROOVEBOX, "Groovebox", "jiant-mode-groovebox"),
+            Triple(JiantSurfaceMode.QUICK_CCS, "Quick CCs", "jiant-mode-ccs"),
+        )
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .selectableGroup()
+                .testTag("jiant-surface-mode-strip"),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEach { (candidate, label, tag) ->
+            val isSelected = candidate == mode
+            Box(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = TouchTargetMin)
+                        .clip(SynthControlShape)
+                        .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                        .border(
+                            BorderHairline,
+                            if (isSelected) colors.amber else colors.hairlineSubtle,
+                            SynthControlShape,
+                        )
+                        .selectable(selected = isSelected, role = Role.Tab) { onSelectMode(candidate) }
+                        .padding(horizontal = Spacing.md)
+                        .testTag(tag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
                     style = LabelSmall,
                     color = if (isSelected) colors.amber else colors.textPrimary,
                     maxLines = 1,

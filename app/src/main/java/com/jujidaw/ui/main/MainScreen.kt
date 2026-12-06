@@ -309,6 +309,28 @@ fun MainScreen(modifier: Modifier = Modifier) {
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             },
+                            onResampleToArrange = { trackIndex, wavPath, durationTicks ->
+                                val wavFile = java.io.File(wavPath)
+                                if (wavPath.isNotBlank() && wavFile.isFile) {
+                                    val beforeCount = timelineViewModel.arrangement.value.clips.size
+                                    val transport = timelineViewModel.transportState.value
+                                    val targetTick = transport.position.toTicks(transport.timeSignature)
+                                    timelineViewModel.addAudioClip(
+                                        trackIndex = trackIndex,
+                                        startTick = targetTick,
+                                        path = wavPath,
+                                        durationTicks = durationTicks,
+                                    )
+                                    val afterCount = timelineViewModel.arrangement.value.clips.size
+                                    val message =
+                                        if (afterCount > beforeCount) {
+                                            "Placed JIANT clip on Track ${trackIndex + 1}"
+                                        } else {
+                                            "Could not add JIANT clip to Arrange"
+                                        }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             onSelectSubMode = { createSubMode = it },
                             onSelectPerformMode = { performMode = it },
                         )
@@ -692,6 +714,7 @@ private fun CreateWorkspaceHost(
     onOpenPadCatalogue: (Int) -> Unit,
     onOpenPadShape: (Int) -> Unit,
     onPlacePatternOnTimeline: (Int) -> Unit,
+    onResampleToArrange: ((trackIndex: Int, wavPath: String, durationTicks: Long) -> Unit)? = null,
     onSelectSubMode: (CreateSubMode) -> Unit,
     onSelectPerformMode: (PerformMode) -> Unit,
 ) {
@@ -805,6 +828,7 @@ private fun CreateWorkspaceHost(
                     SynthScreen(
                         viewModel = synthViewModel,
                         onOpenSoundCatalogue = onOpenSoundCatalogue,
+                        onResampleToArrange = onResampleToArrange,
                     )
                 CreateSubMode.SEQUENCE ->
                     SequencerScreen(
