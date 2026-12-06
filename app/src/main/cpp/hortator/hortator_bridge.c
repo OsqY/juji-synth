@@ -477,7 +477,13 @@ size_t hortator_juji_state_save(uint8_t* dst, size_t cap) {
     hdr.solo = song.solo;
     hdr.lslot = song.lslot;
     hdr.lockBank = mo.b;
+    if (hdr.lockBank.magic == 0u) {
+        lk_seal(&hdr.lockBank, hdr.lockBank.slot & 3u);
+    }
     hdr.activeVarBank = var_buf[var_play];
+    if (hdr.activeVarBank.magic == 0u && hdr.activeVarBank.used == 0u) {
+        var_empty(&hdr.activeVarBank, hdr.activeVarBank.slot & 3u);
+    }
     for (uint32_t k = 0u; k < NTRK; ++k) {
         for (uint32_t p = 0u; p < P_COUNT; ++p) {
             hdr.trackParams[k][p] = trk[k].p[p];

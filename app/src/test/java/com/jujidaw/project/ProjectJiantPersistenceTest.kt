@@ -209,4 +209,73 @@ class ProjectJiantPersistenceTest {
         assertNull(ProjectRepository.readModuleStateFile(projectDir, "x0x"))
         assertFalse(ProjectRepository.moduleStateFile(projectDir, "x0x")!!.exists())
     }
+
+    @Test
+    fun fullFiveFm1BoxAndCoreEnginesProjectRoundTrip() {
+        val projectDir = tempFolder.newFolder("projAllFiveBoxes")
+        val allSources =
+            mapOf(
+                0 to TrackSoundSource.Subtractive,
+                1 to TrackSoundSource.Felucca,
+                2 to TrackSoundSource.FirmwareModule("jiant", 0),
+                3 to TrackSoundSource.FirmwareModule("fimba", 0),
+                4 to TrackSoundSource.FirmwareModule("x0x", 2),
+                5 to TrackSoundSource.FirmwareModule("hortator", 6),
+                6 to TrackSoundSource.FirmwareModule("dxsloop", 0),
+                7 to TrackSoundSource.FirmwareModule("dxsloop", 3),
+            )
+        val project =
+            Project(
+                name = "AllFiveBoxes",
+                trackSoundSources = allSources,
+                moduleClockSync =
+                    mapOf(
+                        "jiant" to true,
+                        "fimba" to false,
+                        "x0x" to true,
+                        "hortator" to true,
+                        "dxsloop" to false,
+                    ),
+                moduleChannelStates =
+                    mapOf(
+                        "jiant" to mapOf(0 to ModuleChannelState(program = 4, ccValues = mapOf(74 to 90))),
+                        "fimba" to mapOf(0 to ModuleChannelState(program = 2, ccValues = mapOf(16 to 72))),
+                        "x0x" to mapOf(2 to ModuleChannelState(program = 9, ccValues = mapOf(17 to 100))),
+                        "hortator" to mapOf(6 to ModuleChannelState(program = 12, ccValues = mapOf(74 to 84))),
+                        "dxsloop" to
+                            mapOf(
+                                0 to ModuleChannelState(program = 7, ccValues = mapOf(16 to 64)),
+                                3 to ModuleChannelState(program = 1, ccValues = mapOf(7 to 110)),
+                            ),
+                    ),
+            )
+
+        val encoded = json.encodeToString(project)
+        val decoded = json.decodeFromString<Project>(encoded)
+        assertEquals(allSources, decoded.trackSoundSources)
+        assertEquals(project.moduleClockSync, decoded.moduleClockSync)
+        assertEquals(project.moduleChannelStates, decoded.moduleChannelStates)
+
+        val moduleIds = listOf("jiant", "fimba", "x0x", "hortator", "dxsloop")
+        val binaryBlobs =
+            mapOf(
+                "jiant" to byteArrayOf(0x4A, 1),
+                "fimba" to byteArrayOf(0x46, 2),
+                "x0x" to byteArrayOf(0x58, 3),
+                "hortator" to byteArrayOf(0x48, 4),
+                "dxsloop" to byteArrayOf(0x44, 5),
+            )
+
+        ProjectRepository.syncModuleStateFiles(
+            project = decoded,
+            sourceDir = projectDir,
+            projectDir = projectDir,
+            moduleIds = moduleIds,
+            explicitStates = binaryBlobs,
+        )
+
+        moduleIds.forEach { id ->
+            assertArrayEquals(binaryBlobs[id], ProjectRepository.readModuleStateFile(projectDir, id))
+        }
+    }
 }

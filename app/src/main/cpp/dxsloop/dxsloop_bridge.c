@@ -801,6 +801,13 @@ int dxsloop_juji_state_load(const uint8_t* src, size_t len) {
     if (!proj_import(&importedProj, &hdr.liveProj, sizeof hdr.liveProj)) {
         return -1;
     }
+    uint32_t totalSteps = 0u;
+    for (uint32_t k = 0u; k < NTRK; ++k) {
+        totalSteps += importedProj.t[k].nst;
+    }
+    if (totalSteps > STEP_POOL) {
+        return -1;
+    }
 
     size_t scanOff = sizeof hdr;
     for (uint32_t i = 0u; i < hdr.sectorCount; ++i) {
@@ -828,6 +835,7 @@ int dxsloop_juji_state_load(const uint8_t* src, size_t len) {
     panel_init();
     dxsloop_init_state();
     dx_bank_read(hdr.dxBankCur);
+    dx_bank_cur = hdr.dxBankCur;
 
     project_apply(&importedProj);
     s_masterRaw = hdr.masterRaw;
