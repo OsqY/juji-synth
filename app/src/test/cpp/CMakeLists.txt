@@ -7,6 +7,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/felucca/felucca.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/jiant/jiant.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/fimba/fimba.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/x0x/x0x.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/hortator/hortator.cmake)
 
 option(FELUCCA_SANITIZE "Build the bank and tests with ASan + UBSan" OFF)
 
@@ -130,6 +131,7 @@ if(FELUCCA_SANITIZE)
     target_compile_options(jiant_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(fimba_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(x0x_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_compile_options(hortator_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
 endif()
 
 add_executable(jiant_module_host_test
@@ -219,3 +221,28 @@ endif()
 add_test(NAME x0x_module_host COMMAND x0x_module_host_test)
 add_test(NAME x0x_symbol_hygiene
     COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_x0x_symbols.sh $<TARGET_FILE:x0x_core>)
+
+add_executable(hortator_module_host_test
+    HortatorModuleHostTest.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
+    ../../main/cpp/hortator/HortatorModuleHost.cpp
+    ../../main/cpp/x0x/X0xModuleHost.cpp
+    ../../main/cpp/fimba/FimbaModuleHost.cpp
+    ../../main/cpp/jiant/JiantModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+)
+target_include_directories(hortator_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1 ../../main/cpp/hortator ../../main/cpp/x0x ../../main/cpp/fimba ../../main/cpp/jiant)
+target_link_libraries(hortator_module_host_test PRIVATE hortator_core x0x_core fimba_core jiant_core soundtouch_host Threads::Threads)
+set_target_properties(hortator_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(hortator_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(hortator_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(hortator_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME hortator_module_host COMMAND hortator_module_host_test)
+add_test(NAME hortator_symbol_hygiene
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_hortator_symbols.sh $<TARGET_FILE:hortator_core>)
