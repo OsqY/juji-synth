@@ -42,6 +42,17 @@ val RadiusMd = 6.dp
 /** Toolbar, sheet corner. */
 val RadiusLg = 8.dp
 
+/** Slide-over drawer / sheet corner. */
+val RadiusSheet = 10.dp
+
+// ── Stroke weights ──────────────────────────────────────────────────
+
+/** Standard 1dp hairline structural border/divider. */
+val BorderHairline = 1.dp
+
+/** Focused / active selection border stroke. */
+val BorderFocus = 1.5.dp
+
 // ── Fixed structural heights / widths ───────────────────────────────
 
 /** Single transport strip height. */

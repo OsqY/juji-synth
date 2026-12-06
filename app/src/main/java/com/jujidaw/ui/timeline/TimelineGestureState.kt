@@ -10,6 +10,8 @@ internal sealed interface TimelineGestureState {
     data class ResizingEnd(val clipId: String) : TimelineGestureState
     data class Deleting(val deletedIds: Set<String>) : TimelineGestureState
     data object Scrubbing : TimelineGestureState
+    data object DraggingLoopStart : TimelineGestureState
+    data object DraggingLoopEnd : TimelineGestureState
 }
 
 internal sealed interface TimelineGestureEvent {
@@ -21,6 +23,8 @@ internal sealed interface TimelineGestureEvent {
     data class BeginDelete(val clipIds: Set<String>) : TimelineGestureEvent
     data object UpdateDelete : TimelineGestureEvent
     data object BeginScrub : TimelineGestureEvent
+    data object BeginDragLoopStart : TimelineGestureEvent
+    data object BeginDragLoopEnd : TimelineGestureEvent
     data object Finish : TimelineGestureEvent
     data object Cancel : TimelineGestureEvent
 }
@@ -69,6 +73,10 @@ internal fun reduceTimelineGestureState(
         TimelineGestureEvent.UpdateDelete -> state
         TimelineGestureEvent.BeginScrub ->
             if (state == TimelineGestureState.Idle) TimelineGestureState.Scrubbing else state
+        TimelineGestureEvent.BeginDragLoopStart ->
+            if (state == TimelineGestureState.Idle) TimelineGestureState.DraggingLoopStart else state
+        TimelineGestureEvent.BeginDragLoopEnd ->
+            if (state == TimelineGestureState.Idle) TimelineGestureState.DraggingLoopEnd else state
         TimelineGestureEvent.Finish,
         TimelineGestureEvent.Cancel,
         -> TimelineGestureState.Idle

@@ -3,11 +3,14 @@
 #include <fstream>
 #include <algorithm>
 #include <cmath>
+#ifdef __ANDROID__
 #include <android/log.h>
-#include "SoundTouch.h"
-
 #define LOG_TAG "JujiSampleBuffer"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#else
+#define LOGE(...) ((void)0)
+#endif
+#include "SoundTouch.h"
 
 SampleBuffer::SampleBuffer(std::vector<float> samples, int sampleRate, int channels)
     : samples_(std::move(samples)), sampleRate_(sampleRate), channels_(channels) {}
@@ -126,15 +129,19 @@ bool SampleBuffer::loadFromWav(const char* path) {
             file.read(reinterpret_cast<char*>(&bps), 2);
             bitsPerSample = bps;
             isFloat = (audioFormat == 3) || (bps == 32 && audioFormat == 0xFFFE);
+            uint32_t bytesRead = 16;
 
             // WAVEFORMATEXTENSIBLE: read sub-format GUID to determine float vs PCM.
             if (audioFormat == 0xFFFE && chunkSize >= 40) {
+                uint16_t cbSize;
                 uint16_t validBitsPerSample;
                 uint32_t channelMask;
                 char subFormat[16];
+                file.read(reinterpret_cast<char*>(&cbSize), 2);
                 file.read(reinterpret_cast<char*>(&validBitsPerSample), 2);
                 file.read(reinterpret_cast<char*>(&channelMask), 4);
                 file.read(subFormat, 16);
+                bytesRead += 24;
                 // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: 00000003-0000-0010-8000-00AA00389B71
                 // KSDATAFORMAT_SUBTYPE_PCM:       00000001-0000-0010-8000-00AA00389B71
                 if (subFormat[0] == (char)0x03 && subFormat[1] == (char)0x00 && subFormat[2] == (char)0x00 && subFormat[3] == (char)0x00 &&
@@ -147,8 +154,8 @@ bool SampleBuffer::loadFromWav(const char* path) {
                 }
             }
 
-            if (chunkSize > 16) {
-                file.seekg(chunkSize - 16, std::ios::cur);
+            if (chunkSize > bytesRead) {
+                file.seekg(chunkSize - bytesRead, std::ios::cur);
             }
         } else if (std::strncmp(chunkId, "data", 4) == 0) {
             sampleRate_ = formatSampleRate;
@@ -173,7 +180,7 @@ bool SampleBuffer::loadFromWav(const char* path) {
                     std::vector<int16_t> raw(numSamples);
                     file.read(reinterpret_cast<char*>(raw.data()), numBytes);
                     size_t read = file.gcount();
-                    if (read != numBytes) {
+                    if (numBytes < 0 || read != static_cast<size_t>(numBytes)) {
                         LOGE("WAV data chunk size mismatch: header says %d bytes, "
                              "but only %zu bytes on disk — audio may be truncated. "
                              "Source: %s", numBytes, read, path);

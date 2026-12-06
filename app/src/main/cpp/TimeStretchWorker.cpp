@@ -56,7 +56,7 @@ void TimeStretchWorker::loop() {
 
         bool success = false;
         if (job.padIndex >= 0 && job.padIndex < NUM_PADS) {
-            const auto& src = sampler_->getPad(job.padIndex).buffer;
+            const auto src = sampler_->getPadBuffer(job.padIndex);
             if (src && src->isLoaded()) {
                 auto stretched = src->createTimeStretched(
                     job.tempoChangePercent, job.pitchSemiTones, job.rateChangePercent);

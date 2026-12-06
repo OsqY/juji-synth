@@ -1,14 +1,20 @@
 package com.jujidaw
 
 import android.app.Application
+import android.util.Log
 import androidx.room.Room
 import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
+import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.data.seedFactoryPresets
 import com.jujidaw.engine.TransportController
+import com.jujidaw.midi.MidiController
 import com.jujidaw.midi.MidiRouter
+import com.jujidaw.project.TrackInstrumentRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +39,11 @@ class JujiDawApp : Application() {
         MidiRouter(MidiMappingStore(this)).also { it.load() }
     }
 
+    /** App-scoped USB MIDI device scanner and receiver connected to [midiRouter]. */
+    val midiController: MidiController by lazy {
+        MidiController(this, midiRouter)
+    }
+
     // Current project name (null = no project loaded / autosave only).
     var currentProjectName: String? = null
 
@@ -47,12 +58,23 @@ class JujiDawApp : Application() {
         if (SynthEngine.isLoaded) {
             ensureAudioEngineStarted()
         }
+        TrackInstrumentRegistry.registerModule(JiantModuleBackend)
 
-        // Seed factory presets on first launch
+        // Hydrate persisted app settings and seed any missing factory presets.
         applicationScope.launch {
-            val dao = database.presetDao()
-            if (dao.getPresetCount() == 0) {
+            try {
+                SettingsDataStore(this@JujiDawApp).getSettings()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("JujiDawApp", "Settings hydration failed", e)
+            }
+            try {
                 seedFactoryPresets(database)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("JujiDawApp", "Factory preset seeding failed", e)
             }
         }
     }

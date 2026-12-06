@@ -1,0 +1,45 @@
+#ifndef JUJIDAW_JIANT_BRIDGE_H
+#define JUJIDAW_JIANT_BRIDGE_H
+
+#include "jiant_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Configure JIANT for 6-channel multitimbral track routing (CH1..CH6) and 6 active tracks. */
+void jiant_juji_configure_multitimbral(void);
+
+/** Total factory + user preset count capped at 128 for MIDI Program Change (0..127). */
+uint32_t jiant_juji_preset_count(void);
+
+/**
+ * Copy name and engine name for catalogue preset [index] into caller buffers.
+ * Returns 1 on success, 0 if [index] is out of range.
+ */
+int jiant_juji_preset_info(
+    uint32_t index,
+    char* nameBuf,
+    size_t nameCap,
+    char* engineBuf,
+    size_t engineCap);
+
+/** Send MIDI CC120 (All Sound Off) and CC123 (All Notes Off) across CH1..CH6. */
+void jiant_juji_all_notes_off(void);
+
+/**
+ * Synchronously dispatch a MIDI channel message (`0x80..0xEF`) on the audio thread.
+ * Drains any prior `midi_in_q` items, executes Program Change immediately, and
+ * bypasses the 64-entry USB ring for all other channel messages so bursts (>64 CCs)
+ * and mixed `CC/NoteOn -> PC -> CC` sequences execute in exact chronological order.
+ */
+void jiant_juji_dispatch_midi_now(uint8_t status, uint8_t d1, uint8_t d2);
+
+/** Immediately load catalogue preset [program] on synth track [channel] (0..5). */
+void jiant_juji_apply_program_now(uint32_t channel, uint32_t program);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* JUJIDAW_JIANT_BRIDGE_H */

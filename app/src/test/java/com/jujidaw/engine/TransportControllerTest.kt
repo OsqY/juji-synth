@@ -3,6 +3,7 @@ package com.jujidaw.engine
 import com.jujidaw.model.Arrangement
 import com.jujidaw.model.AutomationPoint
 import com.jujidaw.model.AudioClip
+import com.jujidaw.model.NoteClip
 import com.jujidaw.model.NoteEvent
 import com.jujidaw.model.PPQ
 import com.jujidaw.model.Pattern
@@ -448,28 +449,98 @@ class TransportControllerTest {
             AudioClip(
                 id = "audio-1",
                 trackIndex = 2,
-                startTick = 480L, // starts at beat 1
+                startTick = 480L, // starts at beat 1 (sample 24000)
                 durationTicks = 960L,
                 audioFilePath = "samples/kick.wav",
+                audioStartOffsetSamples = 512L,
             )
         controller.loadArrangement(Arrangement(clips = listOf(audioClip)))
 
-        // Playhead at tick 0
+        // Playhead at tick 0: future clip must NOT start early inside lookahead window.
         fakeScheduler.controlledPlayheadSample = 0L
         controller.scheduleNextBlock()
+        assertEquals("Future audio clip must wait for beat 1", 0, fakeScheduler.audioClipStarts.size)
 
-        // Audio clip start should be triggered
-        assertEquals("Audio clip should be started", 1, fakeScheduler.audioClipStarts.size)
+        // Advance playhead slightly into the clip (24000 + 64 samples).
+        val clipStartSample = controller.tickToSample(480L, 120f)
+        fakeScheduler.controlledPlayheadSample = clipStartSample + 64L
+        controller.scheduleNextBlock()
+
+        assertEquals("Audio clip should start once playhead enters clip", 1, fakeScheduler.audioClipStarts.size)
         val startEvent = fakeScheduler.audioClipStarts[0]
         assertEquals("audio-1", startEvent.clipId)
         assertEquals(2, startEvent.trackIndex)
-        // offsetInBuffer = clipStartSample - currentSample
-        val clipStartSample = controller.tickToSample(480L, 120f) // 24000
         assertEquals(
-            "Offset should be clip start sample",
-            clipStartSample.toInt(),
+            "Start offset in buffer must honor audioStartOffsetSamples + seek delta",
+            512 + 64,
             startEvent.startOffsetInBuffer,
         )
+    }
+
+    @Test
+    fun scheduleNextBlock_loopWrapStopsAndRestartsAudioClips() {
+        val audioClip =
+            AudioClip(
+                id = "audio-loop",
+                trackIndex = 3,
+                startTick = 0L,
+                durationTicks = 480L,
+                audioFilePath = "samples/loop.wav",
+                audioStartOffsetSamples = 128L,
+            )
+        controller.loadArrangement(
+            Arrangement(
+                clips = listOf(audioClip),
+                loopEnabled = true,
+                loopStartTick = 0L,
+                loopEndTick = 960L,
+            ),
+        )
+
+        fakeScheduler.controlledPlayheadSample = 0L
+        controller.scheduleNextBlock()
+        assertEquals(1, fakeScheduler.audioClipStarts.size)
+
+        // Reaching loop end stops the active clip track and clears startedClips for next cycle.
+        fakeScheduler.controlledPlayheadSample = controller.tickToSample(960L, 120f)
+        controller.scheduleNextBlock()
+        assertTrue(fakeScheduler.audioClipStops.contains(3))
+        assertTrue(controller.startedClips.isEmpty())
+    }
+
+    @Test
+    fun scheduleNextBlock_stopsTrimmedAndMutedAudioClipsCleanly() {
+        val audioClip =
+            AudioClip(
+                id = "audio-trim",
+                trackIndex = 4,
+                startTick = 0L,
+                durationTicks = 480L, // ends at sample 24000
+                audioFilePath = "samples/loop.wav",
+            )
+        controller.loadArrangement(Arrangement(clips = listOf(audioClip)))
+        fakeScheduler.controlledPlayheadSample = 0L
+        controller.scheduleNextBlock()
+        assertEquals(1, fakeScheduler.audioClipStarts.size)
+        assertTrue(fakeScheduler.audioClipStops.isEmpty())
+
+        // Past clipEndSample (24000), trimmed clip must stop cleanly.
+        fakeScheduler.controlledPlayheadSample = controller.tickToSample(480L, 120f)
+        controller.scheduleNextBlock()
+        assertEquals(listOf(4), fakeScheduler.audioClipStops)
+        assertTrue(controller.startedClips.isEmpty())
+
+        // Re-load and start again, then mute live -> stops on next scheduler tick.
+        fakeScheduler.audioClipStarts.clear()
+        fakeScheduler.audioClipStops.clear()
+        fakeScheduler.controlledPlayheadSample = 0L
+        controller.scheduleNextBlock()
+        assertEquals(1, fakeScheduler.audioClipStarts.size)
+
+        controller.loadArrangement(Arrangement(clips = listOf(audioClip.copy(mute = true))))
+        fakeScheduler.controlledPlayheadSample = 100L
+        controller.scheduleNextBlock()
+        assertEquals(listOf(4), fakeScheduler.audioClipStops)
     }
 
     @Test
@@ -1111,6 +1182,156 @@ class TransportControllerTest {
         assertEquals(1, fakeScheduler.padTriggers.size)
         assertEquals(0, fakeScheduler.padTriggers.single().padIndex)
         assertEquals(controller.tickToSample(1000L, 120f), fakeScheduler.padTriggers.single().targetSample)
+    }
+
+    @Test
+    fun schedulePatternNotes_melodicNoteSchedulesSynthNoteOnAndNoteOffInsteadOfPad() {
+        val pattern =
+            Pattern(
+                id = 0,
+                trackIndex = 3,
+                lengthTicks = 960L,
+                notes =
+                    listOf(
+                        NoteEvent(
+                            note = 64,
+                            velocity = 0.9f,
+                            startTick = 0L,
+                            durationTicks = 240L,
+                            trackIndex = 3,
+                            padIndex = -1,
+                            isMelodic = true,
+                        ),
+                    ),
+            )
+        controller.loadPatterns(listOf(pattern))
+
+        val clip =
+            PatternClip(
+                id = "pc-melodic",
+                trackIndex = 3,
+                startTick = 0L,
+                durationTicks = 960L,
+                patternId = 0,
+                transpose = 2,
+            )
+        controller.schedulePatternClip(clip, 0L, controller.tickToSample(960L, 120f), 120f)
+
+        assertTrue("Expected zero pad triggers for melodic note", fakeScheduler.padTriggers.isEmpty())
+        assertEquals(1, fakeScheduler.noteOnEvents.size)
+        assertEquals(3, fakeScheduler.noteOnEvents.single().trackIndex)
+        assertEquals(66, fakeScheduler.noteOnEvents.single().note)
+        assertEquals(1, fakeScheduler.noteOffEvents.size)
+        assertEquals(66, fakeScheduler.noteOffEvents.single().note)
+    }
+
+    @Test
+    fun scheduleNoteClip_schedulesDirectTrackNoteOnAndNoteOff() {
+        controller.loadArrangement(
+            Arrangement(
+                clips =
+                    listOf(
+                        NoteClip(
+                            id = "nc-1",
+                            trackIndex = 2,
+                            startTick = 120L,
+                            durationTicks = 240L,
+                            midiNote = 67,
+                            velocity = 0.8f,
+                        ),
+                    ),
+            ),
+        )
+
+        controller.scheduleNextBlock()
+
+        assertEquals(1, fakeScheduler.noteOnEvents.size)
+        assertEquals(2, fakeScheduler.noteOnEvents.single().trackIndex)
+        assertEquals(67, fakeScheduler.noteOnEvents.single().note)
+        assertEquals(1, fakeScheduler.noteOffEvents.size)
+        assertEquals(2, fakeScheduler.noteOffEvents.single().trackIndex)
+        assertEquals(67, fakeScheduler.noteOffEvents.single().note)
+    }
+
+    @Test
+    fun clearPatternLauncher_clearsQueuedAndActivePatterns() {
+        controller.loadPatterns(listOf(simplePattern(id = 0)))
+        controller.queuePattern(0)
+        controller.isSequencerMode = true
+        controller.scheduleNextBlock()
+        assertEquals(0, controller.activePatternId)
+
+        controller.clearPatternLauncher()
+
+        assertEquals(-1, controller.activePatternId)
+        assertEquals(-1, controller.queuedPatternId)
+    }
+
+    @Test
+    fun stopOrReturnToStartStopsOnFirstCallAndRewindsToZeroOnSecondCall() {
+        controller.seek(TransportPosition(bar = 3, beat = 2, tick = 240))
+        controller.play()
+        fakeScheduler.controlledPlayheadSample = controller.tickToSample(2000L, 120f)
+
+        val rewoundFirst = controller.stopOrReturnToStart()
+        assertFalse(rewoundFirst)
+        assertFalse(controller.transportState.playing)
+        // Playhead should NOT jump to 0 on first stop
+        assertTrue(fakeScheduler.lastSetPlayheadSample > 0L)
+
+        val rewoundSecond = controller.stopOrReturnToStart()
+        assertTrue(rewoundSecond)
+        assertEquals(TransportPosition(0, 0, 0), controller.transportState.position)
+        assertEquals(0L, fakeScheduler.lastSetPlayheadSample)
+    }
+
+    @Test
+    fun schedulePatternNotes_routesStepGridPadsToPadsTrackZeroTriggerReleaseAndKeepsMelodicOnTrack0() {
+        val pattern =
+            Pattern(
+                id = 0,
+                trackIndex = 0,
+                lengthSteps = 16,
+                lengthTicks = 16L * TICKS_PER_STEP,
+                notes =
+                    listOf(
+                        NoteEvent(
+                            note = 60,
+                            velocity = 100f / 127f,
+                            startTick = 0L,
+                            durationTicks = 96L,
+                            trackIndex = 0,
+                            padIndex = 2,
+                            isMelodic = false,
+                        ),
+                        NoteEvent(
+                            note = 64,
+                            velocity = 0.8f,
+                            startTick = 0L,
+                            durationTicks = 240L,
+                            trackIndex = 0,
+                            padIndex = -1,
+                            isMelodic = true,
+                        ),
+                    ),
+            )
+        controller.loadPatterns(listOf(pattern))
+        controller.queuePattern(0)
+        controller.isSequencerMode = true
+        fakeScheduler.controlledPlayheadSample = 0L
+
+        controller.scheduleNextBlock()
+
+        val padTrig = fakeScheduler.padTriggers.single()
+        assertEquals("Step-grid pad hits on track 0 must route to PADS track 1", 1, padTrig.trackIndex)
+        assertEquals(2, padTrig.padIndex)
+        val padRel = fakeScheduler.padReleases.single()
+        assertEquals(1, padRel.trackIndex)
+        assertEquals("Step-grid release must use triggerId = 0L to honor oneShot", 0L, padRel.triggerId)
+
+        val noteOn = fakeScheduler.noteOnEvents.single()
+        assertEquals("Melodic notes stay on track 0 SYNTH", 0, noteOn.trackIndex)
+        assertEquals(64, noteOn.note)
     }
 
     // ================================================================

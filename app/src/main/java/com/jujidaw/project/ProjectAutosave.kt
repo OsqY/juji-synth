@@ -3,10 +3,14 @@ package com.jujidaw.project
 import android.content.Context
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantNativeBridge
 import com.jujidaw.data.SettingsDataStore
+import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.engine.TransportController
+import com.jujidaw.model.Arrangement
 import com.jujidaw.model.AudioClip
 import com.jujidaw.model.SynthState
+import com.jujidaw.model.TimeSignature
 import com.jujidaw.model.defaultTrackSynthState
 import com.jujidaw.model.toParamsArray
 import com.jujidaw.ui.pads.PadParamIds
@@ -64,8 +68,9 @@ object ProjectAutosave {
     fun buildProjectFromEngine(
         name: String,
         tc: TransportController,
-    ): Project =
-        Project(
+    ): Project {
+        val (feluccaInstruments, feluccaStates) = FeluccaTrackSessionStore.snapshotPair()
+        return Project(
             name = name,
             bpm = tc.transportState.tempoBpm,
             timeSignature = tc.transportState.timeSignature,
@@ -82,7 +87,14 @@ object ProjectAutosave {
             // store is the bridge that keeps them available here.
             pads = normalizePads(PadSessionStore.snapshot()),
             padSynthStates = PadSynthSessionStore.snapshot(),
+            trackInstruments = feluccaInstruments,
+            trackSoundSources = TrackInstrumentRegistry.snapshotSources(),
+            trackFeluccaStates = feluccaStates,
+            padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
+            moduleChannelStates = TrackInstrumentRegistry.snapshotModuleStates(),
+            jiantClockSync = JiantNativeBridge.isClockSyncEnabled(),
         )
+    }
 
     /** Apply a [Project] to the live engine (BPM, patterns, arrangement, mixer, audio clips). */
     fun applyProjectToEngine(
@@ -95,6 +107,13 @@ object ProjectAutosave {
                 (context.getExternalFilesDir(null) ?: context.filesDir).resolve("projects"),
                 project.name,
             ) ?: return
+        LivePatternRecorder.reset()
+        if (SynthEngine.isLoaded) {
+            JiantNativeBridge.setPlay(false)
+            tc.arrangement.clips.filterIsInstance<AudioClip>().forEach { oldClip ->
+                SynthEngine.unloadAudioClip(oldClip.id)
+            }
+        }
         (context.applicationContext as? JujiDawApp)?.currentProjectName = project.name
         tc.setTempo(project.bpm)
         tc.setTimeSignature(project.timeSignature)
@@ -108,6 +127,18 @@ object ProjectAutosave {
         applyMixerState(project.mixerState)
         JujiDawApp.instance.midiRouter.replaceMappings(project.midiMappings)
         applyTrackSynthStates(project.trackSynthStates)
+        TrackInstrumentRegistry.restore(
+            sources = project.trackSoundSources,
+            legacyInstruments = project.trackInstruments,
+            feluccaStates = project.trackFeluccaStates,
+        )
+        // Restore Kotlin UI mirrors & fallback module state first, then overlay the full binary
+        // JIANT firmware snapshot so restoreModuleStates does not overwrite user patterns/patches.
+        TrackInstrumentRegistry.restoreModuleStates(project.moduleChannelStates)
+        ProjectRepository.readJiantStateFile(projectsBase)?.let { jiantBytes ->
+            JiantNativeBridge.loadBinaryState(jiantBytes)
+        }
+        JiantNativeBridge.setClockSync(project.jiantClockSync)
         for (clip in project.arrangement.clips) {
             if (clip is AudioClip) {
                 val full = ProjectPathPolicy.audioFile(projectsBase, clip.audioFilePath)
@@ -121,6 +152,102 @@ object ProjectAutosave {
         // Re-hydrate pad samplers + cached params so pads survive restart.
         applyPadSettings(project.pads, projectsBase)
         applyPadSynthStates(project.padSynthStates)
+        PadFeluccaSessionStore.restore(project.padFeluccaStates, normalizePads(project.pads))
+        ProjectSessionEpoch.bump()
+    }
+
+    /**
+     * Stop transport, unload every audio buffer and native pad, wipe all UI/session stores,
+     * and persist a genuinely blank project named [name] without cloning the prior session.
+     */
+    suspend fun resetToBlankProject(
+        name: String,
+        tc: TransportController,
+        context: Context,
+    ): Result<Unit> {
+        val appContext = context.applicationContext
+        cancelPendingAutoSave()
+        loadInProgress.set(true)
+        return try {
+            withContext(Dispatchers.IO) {
+                projectIoMutex.withLock {
+                    val blankProject =
+                        Project(
+                            name = name,
+                            bpm = 120f,
+                            timeSignature = TimeSignature(),
+                            swing = 0f,
+                            patterns = List(16) { com.jujidaw.model.Pattern(id = it) },
+                            arrangement = Arrangement(),
+                            automation = emptyList(),
+                            mixerState = MixerState(),
+                            midiMappings = emptyList(),
+                            pads = List(NUM_PADS) { PadSettings() },
+                            padSynthStates = emptyMap(),
+                            trackSynthStates = emptyMap(),
+                            trackInstruments = emptyMap(),
+                            trackFeluccaStates = emptyMap(),
+                            padFeluccaStates = emptyMap(),
+                        )
+
+                    // Validate target name & persist blank project BEFORE wiping live engine/session state.
+                    val repo = ProjectRepository(appContext)
+                    val saveRes =
+                        repo.saveProject(
+                            blankProject,
+                            sourceProjectName = null,
+                            captureLiveJiantState = false,
+                        )
+                    if (saveRes.isFailure) return@withLock saveRes
+
+                    LivePatternRecorder.reset()
+                    tc.restart()
+                    tc.clearPatternLauncher()
+                    tc.setTempo(120f)
+                    tc.setTimeSignature(TimeSignature())
+                    tc.setSwing(0f)
+
+                    if (SynthEngine.isLoaded) {
+                        tc.arrangement.clips.filterIsInstance<AudioClip>().forEach { clip ->
+                            SynthEngine.unloadAudioClip(clip.id)
+                        }
+                        SynthEngine.panic()
+                        SynthEngine.resetEffects()
+                        SynthEngine.setLoop(false, 0L, 0L)
+                        for (i in 0 until NUM_PADS) {
+                            SynthEngine.releasePad(i)
+                            SynthEngine.clearPad(i)
+                            SynthEngine.setPadSynthEnabled(i, false)
+                            SynthEngine.setPadParam(i, PadParamIds.SYNTH_MODE, 0f)
+                        }
+                    }
+
+                    PadSessionStore.clear()
+                    PadSynthSessionStore.clear()
+                    TrackSynthSessionStore.clear()
+                    MixerSessionStore.set(MixerState())
+                    TrackInstrumentRegistry.clear()
+                    JiantNativeBridge.setPlay(false)
+                    JiantNativeBridge.setClockSync(false)
+                    JiantNativeBridge.panicAll()
+                    PadFeluccaSessionStore.clear()
+                    PadSelectionStore.select(0)
+                    PatternSelectionStore.select(0)
+                    ActiveTrackStore.reset()
+                    try {
+                        JujiDawApp.instance.midiRouter.replaceMappings(emptyList())
+                    } catch (_: UninitializedPropertyAccessException) {
+                        // Safe when initialized outside JujiDawApp
+                    }
+
+                    applyProjectToEngine(blankProject, tc, appContext)
+                    SettingsDataStore(appContext).setLastProjectName(name)
+                    Result.success(Unit)
+                }
+            }
+        } finally {
+            loadInProgress.set(false)
+        }
     }
 
     /**

@@ -25,10 +25,10 @@ void SynthVoice::noteOn(int midiNote, int velocity) {
     osc1_.setFrequency(freq);
     osc2_.setFrequency(freq * std::pow(2.0, detune_ / 1200.0)); // detune in cents
 
-    // Velocity affects amplitude
-    double velScale = velocity / 127.0;
-    osc1_.setAmplitude(velScale);
-    osc2_.setAmplitude(velScale);
+    // Preserve osc1Level_ / osc2Level_ independently; scale overall voice output by velocity.
+    osc1_.setAmplitude(1.0);
+    osc2_.setAmplitude(1.0);
+    velocityGain_ = std::clamp(velocity / 127.0f, 0.0f, 1.0f);
 
     osc1_.reset();
     osc2_.reset();
@@ -54,9 +54,9 @@ float SynthVoice::process() {
     double osc2Freq = freq * std::pow(2.0, detune_ / 1200.0);
     osc2_.setFrequency(osc2Freq);
 
-    // Process oscillators
-    float osc1Out = osc1_.process();
-    float osc2Out = osc2_.process();
+    // Process oscillators with independent preset oscillator levels
+    float osc1Out = osc1_.process() * osc1Level_;
+    float osc2Out = osc2_.process() * osc2Level_;
 
     // Oscillator sync: if OSC1 phase wrapped, sync OSC2
     if (oscSyncEnabled_ && osc1_.didPhaseWrap()) {
@@ -73,16 +73,21 @@ float SynthVoice::process() {
     float subSample = (subPhase_ < 0.5f) ? 1.0f : -1.0f;
     mixedOut += subSample * subOscLevel_;
 
+    // Inject noise pre-filter and pre-amp-envelope so drum HPF/BPF and decay shape the noise
+    if (noiseLevel_ > 0.0001f) {
+        mixedOut += nextNoiseSample() * noiseLevel_;
+    }
+
     // Process envelope
     float ampEnv = ampEnv_.process();
     float filterEnv = filterEnv_.process();
 
-    // Apply filter envelope to filter
+    // Apply filter envelope and mild pre-filter headroom (-6 dB) to keep high resonance clean
     filter_.applyEnvelope(filterEnv);
-    float filteredOut = filter_.process(mixedOut);
+    float filteredOut = filter_.process(mixedOut * 0.5f);
 
-    // Apply amplitude envelope
-    float output = filteredOut * ampEnv;
+    // Apply amplitude envelope and velocity gain
+    float output = filteredOut * ampEnv * velocityGain_;
 
     // Check if voice is done
     if (ampEnv_.isIdle()) {
@@ -118,4 +123,13 @@ void SynthVoice::stopImmediately() {
 
 double SynthVoice::midiNoteToFrequency(int midiNote) const {
     return 440.0 * std::pow(2.0, (midiNote - 69) / 12.0);
+}
+
+float SynthVoice::nextNoiseSample() {
+    uint32_t x = noiseRng_;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    noiseRng_ = x;
+    return (static_cast<float>(x & 0xFFFFFFu) / 8388607.5f) - 1.0f;
 }

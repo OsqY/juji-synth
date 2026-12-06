@@ -1,71 +1,117 @@
 package com.jujidaw.ui.project
 
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.diagnostics.RuntimeHealth
-import com.jujidaw.diagnostics.RuntimeHealthReport
 import com.jujidaw.project.ProjectInfo
-import com.jujidaw.ui.theme.*
+import com.jujidaw.ui.components.SootConfirmDialog
+import com.jujidaw.ui.components.SootTooltipBox
+import com.jujidaw.ui.theme.BodyMedium
+import com.jujidaw.ui.theme.BorderHairline
+import com.jujidaw.ui.theme.CaptionSmall
+import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.MonoLarge
+import com.jujidaw.ui.theme.MonoMedium
+import com.jujidaw.ui.theme.RadiusMd
+import com.jujidaw.ui.theme.RadiusSm
+import com.jujidaw.ui.theme.SootTheme
+import com.jujidaw.ui.theme.Spacing
+import com.jujidaw.ui.theme.TitleLarge
+import com.jujidaw.ui.theme.TouchTargetMin
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val ProjectButtonShape = RoundedCornerShape(RadiusSm)
+private val ProjectPanelShape = RoundedCornerShape(RadiusMd)
+
+private val projectDateFormatter: ThreadLocal<SimpleDateFormat> =
+    object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    }
+
 /**
- * Project management screen.
+ * Deep Soot Project Management screen (mounted inside Utility Drawer or standalone).
  *
- * ### Features
  * - List saved projects with name, date, and size.
  * - New / Save / Load / Delete / Rename actions.
  * - WAV mix and stem export buttons.
- * - Audio clip import via file picker.
- * - Timeline recording controls (arm track, start/stop).
- *
- * ### Assumptions
- * - [ProjectViewModel] is created via the default Compose [viewModel] factory.
- * - [ProjectViewModel.init] is called once from a [LaunchedEffect].
- * - Export and timeline recording have TODOs until the C++ engine
- *   provides offline rendering and master-output capture.
- *
- * @param modifier optional [Modifier] applied to the root [Column].
- * @param viewModel the [ProjectViewModel] instance.
+ * - Audio clip import via file picker and timeline recording controls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectScreen(
     modifier: Modifier = Modifier,
-    viewModel: ProjectViewModel = viewModel()
+    viewModel: ProjectViewModel = viewModel(),
 ) {
+    val colors = SootTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showTools by rememberSaveable { mutableStateOf(false) }
 
-    // Initialise repository on first composition.
     LaunchedEffect(Unit) {
         viewModel.init(context)
     }
 
-    // Surface one-shot toast messages.
     LaunchedEffect(state.toastMessage) {
         state.toastMessage?.let { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -73,111 +119,133 @@ fun ProjectScreen(
         }
     }
 
-    // Audio import file picker.
-    val pickAudio = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        viewModel.importAudioClip(uri, context)
-    }
+    val pickAudio =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.GetContent(),
+        ) { uri ->
+            viewModel.importAudioClip(uri, context)
+        }
 
-    // Directory picker for export output.
-    val pickExportDir = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            // Resolve the selected tree URI to a file-system path.
-            val path = uri.path?.let { p ->
-                // content://com.android.externalstorage.documents/tree/primary%3ADocuments
-                val segments = p.split("%3A", ":")
-                if (segments.size >= 2) {
-                    "/storage/emulated/0/${segments.last()}"
-                } else null
-            }
-            if (path != null) {
-                viewModel.exportMix("$path/juji_daw_mix.wav")
+    val pickExportDir =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocumentTree(),
+        ) { uri ->
+            if (uri != null) {
+                val path =
+                    uri.path?.let { p ->
+                        val segments = p.split("%3A", ":")
+                        if (segments.size >= 2) "/storage/emulated/0/${segments.last()}" else null
+                    }
+                if (path != null) {
+                    viewModel.exportMix("$path/juji_daw_mix.wav")
+                }
             }
         }
-    }
 
-    val pickStemsDir = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            val path = uri.path?.let { p ->
-                val segments = p.split("%3A", ":")
-                if (segments.size >= 2) "/storage/emulated/0/${segments.last()}" else null
-            }
-            if (path != null) {
-                viewModel.exportStems(path)
+    val pickStemsDir =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocumentTree(),
+        ) { uri ->
+            if (uri != null) {
+                val path =
+                    uri.path?.let { p ->
+                        val segments = p.split("%3A", ":")
+                        if (segments.size >= 2) "/storage/emulated/0/${segments.last()}" else null
+                    }
+                if (path != null) {
+                    viewModel.exportStems(path)
+                }
             }
         }
-    }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(BgGunmetal)
-            .padding(4.dp)
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(colors.soot0)
+                .padding(Spacing.sm)
+                .testTag("project-root"),
     ) {
-        // ── Toolbar: transport, project actions ─────────────────────
         ProjectToolbar(
             currentProject = state.currentProjectName,
-            isPlaying = state.isPlaying,
             isExporting = state.isExporting,
             exportProgress = state.exportProgress,
             onNew = viewModel::showNewDialog,
             onSave = viewModel::saveProject,
-            onPlay = viewModel::playTransport,
-            onStop = viewModel::stopTransport,
-            onExportMix = { pickExportDir.launch(null) },
-            onExportStems = { pickStemsDir.launch(null) },
-            onImportAudio = { pickAudio.launch("audio/*") },
-            onDiagnostics = { showDiagnostics = true }
+            toolsVisible = showTools,
+            onToggleTools = { showTools = !showTools },
         )
 
-        // ── Timeline recording controls ─────────────────────────────
-        RecordingBar(
-            trackIndex = state.recordingTrackIndex,
-            isRecording = state.isTimelineRecording,
-            onTrackChange = viewModel::setRecordingTrack,
-            onStart = viewModel::startTimelineRecording,
-            onStop = viewModel::stopTimelineRecording
-        )
+        if (showTools) {
+            Spacer(modifier = Modifier.height(Spacing.sm))
+            ProjectTools(
+                currentProject = state.currentProjectName,
+                isExporting = state.isExporting,
+                exportProgress = state.exportProgress,
+                onExportMix = { pickExportDir.launch(null) },
+                onExportStems = { pickStemsDir.launch(null) },
+                onImportAudio = { pickAudio.launch("audio/*") },
+                onDiagnostics = { showDiagnostics = true },
+                trackIndex = state.recordingTrackIndex,
+                isRecording = state.isTimelineRecording,
+                onTrackChange = viewModel::setRecordingTrack,
+                onStartRecording = viewModel::startTimelineRecording,
+                onStopRecording = viewModel::stopTimelineRecording,
+            )
+        }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(Spacing.sm))
 
-        // ── Project list ────────────────────────────────────────────
-        if (state.isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag("project-browser"),
+        ) {
+            if (state.isLoading) {
                 CircularProgressIndicator(
-                    color = KnobCyan,
+                    color = colors.amber,
                     strokeWidth = 3.dp,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(32.dp).align(Alignment.Center),
+                )
+            } else if (state.projects.isEmpty()) {
+                EmptyState(modifier = Modifier.fillMaxSize())
+            } else {
+                ProjectList(
+                    projects = state.projects,
+                    currentProjectName = state.currentProjectName,
+                    onLoad = viewModel::requestLoadProject,
+                    onDelete = viewModel::showDeleteConfirm,
+                    onRename = viewModel::showRenameDialog,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
-        } else if (state.projects.isEmpty()) {
-            EmptyState(modifier = Modifier.weight(1f))
-        } else {
-            ProjectList(
-                projects = state.projects,
-                currentProjectName = state.currentProjectName,
-                onLoad = viewModel::loadProject,
-                onDelete = viewModel::showDeleteConfirm,
-                onRename = viewModel::showRenameDialog,
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 
-    // ── Dialogs ─────────────────────────────────────────────────────
-
     if (state.showNewDialog) {
         NewProjectDialog(
+            currentProjectName = state.currentProjectName,
+            hasSessionWork = viewModel.hasSessionWork(),
+            existingProjectNames = state.projects.map { it.name }.toSet(),
             onConfirm = viewModel::createNewProject,
-            onDismiss = viewModel::dismissNewDialog
+            onDismiss = viewModel::dismissNewDialog,
+        )
+    }
+
+    state.pendingLoadProject?.let { pending ->
+        val activeName = state.currentProjectName
+        SootConfirmDialog(
+            title = "Load '${pending.name}'?",
+            message =
+                if (activeName != null) {
+                    "Save changes to '$activeName' before loading '${pending.name}'?"
+                } else {
+                    "Loading '${pending.name}' will replace your unsaved session work."
+                },
+            confirmLabel = if (activeName != null) "Discard & Load" else "Load",
+            onConfirm = { viewModel.loadProject(pending, saveCurrentFirst = false) },
+            neutralLabel = if (activeName != null) "Save & Load" else null,
+            onNeutral = if (activeName != null) { { viewModel.loadProject(pending, saveCurrentFirst = true) } } else null,
+            isDestructive = true,
+            onDismiss = viewModel::dismissPendingLoad,
         )
     }
 
@@ -187,7 +255,7 @@ fun ProjectScreen(
             DeleteConfirmDialog(
                 projectName = info.name,
                 onConfirm = viewModel::deleteProject,
-                onDismiss = viewModel::dismissDeleteConfirm
+                onDismiss = viewModel::dismissDeleteConfirm,
             )
         }
     }
@@ -198,7 +266,7 @@ fun ProjectScreen(
             RenameDialog(
                 currentName = info.name,
                 onConfirm = viewModel::renameProject,
-                onDismiss = viewModel::dismissRenameDialog
+                onDismiss = viewModel::dismissRenameDialog,
             )
         }
     }
@@ -206,145 +274,216 @@ fun ProjectScreen(
     if (showDiagnostics) {
         DiagnosticsDialog(
             context = context,
-            onDismiss = { showDiagnostics = false }
+            onDismiss = { showDiagnostics = false },
         )
     }
 }
 
-// ── Toolbar ────────────────────────────────────────────────────────────
-
 @Composable
 private fun ProjectToolbar(
     currentProject: String?,
-    isPlaying: Boolean,
     isExporting: Boolean,
     exportProgress: Float,
     onNew: () -> Unit,
     onSave: () -> Unit,
-    onPlay: () -> Unit,
-    onStop: () -> Unit,
+    toolsVisible: Boolean,
+    onToggleTools: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(TouchTargetMin)
+                .clip(ProjectButtonShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, ProjectButtonShape)
+                .padding(horizontal = Spacing.xs)
+                .testTag("project-toolbar"),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (isExporting) "Export ${(exportProgress * 100).toInt()}%" else currentProject ?: "NO PROJECT",
+            color = if (currentProject != null) colors.amber else colors.textSecondary,
+            style = MonoLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = Spacing.xs),
+        )
+        ProjectIconButton(
+            icon = Icons.Outlined.Add,
+            contentDescription = "New project",
+            onClick = onNew,
+            modifier = Modifier.testTag("project-new"),
+        )
+        ProjectActionButton(
+            label = "SAVE",
+            color = colors.signalTeal,
+            onClick = onSave,
+            enabled = currentProject != null,
+            tooltipText = "Save active project",
+        )
+        ProjectIconButton(
+            icon = Icons.Outlined.Tune,
+            contentDescription = if (toolsVisible) "Hide project tools" else "Show project tools",
+            onClick = onToggleTools,
+            active = toolsVisible,
+            selectionAware = true,
+            modifier = Modifier.testTag("project-tools-toggle"),
+        )
+    }
+}
+
+@Composable
+private fun ProjectTools(
+    currentProject: String?,
+    isExporting: Boolean,
+    exportProgress: Float,
     onExportMix: () -> Unit,
     onExportStems: () -> Unit,
     onImportAudio: () -> Unit,
-    onDiagnostics: () -> Unit
+    onDiagnostics: () -> Unit,
+    trackIndex: Int,
+    isRecording: Boolean,
+    onTrackChange: (Int) -> Unit,
+    onStartRecording: () -> Unit,
+    onStopRecording: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(BgPanel)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = Modifier.fillMaxWidth().testTag("project-tools"),
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        // Row 1: project name + transport
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().height(TouchTargetMin).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Project name label
-            Text(
-                text = currentProject ?: "No project",
-                color = if (currentProject != null) KnobCyan else TextMuted,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+            ProjectActionButton(
+                label = "IMPORT",
+                color = colors.signalTeal,
+                onClick = onImportAudio,
+                enabled = currentProject != null,
+                tooltipText = "Import audio file to timeline",
             )
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            // Transport buttons
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TransportButton(
-                    label = if (isPlaying) "Stop" else "Play",
-                    color = if (isPlaying) TransportRed else TransportGreen,
-                    onClick = if (isPlaying) onStop else onPlay
-                )
-            }
-        }
-
-        // Row 2: action buttons
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            ProjectActionButton("New", KnobCyan, onNew)
-            ProjectActionButton("Save", KnobGreen, onSave, enabled = currentProject != null)
-            ProjectActionButton("Import", KnobAmber, onImportAudio, enabled = currentProject != null)
-            ProjectActionButton("Diag", KnobPink, onDiagnostics)
-
-            Spacer(modifier = Modifier.weight(1f))
-
             if (isExporting) {
                 Text(
                     text = "Export ${(exportProgress * 100).toInt()}%",
-                    color = KnobAmber,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.CenterVertically)
+                    color = colors.amber,
+                    style = LabelSmall,
+                    modifier = Modifier.padding(horizontal = Spacing.sm),
                 )
             } else {
-                ProjectActionButton("Mix", KnobOrange, onExportMix, enabled = currentProject != null)
-                ProjectActionButton("Stems", KnobOrange, onExportStems, enabled = currentProject != null)
+                ProjectActionButton(
+                    label = "MIX",
+                    color = colors.amber,
+                    onClick = onExportMix,
+                    enabled = currentProject != null,
+                    tooltipText = "Export master mixdown WAV",
+                )
+                ProjectActionButton(
+                    label = "STEMS",
+                    color = colors.amber,
+                    onClick = onExportStems,
+                    enabled = currentProject != null,
+                    tooltipText = "Export individual track stems",
+                )
             }
+            ProjectActionButton(
+                label = "DIAG",
+                color = colors.textPrimary,
+                onClick = onDiagnostics,
+                tooltipText = "Open audio & runtime diagnostics",
+                modifier = Modifier.testTag("project-diagnostics"),
+            )
         }
+        RecordingBar(
+            trackIndex = trackIndex,
+            isRecording = isRecording,
+            onTrackChange = onTrackChange,
+            onStart = onStartRecording,
+            onStop = onStopRecording,
+        )
     }
 }
 
 @Composable
 private fun ProjectActionButton(
     label: String,
-    color: androidx.compose.ui.graphics.Color,
+    color: Color,
     onClick: () -> Unit,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    tooltipText: String? = null,
+    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = Modifier
-            .height(28.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (enabled) BgGunmetal else BgPanel)
-            .border(1.dp, PanelHighlight.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (enabled) color else TextMuted,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold
-        )
+    val colors = SootTheme.colors
+    val button: @Composable () -> Unit = {
+        Box(
+            modifier =
+                modifier
+                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                    .clip(ProjectButtonShape)
+                    .background(if (enabled) colors.soot0 else colors.soot1)
+                    .border(
+                        BorderHairline,
+                        if (enabled) colors.hairline else colors.hairlineSubtle,
+                        ProjectButtonShape,
+                    ).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    .padding(horizontal = Spacing.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) color else colors.textDisabled,
+                style = LabelSmall,
+                maxLines = 1,
+            )
+        }
+    }
+    if (tooltipText != null) {
+        SootTooltipBox(tooltipText = tooltipText, content = button)
+    } else {
+        button()
     }
 }
 
 @Composable
-private fun TransportButton(
-    label: String,
-    color: androidx.compose.ui.graphics.Color,
-    onClick: () -> Unit
+private fun ProjectIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    selectionAware: Boolean = false,
 ) {
-    Box(
-        modifier = Modifier
-            .height(28.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(color.copy(alpha = 0.2f))
-            .border(1.dp, color, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = color,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
-        )
+    val colors = SootTheme.colors
+    SootTooltipBox(tooltipText = contentDescription) {
+        Box(
+            modifier =
+                modifier
+                    .size(TouchTargetMin)
+                    .clip(ProjectButtonShape)
+                    .background(if (active) colors.amberSubtle else colors.soot0)
+                    .border(BorderHairline, if (active) colors.amber else colors.hairline, ProjectButtonShape)
+                    .then(
+                        if (selectionAware) {
+                            Modifier.selectable(selected = active, onClick = onClick, role = Role.Button)
+                        } else {
+                            Modifier.clickable(role = Role.Button, onClick = onClick)
+                        },
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) colors.amber else colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
-
-// ── Recording Bar ─────────────────────────────────────────────────────
 
 @Composable
 private fun RecordingBar(
@@ -352,91 +491,87 @@ private fun RecordingBar(
     isRecording: Boolean,
     onTrackChange: (Int) -> Unit,
     onStart: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(BgPanel)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(TouchTargetMin)
+                .clip(ProjectButtonShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairlineSubtle, ProjectButtonShape)
+                .padding(horizontal = Spacing.xs),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "Record",
-            color = if (isRecording) TransportRed else TextSecondary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
+            text = "REC",
+            color = if (isRecording) colors.stateRecord else colors.textSecondary,
+            style = LabelSmall,
+            modifier = Modifier.padding(start = Spacing.xs),
         )
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(TouchTargetMin)
+                        .clip(ProjectButtonShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.hairlineSubtle, ProjectButtonShape)
+                        .semantics { contentDescription = "Previous recording track" }
+                        .clickable(role = Role.Button) { onTrackChange((trackIndex - 1).coerceAtLeast(0)) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("-", color = colors.textPrimary, style = LabelSmall)
+            }
             Text(
-                text = "Track",
-                color = TextSecondary,
-                fontSize = 9.sp,
-                modifier = Modifier.padding(end = 4.dp)
+                text = "T${(trackIndex + 1).toString().padStart(2, '0')}",
+                color = if (isRecording) colors.stateRecord else colors.textPrimary,
+                style = MonoLarge,
+                modifier = Modifier.width(40.dp),
+                maxLines = 1,
             )
-
-            // Track index selector
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(BgGunmetal)
-                        .clickable { onTrackChange((trackIndex - 1).coerceAtLeast(0)) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("-", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    text = "${trackIndex + 1}",
-                    color = if (isRecording) TransportRed else TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(24.dp),
-                    maxLines = 1
-                )
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(BgGunmetal)
-                        .clickable { onTrackChange((trackIndex + 1).coerceAtMost(15)) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("+", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+            Box(
+                modifier =
+                    Modifier
+                        .size(TouchTargetMin)
+                        .clip(ProjectButtonShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.hairlineSubtle, ProjectButtonShape)
+                        .semantics { contentDescription = "Next recording track" }
+                        .clickable(role = Role.Button) { onTrackChange((trackIndex + 1).coerceAtMost(15)) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+", color = colors.textPrimary, style = LabelSmall)
             }
         }
 
-        // Start/Stop record button
         Box(
-            modifier = Modifier
-                .height(28.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (isRecording) TransportRed.copy(alpha = 0.2f) else TransportRed)
-                .border(
-                    1.dp,
-                    TransportRed,
-                    RoundedCornerShape(6.dp)
-                )
-                .clickable { if (isRecording) onStop() else onStart() }
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center
+            modifier =
+                Modifier
+                    .height(TouchTargetMin)
+                    .widthIn(min = 64.dp)
+                    .clip(ProjectButtonShape)
+                    .background(if (isRecording) colors.stateRecord else colors.soot0)
+                    .border(BorderHairline, colors.stateRecord, ProjectButtonShape)
+                    .clickable(role = Role.Button) { if (isRecording) onStop() else onStart() }
+                    .testTag("project-record"),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = if (isRecording) "STOP" else "REC",
-                color = if (isRecording) TransportRed else androidx.compose.ui.graphics.Color.White,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold
+                color = if (isRecording) colors.onStateRecord else colors.stateRecord,
+                style = LabelSmall,
             )
         }
     }
 }
-
-// ── Project List ──────────────────────────────────────────────────────
 
 @Composable
 private fun ProjectList(
@@ -445,11 +580,11 @@ private fun ProjectList(
     onLoad: (ProjectInfo) -> Unit,
     onDelete: (ProjectInfo) -> Unit,
     onRename: (ProjectInfo) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
         items(projects, key = { it.name }) { info ->
             ProjectCard(
@@ -457,7 +592,7 @@ private fun ProjectList(
                 isCurrent = info.name == currentProjectName,
                 onLoad = { onLoad(info) },
                 onDelete = { onDelete(info) },
-                onRename = { onRename(info) }
+                onRename = { onRename(info) },
             )
         }
     }
@@ -469,55 +604,52 @@ private fun ProjectCard(
     isCurrent: Boolean,
     onLoad: () -> Unit,
     onDelete: () -> Unit,
-    onRename: () -> Unit
+    onRename: () -> Unit,
 ) {
-    val bgColor = if (isCurrent) KnobCyan.copy(alpha = 0.08f) else BgPanel
-
+    val colors = SootTheme.colors
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(bgColor)
-            .border(
-                width = if (isCurrent) 1.dp else 0.dp,
-                color = if (isCurrent) KnobCyan.copy(alpha = 0.4f) else PanelHighlight.copy(alpha = 0.2f),
-                shape = RoundedCornerShape(8.dp)
-            )
-            .clickable(onClick = onLoad)
-            .padding(10.dp)
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(ProjectButtonShape)
+                .background(if (isCurrent) colors.amberSubtle else colors.soot1)
+                .border(
+                    width = BorderHairline,
+                    color = if (isCurrent) colors.amber else colors.hairlineSubtle,
+                    shape = ProjectButtonShape,
+                ).clickable(onClick = onLoad)
+                .padding(Spacing.sm),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = info.name,
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    style = BodyMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = buildString {
-                        append(formatDate(info.lastModified))
-                        append("  ·  ")
-                        append(formatSize(info.fileSize))
-                    },
-                    color = TextMuted,
-                    fontSize = 9.sp,
-                    modifier = Modifier.padding(top = 2.dp)
+                    text = "${formatDate(info.lastModified)}  |  ${formatSize(info.fileSize)}",
+                    color = colors.textSecondary,
+                    style = MonoMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 if (!isCurrent) {
-                    SmallActionButton("Load", KnobGreen, onLoad)
+                    SmallActionButton("LOAD", colors.signalTeal, onLoad)
                 }
-                SmallActionButton("Rnm", KnobCyan, onRename)
-                SmallActionButton("Del", TransportRed, onDelete)
+                SmallActionButton("RENAME", colors.amber, onRename)
+                SmallActionButton("DELETE", colors.stateRecord, onDelete)
             }
         }
     }
@@ -526,93 +658,151 @@ private fun ProjectCard(
 @Composable
 private fun SmallActionButton(
     label: String,
-    color: androidx.compose.ui.graphics.Color,
-    onClick: () -> Unit
+    color: Color,
+    onClick: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     Box(
-        modifier = Modifier
-            .height(24.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(BgGunmetal)
-            .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
-        contentAlignment = Alignment.Center
+        modifier =
+            Modifier
+                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                .clip(ProjectButtonShape)
+                .background(colors.soot0)
+                .border(BorderHairline, color.copy(alpha = 0.7f), ProjectButtonShape)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = Spacing.sm),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = color,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold
+            style = LabelSmall,
+            maxLines = 1,
         )
     }
 }
 
-// ── Empty State ───────────────────────────────────────────────────────
-
 @Composable
 private fun EmptyState(modifier: Modifier = Modifier) {
+    val colors = SootTheme.colors
     Box(
         modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = "No projects yet",
-                color = TextMuted,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                color = colors.textSecondary,
+                style = BodyMedium,
+                fontWeight = FontWeight.Medium,
             )
             Text(
                 text = "Tap New to create your first project",
-                color = TextMuted.copy(alpha = 0.6f),
-                fontSize = 10.sp,
-                modifier = Modifier.padding(top = 4.dp)
+                color = colors.textDisabled,
+                style = CaptionSmall,
+                modifier = Modifier.padding(top = Spacing.xs),
             )
         }
     }
 }
 
-// ── Dialogs ───────────────────────────────────────────────────────────
-
 @Composable
 private fun NewProjectDialog(
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit
+    currentProjectName: String?,
+    hasSessionWork: Boolean,
+    existingProjectNames: Set<String>,
+    onConfirm: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     var name by remember { mutableStateOf("") }
+    val trimmed = name.trim()
+    val duplicateExists =
+        trimmed.isNotEmpty() && existingProjectNames.any { it.equals(trimmed, ignoreCase = true) }
+    val matchesCurrent =
+        currentProjectName != null && trimmed.equals(currentProjectName, ignoreCase = true)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BgPanel,
+        containerColor = colors.soot2,
+        shape = ProjectPanelShape,
+        modifier = Modifier.testTag("project-new-dialog"),
         title = {
-            Text("New Project", fontWeight = FontWeight.Bold, color = KnobCyan)
+            Text("New Project", color = colors.amber, style = TitleLarge)
         },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("Project name") },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = KnobCyan,
-                    unfocusedBorderColor = PanelHighlight,
-                    cursorColor = TextPrimary,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Project name", color = colors.textSecondary) },
+                    singleLine = true,
+                    colors =
+                        OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.amber,
+                            unfocusedBorderColor = colors.hairline,
+                            cursorColor = colors.amber,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                        ),
                 )
-            )
+                if (matchesCurrent) {
+                    Text(
+                        text = "Matches the active project '$currentProjectName'. Choose another name or use Discard & New.",
+                        color = colors.stateRecord,
+                        style = BodyMedium,
+                    )
+                } else if (duplicateExists) {
+                    Text(
+                        text = "A project named '$trimmed' already exists and will be replaced.",
+                        color = colors.stateRecord,
+                        style = BodyMedium,
+                    )
+                } else if (hasSessionWork) {
+                    Text(
+                        text =
+                            if (currentProjectName != null) {
+                                "Creating a blank project clears the current workspace for '$currentProjectName'."
+                            } else {
+                                "Creating a blank project discards unsaved session work."
+                            },
+                        color = colors.textSecondary,
+                        style = BodyMedium,
+                    )
+                }
+            }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) {
-                Text("Create", color = KnobCyan)
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                if (currentProjectName != null) {
+                    TextButton(
+                        onClick = { onConfirm(trimmed, true) },
+                        enabled = trimmed.isNotEmpty() && !matchesCurrent,
+                    ) {
+                        Text(
+                            "Save & New",
+                            color = if (trimmed.isNotEmpty() && !matchesCurrent) colors.amber else colors.textDisabled,
+                            style = LabelSmall,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { onConfirm(trimmed, false) },
+                    enabled = trimmed.isNotEmpty(),
+                ) {
+                    Text(
+                        text = if (hasSessionWork) "Discard & New" else "Create",
+                        color = if (hasSessionWork) colors.stateRecord else colors.amber,
+                        style = LabelSmall,
+                    )
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextMuted)
+                Text("Cancel", color = colors.textSecondary, style = LabelSmall)
             }
-        }
+        },
     )
 }
 
@@ -620,29 +810,31 @@ private fun NewProjectDialog(
 private fun DeleteConfirmDialog(
     projectName: String,
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BgPanel,
-        title = { Text("Delete Project", fontWeight = FontWeight.Bold, color = TransportRed) },
+        containerColor = colors.soot2,
+        shape = ProjectPanelShape,
+        title = { Text("Delete Project", color = colors.stateRecord, style = TitleLarge) },
         text = {
             Text(
                 "Delete \"$projectName\"? This cannot be undone.",
-                color = TextPrimary,
-                fontSize = 12.sp
+                color = colors.textPrimary,
+                style = BodyMedium,
             )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Delete", color = TransportRed)
+                Text("Delete", color = colors.stateRecord, style = LabelSmall)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextMuted)
+                Text("Cancel", color = colors.textSecondary, style = LabelSmall)
             }
-        }
+        },
     )
 }
 
@@ -650,102 +842,98 @@ private fun DeleteConfirmDialog(
 private fun RenameDialog(
     currentName: String,
     onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
+    val colors = SootTheme.colors
     var newName by remember { mutableStateOf(currentName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BgPanel,
-        title = { Text("Rename Project", fontWeight = FontWeight.Bold, color = KnobCyan) },
+        containerColor = colors.soot2,
+        shape = ProjectPanelShape,
+        title = { Text("Rename Project", color = colors.amber, style = TitleLarge) },
         text = {
             OutlinedTextField(
                 value = newName,
                 onValueChange = { newName = it },
-                label = { Text("New name") },
+                label = { Text("New name", color = colors.textSecondary) },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = KnobCyan,
-                    unfocusedBorderColor = PanelHighlight,
-                    cursorColor = TextPrimary,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
-                )
+                colors =
+                    OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.amber,
+                        unfocusedBorderColor = colors.hairline,
+                        cursorColor = colors.amber,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                    ),
             )
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(newName) },
-                enabled = newName.isNotBlank() && newName != currentName
+                enabled = newName.isNotBlank() && newName != currentName,
             ) {
-                Text("Rename", color = KnobCyan)
+                Text("Rename", color = colors.amber, style = LabelSmall)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = TextMuted)
+                Text("Cancel", color = colors.textSecondary, style = LabelSmall)
             }
-        }
+        },
     )
 }
-
-// ── Diagnostics Dialog ─────────────────────────────────────────────────
 
 /**
  * Dialog that runs [RuntimeHealth.check] and displays the results.
  */
 @Composable
 private fun DiagnosticsDialog(
-    context: android.content.Context,
-    onDismiss: () -> Unit
+    context: Context,
+    onDismiss: () -> Unit,
 ) {
-    // Compute the report once when the dialog opens.
+    val colors = SootTheme.colors
     val report = remember { RuntimeHealth.check(context) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = BgPanel,
+        containerColor = colors.soot2,
+        shape = ProjectPanelShape,
         title = {
             Text(
                 text = if (report.ok) "All Checks Passed" else "Diagnostics",
-                fontWeight = FontWeight.Bold,
-                color = if (report.ok) KnobGreen else KnobAmber
+                color = if (report.ok) colors.statePlay else colors.amber,
+                style = TitleLarge,
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 report.messages.forEach { msg ->
                     val isPass = msg.startsWith("PASS")
-                    val color = if (isPass) KnobGreen else TransportRed
                     Text(
                         text = msg,
-                        color = color,
-                        fontSize = 11.sp,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                        color = if (isPass) colors.statePlay else colors.stateRecord,
+                        style = MonoMedium,
                     )
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("OK", color = KnobCyan)
+                Text("OK", color = colors.amber, style = LabelSmall)
             }
-        }
+        },
     )
 }
 
-// ── Formatting helpers ────────────────────────────────────────────────
-
-private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-
 private fun formatDate(millis: Long): String {
-    return dateFormat.format(Date(millis))
+    val fmt = projectDateFormatter.get() ?: SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    return fmt.format(Date(millis))
 }
 
-private fun formatSize(bytes: Long): String {
-    return when {
+private fun formatSize(bytes: Long): String =
+    when {
         bytes < 1024 -> "$bytes B"
         bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-        else -> "${"%.1f".format(bytes.toDouble() / (1024 * 1024))} MB"
+        else -> "${String.format(Locale.US, "%.1f", bytes.toDouble() / (1024 * 1024))} MB"
     }
-}

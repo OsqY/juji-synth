@@ -261,6 +261,11 @@ object SynthEngine {
         enabled: Boolean,
     )
 
+    external fun nativeSetPadFeluccaPart(
+        padIndex: Int,
+        partIndex: Int,
+    )
+
     // Convenience wrappers
     fun start() = nativeStart()
 
@@ -390,6 +395,13 @@ object SynthEngine {
         padIndex: Int,
         enabled: Boolean,
     ) = nativeSetPadSynthEnabled(padIndex, enabled)
+
+    fun setPadFeluccaPart(
+        padIndex: Int,
+        partIndex: Int,
+    ) {
+        if (isLoaded) nativeSetPadFeluccaPart(padIndex, partIndex)
+    }
 
     /**
      * Return a default synth params array (39 floats) that produces an audible saw wave.

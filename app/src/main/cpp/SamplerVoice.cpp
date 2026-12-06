@@ -1,4 +1,5 @@
 #include "SamplerVoice.h"
+#include <algorithm>
 #include <cmath>
 
 void SamplerVoice::init(double sr) {
@@ -7,10 +8,11 @@ void SamplerVoice::init(double sr) {
     envelope.init(sr);
 }
 
-void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel) {
+void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel, int padIdx) {
     buffer = buf;
     note = midiNote;
-    velocity = vel;
+    padIndex = padIdx;
+    velocity = std::clamp(vel, 0, 127);
     active = true;
 
     playbackSpeed = getSpeedForSemitones(pitch);
@@ -31,11 +33,16 @@ void SamplerVoice::start(const SampleBuffer* buf, int midiNote, int vel) {
 
     envelope.init(sampleRate);
     envelope.setAttack(static_cast<double>(attack));
+    envelope.setDecay(0.0);
+    envelope.setSustain(1.0);
     envelope.setRelease(static_cast<double>(release));
     envelope.noteOn();
 }
 
-void SamplerVoice::stop() {
+void SamplerVoice::stop(bool force) {
+    if (oneShot && !force) {
+        return;
+    }
     envelope.noteOff();
 }
 
@@ -43,6 +50,7 @@ void SamplerVoice::reset() {
     active = false;
     buffer = nullptr;
     position = 0.0f;
+    padIndex = -1;
     trackIndex = 1;
     envelope.reset();
 }
@@ -76,10 +84,12 @@ float SamplerVoice::process() {
     }
 
     // Channel pan handles stereo positioning; keep mono gain at 0 dB.
+    // Match SynthVoice and AudioClipPlayer nominal -6 dB headroom to prevent bus saturation.
+    constexpr float kSampleHeadroom = 0.5f;
     float mono = sample;
 
     float velGain = velocity / 127.0f;
-    float out = mono * volume * velGain * env;
+    float out = mono * kSampleHeadroom * volume * velGain * env;
 
     // Advance position
     if (reverse) {

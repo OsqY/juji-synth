@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.engine.LivePatternRecorder
+import com.jujidaw.engine.RecordedTake
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.*
 import com.jujidaw.project.ProjectAutosave
@@ -13,11 +15,13 @@ import com.jujidaw.project.PatternSelectionStore
 import com.jujidaw.project.PadPerformanceEvent
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.ProjectPathPolicy
+import com.jujidaw.project.ProjectSessionEpoch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -78,6 +82,13 @@ class TimelineViewModel(
     private var clipboard: List<Clip> = emptyList()
     private val recordedPadStarts = mutableMapOf<Int, RecordedPadStart>()
 
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
     private val _selectedTrack = MutableStateFlow(0)
     val selectedTrack: StateFlow<Int> = _selectedTrack.asStateFlow()
 
@@ -137,6 +148,31 @@ class TimelineViewModel(
         }
         viewModelScope.launch {
             PadPerformanceEventBus.events.collect(::recordPadPerformanceEvent)
+        }
+        LivePatternRecorder.drainPendingTakes().forEach(::commitRecordedPatternTake)
+        viewModelScope.launch {
+            LivePatternRecorder.completedTakes.collect { take ->
+                if (LivePatternRecorder.consumePendingTake(take)) {
+                    commitRecordedPatternTake(take)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ProjectSessionEpoch.epoch.drop(1).collect {
+                clipboard = emptyList()
+                recordedPadStarts.clear()
+                _deletedClips.value = emptyList()
+                _selectedClipIds.value = emptySet()
+                editHistory.clear()
+                updateHistoryAvailability()
+                _selectedTrack.value = 0
+                _zoom.value = 1f
+                _followPlayhead.value = true
+                _arrangement.value = transportController.arrangement
+                _patterns.value = transportController.patterns
+                _transportState.value = transportController.transportState
+                refreshAutomationPoints()
+            }
         }
         startPolling()
     }
@@ -235,13 +271,17 @@ class TimelineViewModel(
     }
 
     fun resetLoop() {
+        val (safeStart, safeEnd) = normalizeLoopRange(0L, PPQ * 4L)
         val newArr =
             _arrangement.value.copy(
                 loopEnabled = false,
-                loopStartTick = 0L,
-                loopEndTick = PPQ * 4L,
+                loopStartTick = safeStart,
+                loopEndTick = safeEnd,
             )
-        updateArrangement(newArr)
+        updateArrangement(
+            newArr,
+            commandFactory = { before, after -> ArrangementEditCommand("reset_loop", before, after) },
+        )
         SynthEngine.setLoop(false, 0L, 0L)
     }
 
@@ -249,9 +289,23 @@ class TimelineViewModel(
 
     fun toggleLoop() {
         val enabled = !_transportState.value.loopEnabled
+        val (safeStart, safeEnd) =
+            normalizeLoopRange(
+                _arrangement.value.loopStartTick,
+                _arrangement.value.loopEndTick,
+                minSpanTicks = minimumDuration(),
+            )
         _transportState.value = _transportState.value.copy(loopEnabled = enabled)
-        val newArr = _arrangement.value.copy(loopEnabled = enabled)
-        updateArrangement(newArr)
+        val newArr =
+            _arrangement.value.copy(
+                loopEnabled = enabled,
+                loopStartTick = safeStart,
+                loopEndTick = safeEnd,
+            )
+        updateArrangement(
+            newArr,
+            commandFactory = { before, after -> ArrangementEditCommand("toggle_loop", before, after) },
+        )
         val bpm = _transportState.value.tempoBpm
         val startSample = transportController.tickToSample(newArr.loopStartTick, bpm)
         val endSample = transportController.tickToSample(newArr.loopEndTick, bpm)
@@ -268,30 +322,54 @@ class TimelineViewModel(
         setLoopEnd(tick)
     }
 
-    private fun setLoopStart(tick: Long) {
-        val newArr = _arrangement.value.copy(loopStartTick = tick)
-        updateArrangement(newArr)
+    fun setLoopRange(
+        startTick: Long,
+        endTick: Long,
+    ) {
+        val minSpan = minimumDuration()
+        val (safeStart, safeEnd) = normalizeLoopRange(snapTick(startTick), snapTick(endTick), minSpan)
+        val newArr = _arrangement.value.copy(loopStartTick = safeStart, loopEndTick = safeEnd)
+        if (newArr == _arrangement.value) return
+        updateArrangement(
+            newArr,
+            commandFactory = { before, after -> ArrangementEditCommand("loop_range", before, after) },
+        )
         if (_transportState.value.loopEnabled) {
             val bpm = _transportState.value.tempoBpm
             SynthEngine.setLoop(
                 true,
-                transportController.tickToSample(newArr.loopStartTick, bpm),
-                transportController.tickToSample(newArr.loopEndTick, bpm),
+                transportController.tickToSample(safeStart, bpm),
+                transportController.tickToSample(safeEnd, bpm),
             )
         }
     }
 
+    private fun setLoopStart(tick: Long) {
+        val minSpan = minimumDuration()
+        val snapped = snapTick(tick.coerceAtLeast(0L))
+        val currentEnd = _arrangement.value.loopEndTick
+        val candidateEnd =
+            if (snapped >= currentEnd) {
+                timelineSaturatingAdd(snapped, PPQ * 4L)
+            } else {
+                currentEnd
+            }
+        val (safeStart, safeEnd) = normalizeLoopRange(snapped, candidateEnd, minSpan)
+        setLoopRange(safeStart, safeEnd)
+    }
+
     private fun setLoopEnd(tick: Long) {
-        val newArr = _arrangement.value.copy(loopEndTick = tick)
-        updateArrangement(newArr)
-        if (_transportState.value.loopEnabled) {
-            val bpm = _transportState.value.tempoBpm
-            SynthEngine.setLoop(
-                true,
-                transportController.tickToSample(newArr.loopStartTick, bpm),
-                transportController.tickToSample(newArr.loopEndTick, bpm),
-            )
-        }
+        val minSpan = minimumDuration()
+        val snappedEnd = snapTick(tick.coerceAtLeast(minSpan))
+        val currentStart = _arrangement.value.loopStartTick
+        val candidateStart =
+            if (snappedEnd <= currentStart) {
+                (snappedEnd - PPQ * 4L).coerceAtLeast(0L)
+            } else {
+                currentStart
+            }
+        val (safeStart, safeEnd) = normalizeLoopRange(candidateStart, snappedEnd, minSpan)
+        setLoopRange(safeStart, safeEnd)
     }
 
     // ---- Punch ----
@@ -506,6 +584,7 @@ class TimelineViewModel(
                 startTick = snapped,
                 durationTicks = normalizeDuration(durationTicks),
                 padIndex = padIndex,
+                velocity = DEFAULT_PAD_CLIP_VELOCITY,
                 gateMode = PadGateMode.TIMELINE_GATE,
             )
         val before = timelineSnapshot()
@@ -517,7 +596,28 @@ class TimelineViewModel(
         )
     }
 
+    private fun commitRecordedPatternTake(take: RecordedTake) {
+        _patterns.value = transportController.patterns
+        _selectedPatternId.value = take.pattern.id
+        val newClip =
+            PatternClip(
+                id = "rec_${take.pattern.id}_${take.takeId}",
+                trackIndex = take.targetTrack.coerceIn(0, 15),
+                startTick = take.clipStartTick.coerceAtLeast(0L),
+                durationTicks = take.pattern.lengthTicks.coerceAtLeast(TICKS_PER_STEP.toLong()),
+                patternId = take.pattern.id,
+            )
+        val before = timelineSnapshot()
+        _selectedClipIds.value = setOf(newClip.id)
+        updateClips(
+            _arrangement.value.clips + newClip,
+            historyBefore = before,
+            commandFactory = { previous, after -> AddClipCommand(setOf(newClip.id), previous, after) },
+        )
+    }
+
     private fun recordPadPerformanceEvent(event: PadPerformanceEvent) {
+        if (LivePatternRecorder.isRecordingActive.value) return
         val state = transportController.transportState
         val tick = transportController.sampleToTick(event.sampleTime, state.tempoBpm).coerceAtLeast(0L)
         when (event) {
@@ -624,6 +724,7 @@ class TimelineViewModel(
                     is PatternClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
                     is PadClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
                     is AudioClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
+                    is NoteClip -> if (it.id == clipId) it.copy(startTick = snapped, trackIndex = track) else it
                 }
             },
             commandFactory = { previous, after ->
@@ -672,6 +773,7 @@ class TimelineViewModel(
                     is PatternClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
                     is PadClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
                     is AudioClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
+                    is NoteClip -> if (it.id == clipId) it.copy(durationTicks = d) else it
                 }
             },
             commandFactory = { previous, after ->
@@ -789,6 +891,55 @@ class TimelineViewModel(
         deleteClips(selected)
     }
 
+    /** Explode any selected [PatternClip]s into individual editable [PadClip]/[NoteClip]s as 1 undo transaction. */
+    fun explodeSelectedPatterns() {
+        val selected = _selectedClipIds.value
+        if (selected.isEmpty()) return
+        val patternsById = _patterns.value.associateBy { it.id }
+        val before = timelineSnapshot()
+        val replacements = linkedMapOf<String, List<Clip>>()
+        val explodedIds = linkedSetOf<String>()
+        var seed = System.nanoTime()
+        var sawPatternClip = false
+
+        for (clip in _arrangement.value.clips) {
+            if (clip.id !in selected || clip !is PatternClip) continue
+            sawPatternClip = true
+            val pattern = patternsById[clip.patternId] ?: continue
+            val exploded = explodePatternClip(clip, pattern, idSeed = seed++)
+            if (exploded.isNotEmpty()) {
+                replacements[clip.id] = exploded
+                exploded.forEach { explodedIds += it.id }
+            }
+        }
+        if (!sawPatternClip) return
+        if (replacements.isEmpty()) {
+            _toastMessage.value = "Pattern has no notes in this clip window"
+            return
+        }
+
+        val nextClips =
+            buildList {
+                for (clip in _arrangement.value.clips) {
+                    val items = replacements[clip.id]
+                    if (items != null) addAll(items) else add(clip)
+                }
+            }
+        _selectedClipIds.value = explodedIds
+        updateClips(
+            newClips = nextClips,
+            historyBefore = before,
+            commandFactory = { previous, after ->
+                ExplodePatternClipsCommand(
+                    sourcePatternClipIds = replacements.keys.toSet(),
+                    explodedClipIds = explodedIds,
+                    before = previous,
+                    after = after,
+                )
+            },
+        )
+    }
+
     fun deleteClips(clipIds: Set<String>) {
         if (clipIds.isEmpty()) return
         val removed = _arrangement.value.clips.filter { it.id in clipIds }
@@ -825,6 +976,7 @@ class TimelineViewModel(
                     is PatternClip -> it.copy(mute = mute)
                     is PadClip -> it.copy(mute = mute)
                     is AudioClip -> it.copy(mute = mute)
+                    is NoteClip -> it.copy(mute = mute)
                 }
             },
             commandFactory = { previous, after -> MuteClipsCommand(setOf(clipId), previous, after) },
@@ -1029,6 +1181,7 @@ class TimelineViewModel(
             is PatternClip -> clip.copy(startTick = start, trackIndex = track)
             is PadClip -> clip.copy(startTick = start, trackIndex = track)
             is AudioClip -> clip.copy(startTick = start, trackIndex = track)
+            is NoteClip -> clip.copy(startTick = start, trackIndex = track)
         }
 
     private fun resizeClipValue(clip: Clip, start: Long, duration: Long): Clip =
@@ -1046,6 +1199,7 @@ class TimelineViewModel(
             }
             is PadClip -> clip.copy(startTick = start, durationTicks = duration)
             is AudioClip -> clip.copy(startTick = start, durationTicks = duration)
+            is NoteClip -> clip.copy(startTick = start, durationTicks = duration)
         }
 
     private fun copyClipWithMute(clip: Clip, mute: Boolean): Clip =
@@ -1053,6 +1207,7 @@ class TimelineViewModel(
             is PatternClip -> clip.copy(mute = mute)
             is PadClip -> clip.copy(mute = mute)
             is AudioClip -> clip.copy(mute = mute)
+            is NoteClip -> clip.copy(mute = mute)
         }
 
     private fun copyClipWithNewId(clip: Clip, start: Long, track: Int): Clip {
@@ -1061,6 +1216,7 @@ class TimelineViewModel(
             is PatternClip -> clip.copy(id = id, startTick = start, trackIndex = track)
             is PadClip -> clip.copy(id = id, startTick = start, trackIndex = track)
             is AudioClip -> clip.copy(id = id, startTick = start, trackIndex = track)
+            is NoteClip -> clip.copy(id = id, startTick = start, trackIndex = track)
         }
     }
 
@@ -1088,6 +1244,8 @@ enum class TimelineTool {
     DRAW_PAD,
     DRAW_PATTERN,
 }
+
+internal const val DEFAULT_PAD_CLIP_VELOCITY = 100f / 127f
 
 private fun Set<String>.toggle(id: String): Set<String> = if (id in this) this - id else this + id
 

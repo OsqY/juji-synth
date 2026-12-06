@@ -1,12 +1,22 @@
 package com.jujidaw.midi
 
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.felucca.FeluccaParam
 import com.jujidaw.data.MidiMapping
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.ParamIds
+import com.jujidaw.project.ActiveTrackStore
+import com.jujidaw.project.FeluccaTrackSessionStore
 import com.jujidaw.project.MixerSessionStore
+import com.jujidaw.project.NotePerformanceEventBus
+import com.jujidaw.project.PadFeluccaSessionStore
+import com.jujidaw.project.PadPerformanceEventBus
+import com.jujidaw.project.ResolvedNoteDestination
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.project.TrackSynthSessionStore
+import com.jujidaw.project.resolveNoteDestination
 import com.jujidaw.ui.keyboard.KeyboardTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +26,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Central MIDI router — receives note/CC/pitch-bend events from [MidiController]
@@ -41,6 +54,7 @@ class MidiRouter(
     /** Current note-routing target.  Set by [KeyboardViewModel] on change. */
     @Volatile
     var keyboardTarget: KeyboardTarget = KeyboardTarget.Synth
+    private val activeNoteDestinations = ConcurrentHashMap<Pair<Int, Int>, ResolvedNoteDestination>()
 
     // ── Mappings ───────────────────────────────────────────────────────────
     private val _mappings = MutableStateFlow<List<MidiMapping>>(emptyList())
@@ -50,23 +64,28 @@ class MidiRouter(
     val mappings: StateFlow<List<MidiMapping>> = _mappings.asStateFlow()
 
     // ── Learn mode ─────────────────────────────────────────────────────────
-    @Volatile
-    private var _isLearning = false
+    private val _learnTarget = AtomicReference<MidiTarget?>(null)
 
     /** Whether the router is waiting for the next CC to capture. */
-    val isLearning: Boolean get() = _isLearning
-
-    @Volatile
-    private var _learnTarget: MidiTarget? = null
+    val isLearning: Boolean get() = _learnTarget.get() != null
 
     /** The target that will be assigned to the next CC (null when idle). */
-    val learnTarget: MidiTarget? get() = _learnTarget
+    val learnTarget: MidiTarget? get() = _learnTarget.get()
 
     /**
      * Callback fired when a CC is captured during learn mode.
-     * Parameters: (ccNumber, target, normalisedValue 0…1).
+     * Prefer [addLearnCapturedListener] / [removeLearnCapturedListener] so multiple UI screens never overwrite each other.
      */
     var onLearnCaptured: ((ccNumber: Int, target: MidiTarget, value: Float) -> Unit)? = null
+    private val learnListeners = CopyOnWriteArrayList<(ccNumber: Int, target: MidiTarget, value: Float) -> Unit>()
+
+    fun addLearnCapturedListener(listener: (ccNumber: Int, target: MidiTarget, value: Float) -> Unit) {
+        learnListeners.addIfAbsent(listener)
+    }
+
+    fun removeLearnCapturedListener(listener: (ccNumber: Int, target: MidiTarget, value: Float) -> Unit) {
+        learnListeners.remove(listener)
+    }
 
     // ── Default CCs (when no explicit mapping exists) ──────────────────────
     private val defaultCcMappings =
@@ -124,49 +143,100 @@ class MidiRouter(
     fun processNoteOn(
         note: Int,
         velocity: Int,
+        channel: Int = 0,
     ) {
-        val t = keyboardTarget
-        when (t) {
-            is KeyboardTarget.Synth -> {
-                SynthEngine.noteOn(note, velocity)
+        val dest =
+            resolveNoteDestination(
+                target = keyboardTarget,
+                activeTrack = ActiveTrackStore.activeTrack.value,
+                sourceForTrack = TrackInstrumentRegistry::sourceForTrack,
+                note = note,
+            )
+        val key = channel to note
+        activeNoteDestinations.remove(key)?.let { prev ->
+            if (prev != dest) dispatchResolvedNoteOff(prev, note)
+        }
+        activeNoteDestinations[key] = dest
+        val sampleTime = if (SynthEngine.isLoaded) SynthEngine.getPlayheadSample() else 0L
+        when (dest) {
+            is ResolvedNoteDestination.FeluccaTrack -> {
+                FeluccaTrackSessionStore.noteOn(dest.trackIndex, note, velocity)
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
-
-            is KeyboardTarget.SamplerA -> {
-                SynthEngine.triggerPad(note % 16, velocity)
+            is ResolvedNoteDestination.ModuleTrack -> {
+                TrackInstrumentRegistry.noteOn(dest.trackIndex, note, velocity)
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
-
-            is KeyboardTarget.SamplerB -> {
-                SynthEngine.triggerPad(16 + (note % 16), velocity)
+            is ResolvedNoteDestination.SubtractiveTrack -> {
+                if (dest.trackIndex == 0) {
+                    SynthEngine.noteOn(note, velocity)
+                } else {
+                    SynthEngine.scheduleNoteOn(dest.trackIndex, note, velocity / 127f)
+                }
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
-
-            is KeyboardTarget.Track -> {
-                SynthEngine.scheduleNoteOn(t.index, note, velocity / 127f)
+            is ResolvedNoteDestination.SamplerPad -> {
+                SynthEngine.triggerPad(dest.padIndex, velocity)
+                PadPerformanceEventBus.emitNoteOn(dest.padIndex, velocity, sampleTime = sampleTime)
             }
-
-            is KeyboardTarget.SelectedPad -> {
-                SynthEngine.synthNoteOn(t.padIndex, note, velocity / 127f)
+            is ResolvedNoteDestination.SynthPad -> {
+                if (PadFeluccaSessionStore.hasFelucca(dest.padIndex)) {
+                    PadFeluccaSessionStore.noteOn(dest.padIndex, note, velocity)
+                } else {
+                    SynthEngine.synthNoteOn(dest.padIndex, note, velocity / 127f)
+                }
+                NotePerformanceEventBus.emitNoteOn(note, velocity, dest.padIndex % 16, padIndex = dest.padIndex, sampleTime = sampleTime)
             }
         }
     }
 
     /** Route a MIDI Note Off. */
-    fun processNoteOff(note: Int) {
-        val t = keyboardTarget
-        when (t) {
-            is KeyboardTarget.Synth -> {
-                SynthEngine.noteOff(note)
-            }
+    fun processNoteOff(
+        note: Int,
+        channel: Int = 0,
+    ) {
+        val dest =
+            activeNoteDestinations.remove(channel to note) ?: resolveNoteDestination(
+                target = keyboardTarget,
+                activeTrack = ActiveTrackStore.activeTrack.value,
+                sourceForTrack = TrackInstrumentRegistry::sourceForTrack,
+                note = note,
+            )
+        dispatchResolvedNoteOff(dest, note)
+    }
 
-            is KeyboardTarget.SamplerA, is KeyboardTarget.SamplerB -> {
-                // Sampler pads are one-shot; no note-off required
+    private fun dispatchResolvedNoteOff(
+        dest: ResolvedNoteDestination,
+        note: Int,
+    ) {
+        val sampleTime = if (SynthEngine.isLoaded) SynthEngine.getPlayheadSample() else 0L
+        when (dest) {
+            is ResolvedNoteDestination.FeluccaTrack -> {
+                FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
+                NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
-
-            is KeyboardTarget.Track -> {
-                SynthEngine.scheduleNoteOff(t.index, note)
+            is ResolvedNoteDestination.ModuleTrack -> {
+                TrackInstrumentRegistry.noteOff(dest.trackIndex, note)
+                NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
-
-            is KeyboardTarget.SelectedPad -> {
-                SynthEngine.synthNoteOff(t.padIndex, note)
+            is ResolvedNoteDestination.SubtractiveTrack -> {
+                if (dest.trackIndex == 0) {
+                    SynthEngine.noteOff(note)
+                } else {
+                    SynthEngine.scheduleNoteOff(dest.trackIndex, note)
+                }
+                NotePerformanceEventBus.emitNoteOff(note, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SamplerPad -> {
+                PadPerformanceEventBus.emitNoteOff(dest.padIndex, sampleTime = sampleTime)
+            }
+            is ResolvedNoteDestination.SynthPad -> {
+                if (PadFeluccaSessionStore.hasFelucca(dest.padIndex)) {
+                    PadFeluccaSessionStore.noteOff(dest.padIndex, note)
+                } else {
+                    SynthEngine.synthNoteOff(dest.padIndex, note)
+                }
+                NotePerformanceEventBus.emitNoteOff(note, dest.padIndex % 16, padIndex = dest.padIndex, sampleTime = sampleTime)
             }
         }
     }
@@ -183,17 +253,15 @@ class MidiRouter(
     fun processCc(
         ccNumber: Int,
         value: Float,
+        @Suppress("UNUSED_PARAMETER") channel: Int = 0,
     ) {
         // ── Learn capture ──────────────────────────────────────────────
-        if (_isLearning) {
-            val target = _learnTarget ?: return
-            _isLearning = false
-            _learnTarget = null
-
+        val capturedTarget = _learnTarget.getAndSet(null)
+        if (capturedTarget != null) {
             val mapping =
                 MidiMapping(
                     ccNumber = ccNumber,
-                    target = target,
+                    target = capturedTarget,
                     minValue = 0f,
                     maxValue = 1f,
                 )
@@ -202,10 +270,11 @@ class MidiRouter(
             }
 
             // Apply the CC value to the target immediately
-            applyValueToTarget(target, value)
+            applyValueToTarget(capturedTarget, value)
 
-            // Fire callback so the UI can react (toast, highlight, …)
-            onLearnCaptured?.invoke(ccNumber, target, value)
+            // Notify UI listeners (toast, highlight, …)
+            onLearnCaptured?.invoke(ccNumber, capturedTarget, value)
+            learnListeners.forEach { it.invoke(ccNumber, capturedTarget, value) }
             return
         }
 
@@ -215,6 +284,14 @@ class MidiRouter(
         if (mapping != null) {
             applyMapping(mapping, value)
             return
+        }
+
+        // ── Active firmware module CC pass-through ─────────────────────
+        val activeTrack = ActiveTrackStore.activeTrack.value
+        if (TrackInstrumentRegistry.sourceForTrack(activeTrack) is TrackSoundSource.FirmwareModule) {
+            if (TrackInstrumentRegistry.sendTrackCc(activeTrack, ccNumber, value.coerceIn(0f, 1f))) {
+                return
+            }
         }
 
         // ── Default CC fallback ────────────────────────────────────────
@@ -228,27 +305,45 @@ class MidiRouter(
         }
     }
 
+    // ── Program change ─────────────────────────────────────────────────────
+
+    /** Route a MIDI Program Change (`0..127`) to the active track's firmware module if assigned. */
+    fun processProgramChange(
+        program: Int,
+        @Suppress("UNUSED_PARAMETER") channel: Int = 0,
+    ) {
+        val clampedProgram = program.coerceIn(0, 127)
+        val activeTrack = ActiveTrackStore.activeTrack.value
+        TrackInstrumentRegistry.programChange(activeTrack, clampedProgram)
+    }
+
     // ── Pitch bend ─────────────────────────────────────────────────────────
 
     /** Route MIDI Pitch Bend (-1 … +1). */
-    fun processPitchBend(value: Float) {
+    fun processPitchBend(
+        value: Float,
+        @Suppress("UNUSED_PARAMETER") channel: Int = 0,
+    ) {
         val clamped = value.coerceIn(-1f, 1f)
+        val activeTrack = ActiveTrackStore.activeTrack.value
+        if (TrackInstrumentRegistry.sourceForTrack(activeTrack) is TrackSoundSource.FirmwareModule) {
+            TrackInstrumentRegistry.pitchBend(activeTrack, clamped)
+            return
+        }
         SynthEngine.setParam(ParamIds.PITCH_BEND, clamped)
-        TrackSynthSessionStore.updateParam(0, ParamIds.PITCH_BEND, clamped)
+        TrackSynthSessionStore.updateParam(activeTrack, ParamIds.PITCH_BEND, clamped)
     }
 
     // ── Learn control ──────────────────────────────────────────────────────
 
     /** Enter learn mode for the given [target]. */
     fun startLearn(target: MidiTarget) {
-        _isLearning = true
-        _learnTarget = target
+        _learnTarget.set(target)
     }
 
     /** Cancel learn mode without capturing. */
     fun stopLearn() {
-        _isLearning = false
-        _learnTarget = null
+        _learnTarget.set(null)
     }
 
     // ── Mapping helpers ────────────────────────────────────────────────────
@@ -275,7 +370,7 @@ class MidiRouter(
             is MidiTarget.SynthParam -> {
                 val clamped = value.coerceIn(0f, 1f)
                 SynthEngine.setParam(target.paramId, clamped)
-                TrackSynthSessionStore.updateParam(0, target.paramId, clamped)
+                TrackSynthSessionStore.updateParam(ActiveTrackStore.activeTrack.value, target.paramId, clamped)
             }
 
             is MidiTarget.ChannelFader -> {
@@ -344,6 +439,20 @@ class MidiRouter(
             is MidiTarget.PerformFx -> {
                 // Perform FX are toggled through MixerViewModel;
                 // direct MIDI control is a future enhancement.
+            }
+
+            is MidiTarget.FeluccaParamTarget -> {
+                val param = FeluccaParam.fromNativeId(target.paramId) ?: return
+                FeluccaTrackSessionStore.setParam(target.track, param, value.coerceIn(0f, 1f))
+            }
+
+            is MidiTarget.ModuleCcTarget -> {
+                TrackInstrumentRegistry.sendModuleCc(
+                    moduleId = target.moduleId,
+                    channel = target.channel,
+                    ccNumber = target.ccNumber,
+                    value = value.coerceIn(0f, 1f),
+                )
             }
         }
     }

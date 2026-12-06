@@ -54,6 +54,7 @@ data class ProjectUiState(
     val showRenameDialog: Boolean = false,
     val projectToDelete: ProjectInfo? = null,
     val projectToRename: ProjectInfo? = null,
+    val pendingLoadProject: ProjectInfo? = null,
     val toastMessage: String? = null,
     val recordingTrackIndex: Int = 0,
     val isTimelineRecording: Boolean = false
@@ -97,10 +98,32 @@ class ProjectViewModel(
      * Must be called at least once (e.g. from a LaunchedEffect in the screen).
      */
     fun init(context: Context) {
+        val activeName =
+            try {
+                JujiDawApp.instance.currentProjectName
+            } catch (_: UninitializedPropertyAccessException) {
+                null
+            }
         if (repository == null) {
             repository = ProjectRepository(context.applicationContext)
+            if (activeName != null) {
+                _uiState.value = _uiState.value.copy(currentProjectName = activeName)
+            }
             refreshProjectList()
+        } else if (activeName != _uiState.value.currentProjectName && activeName != null) {
+            _uiState.value = _uiState.value.copy(currentProjectName = activeName)
         }
+    }
+
+    /** True when the current workspace has an active project or edits that would be discarded by Reset/Load. */
+    fun hasSessionWork(): Boolean {
+        if (_uiState.value.currentProjectName != null) return true
+        if (transportController.arrangement.clips.isNotEmpty()) return true
+        if (transportController.patterns.any { it.notes.isNotEmpty() }) return true
+        if (com.jujidaw.project.PadSessionStore.snapshot().any { it.samplePath.isNotEmpty() || it.name.isNotEmpty() || it.params.synthMode }) {
+            return true
+        }
+        return false
     }
 
     // ── Project list ────────────────────────────────────────────────
@@ -123,30 +146,49 @@ class ProjectViewModel(
     }
 
     /**
-     * Create and save a new project with the given [name].
-     * Takes a snapshot of the current transport/arrangement/mixer state.
+     * Reset the workspace to a genuinely blank project named [name], optionally saving the
+     * currently active project first so existing work is preserved cleanly.
      */
-    fun createNewProject(name: String) {
-        if (name.isBlank()) return
+    fun createNewProject(
+        name: String,
+        saveCurrentFirst: Boolean = false,
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
         _uiState.value = _uiState.value.copy(showNewDialog = false)
 
-        val project = ProjectAutosave.buildProjectFromEngine(name, transportController)
+        val currentName = _uiState.value.currentProjectName
+        val appContext = JujiDawApp.instance.applicationContext
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
-            val result = repository?.saveProject(project, JujiDawApp.instance.currentProjectName)
-            if (result?.isSuccess == true) {
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    currentProjectName = name,
-                    toastMessage = "Project saved: $name"
-                )
-                JujiDawApp.instance.currentProjectName = name
+            if (saveCurrentFirst && currentName != null) {
+                val snapshot = ProjectAutosave.buildProjectFromEngine(currentName, transportController)
+                val saveRes = repository?.saveProject(snapshot, currentName)
+                if (saveRes?.isFailure == true) {
+                    _uiState.value =
+                        _uiState.value.copy(
+                            isLoading = false,
+                            toastMessage = "Could not save '$currentName': ${saveRes.exceptionOrNull()?.message}",
+                        )
+                    return@launch
+                }
+            }
+
+            val result = ProjectAutosave.resetToBlankProject(trimmed, transportController, appContext)
+            if (result.isSuccess) {
+                _uiState.value =
+                    _uiState.value.copy(
+                        isLoading = false,
+                        currentProjectName = trimmed,
+                        toastMessage = "Created blank project: $trimmed",
+                    )
             } else {
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    toastMessage = "Project save failed: ${result?.exceptionOrNull()?.message ?: "repository unavailable"}"
-                )
+                _uiState.value =
+                    _uiState.value.copy(
+                        isLoading = false,
+                        toastMessage = "New project failed: ${result.exceptionOrNull()?.message ?: "unknown error"}",
+                    )
             }
             refreshProjectList()
         }
@@ -180,15 +222,42 @@ class ProjectViewModel(
 
     // ── Load ────────────────────────────────────────────────────────
 
+    fun requestLoadProject(projectInfo: ProjectInfo) {
+        if (hasSessionWork() && projectInfo.name != _uiState.value.currentProjectName) {
+            _uiState.value = _uiState.value.copy(pendingLoadProject = projectInfo)
+        } else {
+            loadProject(projectInfo, saveCurrentFirst = false)
+        }
+    }
+
+    fun dismissPendingLoad() {
+        _uiState.value = _uiState.value.copy(pendingLoadProject = null)
+    }
+
     /**
-     * Load a saved project and restore its state into the engine.
-     *
-     * Restores BPM, patterns, arrangement, mixer state (via JNI),
-     * and re-loads audio clips.
+     * Load a saved project and restore its state into the engine, optionally saving
+     * the currently active project before switching.
      */
-    fun loadProject(projectInfo: ProjectInfo) {
+    fun loadProject(
+        projectInfo: ProjectInfo,
+        saveCurrentFirst: Boolean = false,
+    ) {
+        _uiState.value = _uiState.value.copy(pendingLoadProject = null)
+        val currentName = _uiState.value.currentProjectName
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
+            if (saveCurrentFirst && currentName != null) {
+                val snapshot = ProjectAutosave.buildProjectFromEngine(currentName, transportController)
+                val saveRes = repository?.saveProject(snapshot, currentName)
+                if (saveRes?.isFailure == true) {
+                    _uiState.value =
+                        _uiState.value.copy(
+                            isLoading = false,
+                            toastMessage = "Could not save '$currentName': ${saveRes.exceptionOrNull()?.message}",
+                        )
+                    return@launch
+                }
+            }
             val result = repository?.loadProject(projectInfo.name)
             result?.onSuccess { project ->
                 ProjectAutosave.applyProjectToEngine(
@@ -366,11 +435,12 @@ class ProjectViewModel(
         }
         viewModelScope.launch {
             val repo = repository ?: return@launch
-            repo.importAudioClip(uri, projectName)
+            val clipId = "clip_${System.nanoTime()}"
+            repo.importAudioClip(uri, projectName, clipId = clipId)
                 .onSuccess { relativePath ->
                     val tick = transportController.transportState.position.toTicks()
                     val clip = AudioClip(
-                        id = "clip_${System.nanoTime()}",
+                        id = clipId,
                         trackIndex = _uiState.value.recordingTrackIndex,
                         startTick = tick,
                         durationTicks = PPQ * 4L,

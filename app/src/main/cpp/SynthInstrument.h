@@ -272,7 +272,6 @@ private:
     // Internal scalar copies of recent param values for the per-sample path.
     float subOscLevel_ = 0.0f;
     float noiseLevel_ = 0.0f;
-    float noiseSmooth_ = 0.0f;
     int lastEffectsTrack_ = 0;
     float oscMix_ = 0.5f;
     bool oscSync_ = false;
@@ -290,7 +289,6 @@ private:
 
     int allocateVoice();
     int findVoiceByNote(int midiNote);
-    float generateNoise();
     void applyModulationMatrix();
     float processSynthSample();
     void processNoteQueue();

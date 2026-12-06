@@ -105,12 +105,40 @@ void Transport::firePendingEvents(AudioEngine& engine, int64_t bufferStartSample
 
         switch (event.type) {
             case ScheduledEventType::NOTE_ON: {
-                int vel = static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f);
-                engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
+                int vel = std::clamp(static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f), 1, 127);
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(
+                        track,
+                        0x90u,
+                        static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
+                        static_cast<uint8_t>(vel & 0x7F));
+                } else {
+                    engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
+                }
                 break;
             }
             case ScheduledEventType::NOTE_OFF: {
-                engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(
+                        track,
+                        0x80u,
+                        static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
+                        0u);
+                } else {
+                    engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
+                }
+                break;
+            }
+            case ScheduledEventType::MIDI_CC:
+            case ScheduledEventType::PITCH_BEND:
+            case ScheduledEventType::PROGRAM_CHANGE: {
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(
+                        track,
+                        event.data.midi.status,
+                        event.data.midi.d1,
+                        event.data.midi.d2);
+                }
                 break;
             }
             case ScheduledEventType::PAD_TRIGGER: {
@@ -138,7 +166,10 @@ void Transport::firePendingEvents(AudioEngine& engine, int64_t bufferStartSample
                     cmd.track = static_cast<uint8_t>(track);
                     cmd.value = val;
                     switch (pi) {
-                        case AUTOMATION_FADER:  cmd.type = MixerCommandType::SetFader; break;
+                        case AUTOMATION_FADER:
+                            cmd.type = MixerCommandType::SetFader;
+                            cmd.value = -60.0f + std::clamp(val, 0.0f, 1.0f) * 72.0f;
+                            break;
                         case AUTOMATION_PAN:    cmd.type = MixerCommandType::SetPan; break;
                         case AUTOMATION_MUTE:   cmd.type = MixerCommandType::SetMute; cmd.booleanValue = val > 0.5f; break;
                         case AUTOMATION_SOLO:   cmd.type = MixerCommandType::SetSolo; cmd.booleanValue = val > 0.5f; break;

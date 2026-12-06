@@ -14,11 +14,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -78,34 +79,41 @@ fun KeyboardView(
 
 @Composable
 private fun PitchBendStrip(onPitchBend: (Float) -> Unit) {
+    val colors = SootTheme.colors
+    val latestOnPitchBend by rememberUpdatedState(onPitchBend)
     Box(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(24.dp)
+                .background(colors.soot0)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val totalWidth = size.width.toFloat()
+                        val totalWidth = size.width.toFloat().coerceAtLeast(1f)
 
                         fun Float.toBend(): Float = ((this / totalWidth) * 2f - 1f).coerceIn(-1f, 1f)
 
-                        onPitchBend(down.position.x.toBend())
+                        latestOnPitchBend(down.position.x.toBend())
 
-                        var active = true
-                        while (active) {
-                            val event = awaitPointerEvent()
-                            for (change in event.changes) {
-                                if (change.id == down.id) {
-                                    if (change.pressed) {
-                                        onPitchBend(change.position.x.toBend())
-                                        change.consume()
-                                    } else {
-                                        active = false
-                                        change.consume()
+                        try {
+                            var active = true
+                            while (active) {
+                                val event = awaitPointerEvent()
+                                for (change in event.changes) {
+                                    if (change.id == down.id) {
+                                        if (change.pressed) {
+                                            latestOnPitchBend(change.position.x.toBend())
+                                            change.consume()
+                                        } else {
+                                            active = false
+                                            change.consume()
+                                        }
                                     }
                                 }
                             }
+                        } finally {
+                            latestOnPitchBend(0f)
                         }
                     }
                 },
@@ -118,16 +126,16 @@ private fun PitchBendStrip(onPitchBend: (Float) -> Unit) {
                     Brush.horizontalGradient(
                         colors =
                             listOf(
-                                SurfaceContainer.copy(alpha = 0.6f),
-                                SurfaceContainer.copy(alpha = 0.3f),
-                                SurfaceContainer.copy(alpha = 0.6f),
+                                colors.soot1,
+                                colors.soot0,
+                                colors.soot1,
                             ),
                     ),
                 size = size,
             )
             val centreX = w / 2f
             drawLine(
-                color = Secondary,
+                color = colors.amber,
                 start = Offset(centreX, 0f),
                 end = Offset(centreX, h),
                 strokeWidth = 2f,
@@ -159,8 +167,45 @@ private fun KeyboardKeys(
     whiteIdxToBlackNote: Map<Int, Int>,
     octaveOffset: Int,
 ) {
+    val colors = SootTheme.colors
     val textMeasurer = rememberTextMeasurer()
     val scrollState = rememberScrollState()
+    val whiteLabelStyle = remember(colors.soot0) { CaptionSmall.copy(color = colors.soot0) }
+    val blackLabelStyle = remember(colors.textPrimary) { CaptionSmall.copy(color = colors.textPrimary) }
+    val cachedWhiteLayouts =
+        remember(textMeasurer, octaveOffset, whiteLabelStyle) {
+            val noteNames = arrayOf("C", "D", "E", "F", "G", "A", "B")
+            val baseOctaveMidi = 48 + (octaveOffset - 3) * 12
+            buildMap<Int, TextLayoutResult>(OCTAVE_COUNT * 7) {
+                for (octave in 0 until OCTAVE_COUNT) {
+                    for (whiteIdx in 0 until 7) {
+                        val midiNote = baseOctaveMidi + octave * 12 + whiteKeyToNote[whiteIdx]
+                        val displayOctave = (midiNote / 12) - 1
+                        put(
+                            midiNote,
+                            textMeasurer.measure(text = "${noteNames[whiteIdx]}$displayOctave", style = whiteLabelStyle),
+                        )
+                    }
+                }
+            }
+        }
+    val cachedBlackLayouts =
+        remember(textMeasurer, octaveOffset, blackLabelStyle) {
+            val blackNoteNames = mapOf(1 to "C#", 2 to "D#", 4 to "F#", 5 to "G#", 6 to "A#")
+            val baseOctaveMidi = 48 + (octaveOffset - 3) * 12
+            buildMap<Int, TextLayoutResult>(OCTAVE_COUNT * 5) {
+                for (octave in 0 until OCTAVE_COUNT) {
+                    for ((whiteIdx, semitoneOffset) in whiteIdxToBlackNote) {
+                        val semitone = baseOctaveMidi + octave * 12 + semitoneOffset
+                        val displayOctave = (semitone / 12) - 1
+                        put(
+                            semitone,
+                            textMeasurer.measure(text = "${blackNoteNames[whiteIdx]}$displayOctave", style = blackLabelStyle),
+                        )
+                    }
+                }
+            }
+        }
 
     BoxWithConstraints(
         modifier =
@@ -266,7 +311,11 @@ private fun KeyboardKeys(
                     blackKeyOffsets = blackKeyOffsets,
                     whiteIdxToBlackNote = whiteIdxToBlackNote,
                     octaveOffset = octaveOffset,
-                    textMeasurer = textMeasurer,
+                    pressedColor = colors.amber,
+                    hairlineColor = colors.hairline,
+                    hairlineSubtleColor = colors.hairlineSubtle,
+                    whiteLayouts = cachedWhiteLayouts,
+                    blackLayouts = cachedBlackLayouts,
                 )
             }
             }
@@ -351,7 +400,11 @@ private fun DrawScope.drawKeyboard(
     blackKeyOffsets: Map<Int, Float>,
     whiteIdxToBlackNote: Map<Int, Int>,
     octaveOffset: Int,
-    textMeasurer: TextMeasurer,
+    pressedColor: Color,
+    hairlineColor: Color,
+    hairlineSubtleColor: Color,
+    whiteLayouts: Map<Int, TextLayoutResult>,
+    blackLayouts: Map<Int, TextLayoutResult>,
 ) {
     val keyWidth = viewWidth / (OCTAVE_COUNT * 7).toFloat()
     val blackKeyWidth = keyWidth * 0.55f
@@ -365,25 +418,22 @@ private fun DrawScope.drawKeyboard(
             val isPressed = semitone in activeNotes
             val x = (octave * 7 + whiteIdx) * keyWidth
 
-            // Flat surface — KeyWhite, or Primary when pressed.
             drawRect(
-                color = if (isPressed) Primary else KeyWhite,
+                color = if (isPressed) pressedColor else KeyWhite,
                 topLeft = Offset(x, 0f),
                 size = Size(keyWidth, viewHeight),
             )
 
-            // Flat top highlight (lighter band) — resting keys only.
             if (!isPressed) {
                 drawRect(
-                    color = OnSurface.copy(alpha = 0.18f),
+                    color = OnSurface.copy(alpha = 0.14f),
                     topLeft = Offset(x, 0f),
                     size = Size(keyWidth, Spacing.xs.toPx()),
                 )
             }
 
-            // Quiet divider between adjacent white keys.
             drawRect(
-                color = OutlineVariant,
+                color = hairlineSubtleColor,
                 topLeft = Offset(x + keyWidth - 1f, 0f),
                 size = Size(1f, viewHeight),
             )
@@ -398,16 +448,14 @@ private fun DrawScope.drawKeyboard(
             val baseX = octave * 7 * keyWidth
             val x = baseX + offsetRat * keyWidth - blackKeyWidth / 2f
 
-            // Flat surface — KeyBlack, or Primary when pressed.
             drawRect(
-                color = if (isPressed) Primary else KeyBlack,
+                color = if (isPressed) pressedColor else KeyBlack,
                 topLeft = Offset(x, 0f),
                 size = Size(blackKeyWidth, blackKeyHeight),
             )
 
-            // Thin outline (quiet key boundary).
             drawRect(
-                color = Outline,
+                color = hairlineColor,
                 topLeft = Offset(x, 0f),
                 size = Size(blackKeyWidth, blackKeyHeight),
                 style = Stroke(width = 1f),
@@ -415,21 +463,12 @@ private fun DrawScope.drawKeyboard(
         }
     }
 
-    // ── Note labels on white keys — CaptionSmall near the bottom ────────
-    val noteNames = arrayOf("C", "D", "E", "F", "G", "A", "B")
-    val whiteLabelStyle = CaptionSmall.copy(color = TextSecondary)
-
+    // ── Note labels on white keys (cached outside draw phase) ───────────
     for (octave in 0 until OCTAVE_COUNT) {
         for (whiteIdx in 0 until 7) {
             val x = (octave * 7 + whiteIdx) * keyWidth
             val midiNote = baseOctaveMidi + octave * 12 + whiteKeyToNote[whiteIdx]
-            val displayOctave = (midiNote / 12) - 1
-            val label = "${noteNames[whiteIdx]}$displayOctave"
-            val textLayout =
-                textMeasurer.measure(
-                    text = label,
-                    style = whiteLabelStyle,
-                )
+            val textLayout = whiteLayouts[midiNote] ?: continue
             drawText(
                 textLayoutResult = textLayout,
                 topLeft =
@@ -441,20 +480,15 @@ private fun DrawScope.drawKeyboard(
         }
     }
 
-    // ── Note labels on black keys — CaptionSmall, lighter, near the top ─
-    val blackNoteNames = mapOf(1 to "C#", 2 to "D#", 4 to "F#", 5 to "G#", 6 to "A#")
-    val blackLabelStyle = CaptionSmall.copy(color = OnSurface)
-
+    // ── Note labels on black keys (cached outside draw phase) ───────────
     for (octave in 0 until OCTAVE_COUNT) {
         for ((whiteIdx, offsetRat) in blackKeyOffsets) {
             val semitone = baseOctaveMidi + octave * 12 + whiteIdxToBlackNote[whiteIdx]!!
-            if (semitone in activeNotes) continue // skip label when pressed
+            if (semitone in activeNotes) continue
 
             val baseX = octave * 7 * keyWidth
             val x = baseX + offsetRat * keyWidth - blackKeyWidth / 2f
-            val displayOctave = (semitone / 12) - 1
-            val label = "${blackNoteNames[whiteIdx]}$displayOctave"
-            val textLayout = textMeasurer.measure(text = label, style = blackLabelStyle)
+            val textLayout = blackLayouts[semitone] ?: continue
             drawText(
                 textLayoutResult = textLayout,
                 topLeft =

@@ -59,6 +59,7 @@ class FakeSynthEngineScheduler : SynthEngineScheduler {
     val padReleases = mutableListOf<PadReleaseEvent>()
     val scheduledAutomation = mutableListOf<AutomationEvent>()
     val audioClipStarts = mutableListOf<AudioClipStartEvent>()
+    val audioClipStops = mutableListOf<Int>()
 
     var clearScheduledEventsCount = 0
         private set
@@ -205,6 +206,10 @@ class FakeSynthEngineScheduler : SynthEngineScheduler {
         return true
     }
 
+    override fun stopAudioClip(trackIndex: Int) {
+        audioClipStops.add(trackIndex)
+    }
+
     // ---- test helpers ----
 
     /** Reset all recorded data and state to defaults. */
@@ -214,6 +219,7 @@ class FakeSynthEngineScheduler : SynthEngineScheduler {
         padTriggers.clear()
         padReleases.clear()
         audioClipStarts.clear()
+        audioClipStops.clear()
         clearScheduledEventsCount = 0
         controlledPlayheadSample = 0L
         lastTransportPlaying = false

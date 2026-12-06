@@ -1,10 +1,12 @@
 package com.jujidaw.project
 
+import com.jujidaw.audio.felucca.FeluccaEngine
 import com.jujidaw.data.MidiMapping
 import com.jujidaw.model.Arrangement
 import com.jujidaw.model.Pattern
 import com.jujidaw.model.SynthState
 import com.jujidaw.model.TimeSignature
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -151,4 +153,59 @@ data class Project(
     val pads: List<PadSettings> = emptyList(),
     /** Full independent synth snapshots for pads in synth mode, keyed 0..31. */
     val padSynthStates: Map<Int, SynthState> = emptyMap(),
+    /** Per-track instrument host assignment (missing keys default to [TrackInstrumentKind.SUBTRACTIVE]). */
+    val trackInstruments: Map<Int, TrackInstrumentKind> = emptyMap(),
+    /** Extensible per-track sound source assignment (supersedes [trackInstruments] when non-empty). */
+    val trackSoundSources: Map<Int, TrackSoundSource> = emptyMap(),
+    /** Per-track Felucca engine, preset, and parameter overrides for tracks using [TrackInstrumentKind.FELUCCA]. */
+    val trackFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
+    /** Per-pad Felucca engine, preset, and parameter overrides for synth pads (0..31). */
+    val padFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
+    /** Per-module, per-channel persisted state (`moduleId -> (channel -> state)`). */
+    val moduleChannelStates: Map<String, Map<Int, ModuleChannelState>> = emptyMap(),
+    /** Whether JIANT FM-1 internal sequencer syncs to Juji DAW's 24-PPQN transport clock. */
+    val jiantClockSync: Boolean = false,
+)
+
+/** Serializable program & CC state for one MIDI channel of an external/firmware sound module. */
+@Serializable
+data class ModuleChannelState(
+    val program: Int = 0,
+    val ccValues: Map<Int, Int> = emptyMap(),
+)
+
+/** Extensible sound source assignment for a mixer/timeline track (`0..15`). */
+@Serializable
+sealed class TrackSoundSource {
+    @Serializable
+    @SerialName("subtractive")
+    data object Subtractive : TrackSoundSource()
+
+    @Serializable
+    @SerialName("felucca")
+    data object Felucca : TrackSoundSource()
+
+    @Serializable
+    @SerialName("firmware")
+    data class FirmwareModule(
+        val moduleId: String,
+        val channel: Int = 0,
+    ) : TrackSoundSource()
+}
+
+/** Legacy 2-way track instrument enum kept for backward-compatible project JSON deserialization. */
+@Serializable
+enum class TrackInstrumentKind {
+    SUBTRACTIVE,
+    FELUCCA,
+}
+
+/** Serializable snapshot of a track hosting a Felucca engine. */
+@Serializable
+data class FeluccaTrackState(
+    val engine: FeluccaEngine = FeluccaEngine.ANALOG,
+    val presetIndex: Int = 0,
+    val presetName: String = "",
+    /** Post-preset normalized parameter overrides keyed by `FeluccaParam.nativeId`. */
+    val params: Map<Int, Float> = emptyMap(),
 )

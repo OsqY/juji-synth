@@ -67,6 +67,16 @@ sealed class MidiTarget {
     @SerialName("performFx")
     data class PerformFx(val type: String) : MidiTarget()
 
+    /** A Felucca engine parameter on a track. */
+    @Serializable
+    @SerialName("feluccaParam")
+    data class FeluccaParamTarget(val track: Int, val paramId: Int) : MidiTarget()
+
+    /** A MIDI CC targeting a registered external/firmware sound module channel. */
+    @Serializable
+    @SerialName("moduleCc")
+    data class ModuleCcTarget(val moduleId: String, val channel: Int, val ccNumber: Int) : MidiTarget()
+
     // ── Helpers ────────────────────────────────────────────────────────
 
     /** Human-readable label for UI display. */
@@ -83,5 +93,7 @@ sealed class MidiTarget {
             is MasterFader -> "Master Fader"
             is InsertParam -> "Track ${track + 1} FX$slot P$paramId"
             is PerformFx -> "FX: $type"
+            is FeluccaParamTarget -> "Track ${track + 1} Felucca P$paramId"
+            is ModuleCcTarget -> "${moduleId.uppercase()} Ch${channel + 1} CC$ccNumber"
         }
 }

@@ -1,6 +1,7 @@
 #ifndef JUJISYNTH_SYNTHVOICE_H
 #define JUJISYNTH_SYNTHVOICE_H
 
+#include <algorithm>
 #include <cstdint>
 
 #include "Oscillator.h"
@@ -31,8 +32,9 @@ public:
     float process();
 
     /** Set oscillator parameters */
-    void setOsc1Level(float level) { osc1_.setAmplitude(level); }
-    void setOsc2Level(float level) { osc2_.setAmplitude(level); }
+    void setOsc1Level(float level) { osc1Level_ = std::clamp(level, 0.0f, 1.0f); }
+    void setOsc2Level(float level) { osc2Level_ = std::clamp(level, 0.0f, 1.0f); }
+    void setNoiseLevel(float level) { noiseLevel_ = std::clamp(level, 0.0f, 1.0f); }
     void setOsc1Waveform(int wf) { osc1_.setWaveform(wf); }
     void setOsc2Waveform(int wf) { osc2_.setWaveform(wf); }
     void setOscDetune(float det) { detune_ = det; }
@@ -41,6 +43,7 @@ public:
     void setFilterCutoff(float c) { filter_.setCutoff(c); }
     void setFilterResonance(float r) { filter_.setResonance(r); }
     void setFilterMode(int m) { filter_.setMode(m); }
+    void setFilterEnvAmount(float amount) { filter_.setEnvelopeAmount(amount); }
 
     // Envelopes
     void setAmpEnvelope(float a, float d, float s, float r);
@@ -95,6 +98,10 @@ private:
     uint64_t age_ = 0;
 
     double sampleRate_ = 44100.0;
+    float osc1Level_ = 0.8f;
+    float osc2Level_ = 0.8f;
+    float noiseLevel_ = 0.0f;
+    float velocityGain_ = 1.0f;
     float detune_ = 0.0f;
     float pitchBend_ = 0.0f;
     float oscMix_ = 0.5f;
@@ -102,8 +109,10 @@ private:
     float modWheel_ = 0.0f;
     float subOscLevel_ = 0.0f;
     double subPhase_ = 0.0;
+    uint32_t noiseRng_ = 0x12345678u;
 
     double midiNoteToFrequency(int midiNote) const;
+    float nextNoiseSample();
 };
 
 #endif // JUJISYNTH_SYNTHVOICE_H

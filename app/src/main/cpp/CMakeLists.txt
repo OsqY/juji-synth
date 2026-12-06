@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project("jujisynth")
+project("jujisynth" LANGUAGES C CXX)
 
 # Oboe audio library (local copy)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/oboe oboe)
@@ -41,6 +41,16 @@ if(CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a" OR CMAKE_ANDROID_ARCH_ABI STREQ
     endif()
 endif()
 
+# Felucca-Engines (MIT): the six engines are vendored under third_party/ and compiled as three
+# static banks, one per supported sample rate (see felucca/felucca.cmake and felucca_bank.h).
+include(${CMAKE_CURRENT_SOURCE_DIR}/felucca/felucca.cmake)
+foreach(FELUCCA_RATE 44100 48000 96000)
+    felucca_add_variant(${FELUCCA_RATE})
+endforeach()
+
+# JIANT (GPL-3.0-only): headless M-VAVE FM-1 C core isolated into libjiant_core.a
+include(${CMAKE_CURRENT_SOURCE_DIR}/jiant/jiant.cmake)
+
 set(SOURCES
     AudioEngine.cpp
     Oscillator.cpp
@@ -68,6 +78,10 @@ set(SOURCES
     Transport.cpp
     AudioClipPlayer.cpp
     JniBridge.cpp
+    felucca/FeluccaSynthHost.cpp
+    felucca/FeluccaJni.cpp
+    jiant/JiantModuleHost.cpp
+    jiant/JiantJni.cpp
 )
 
 set(HEADERS
@@ -101,6 +115,14 @@ set(HEADERS
     SynthVoice.h
     SynthEngine.h
     SynthParams.h
+    felucca/SpscRing.h
+    felucca/FeluccaSynthHost.h
+    felucca/felucca_bank.h
+    jiant/JiantModuleHost.h
+    jiant/jiant_bridge.h
+    modules/MidiEventRing.h
+    modules/RateAdapter.h
+    modules/SoundModuleHost.h
 )
 
 add_library(jujisynth SHARED ${SOURCES} ${HEADERS})
@@ -111,7 +133,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch)
+target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)

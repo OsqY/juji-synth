@@ -16,6 +16,9 @@
 #include "Transport.h"
 #include "AudioClipPlayer.h"
 #include "Filter.h"
+#include "felucca/FeluccaSynthHost.h"
+#include "jiant/JiantModuleHost.h"
+#include "modules/SoundModuleHost.h"
 #include <array>
 #include <memory>
 #include <vector>
@@ -147,6 +150,13 @@ public:
     MasterBus& getMasterBus() { return masterBus_; }
     SamplerInstrument& getSampler() { return *sampler_; }
     SynthInstrument& getSynth() { return *synthInstrument_; }
+    jujidaw::felucca::FeluccaSynthHost& getFelucca() { return feluccaHost_; }
+    const jujidaw::felucca::FeluccaSynthHost& getFelucca() const { return feluccaHost_; }
+    jujidaw::jiant::JiantModuleHost& getJiant() { return jiantHost_; }
+    const jujidaw::jiant::JiantModuleHost& getJiant() const { return jiantHost_; }
+    static constexpr int MAX_SOUND_MODULES = 8;
+    bool registerSoundModule(jujidaw::modules::SoundModuleHost* host);
+    jujidaw::modules::SoundModuleHost* findSoundModuleForTrack(int trackIndex) const noexcept;
     float getMasterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
     AudioRecorder& getRecorder() { return recorder_; }
     TimeStretchWorker& getTimeStretchWorker() { return timeStretchWorker_; }
@@ -198,6 +208,10 @@ private:
     MasterBus masterBus_;
     std::unique_ptr<SynthInstrument> synthInstrument_;
     std::unique_ptr<SamplerInstrument> sampler_;
+    jujidaw::felucca::FeluccaSynthHost feluccaHost_;
+    jujidaw::jiant::JiantModuleHost jiantHost_;
+    std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
+    std::atomic<int> soundModuleCount_{0};
     // Per-pad synth pool: lazily created SynthInstrument instances,
     // one per sampler pad (0..31). Pads in SYNTH mode route noteOn to these
     // instead of the shared channel-0 synth.

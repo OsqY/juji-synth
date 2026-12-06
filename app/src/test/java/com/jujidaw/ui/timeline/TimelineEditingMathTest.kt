@@ -270,4 +270,13 @@ class TimelineEditingMathTest {
         assertEquals(0f, timelineAutoScrollDelta(0f, -600f, 1f / 60f, 100f), 0.001f)
         assertEquals(0f, timelineAutoScrollDelta(50f, Float.NaN, 1f, 100f), 0.001f)
     }
+
+    @Test
+    fun normalizeLoopRangePreventsInvertedOrNegativeOrOverflowBounds() {
+        assertEquals(0L to 120L, normalizeLoopRange(-50L, -10L))
+        assertEquals(1920L to 2040L, normalizeLoopRange(1920L, 480L))
+        assertEquals(480L to 960L, normalizeLoopRange(480L, 960L))
+        val (nearMaxStart, nearMaxEnd) = normalizeLoopRange(Long.MAX_VALUE, Long.MAX_VALUE)
+        assertTrue("Expected start < end near MAX_VALUE: $nearMaxStart < $nearMaxEnd", nearMaxStart < nearMaxEnd)
+    }
 }

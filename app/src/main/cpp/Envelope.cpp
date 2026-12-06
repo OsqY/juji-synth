@@ -72,7 +72,12 @@ float Envelope::process() {
             level_ -= decayRate_;
             if (level_ <= sustainLevel_) {
                 level_ = sustainLevel_;
-                stage_ = Stage::Sustain;
+                if (sustainLevel_ <= 0.0001) {
+                    level_ = 0.0;
+                    stage_ = Stage::Idle;
+                } else {
+                    stage_ = Stage::Sustain;
+                }
             }
             break;
 

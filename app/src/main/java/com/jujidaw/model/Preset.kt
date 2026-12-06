@@ -20,13 +20,16 @@ data class Preset(
 )
 
 object PresetCategory {
+    const val DRUMS = "Drums"
+    const val BASS = "Bass"
     const val LEADS = "Leads"
     const val PADS = "Pads"
-    const val BASS = "Bass"
+    const val PLUCKS = "Plucks"
+    const val KEYS = "Keys"
     const val FX = "FX"
     const val AMBIENT = "Ambient"
     const val USER = "User"
 
-    val all = listOf(LEADS, PADS, BASS, FX, AMBIENT, USER)
-    val factoryCategories = listOf(LEADS, PADS, BASS, FX, AMBIENT)
+    val all = listOf(DRUMS, BASS, LEADS, PADS, PLUCKS, KEYS, FX, AMBIENT, USER)
+    val factoryCategories = listOf(DRUMS, BASS, LEADS, PADS, PLUCKS, KEYS, FX)
 }

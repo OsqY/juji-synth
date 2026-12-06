@@ -16,6 +16,31 @@ AudioEngine::AudioEngine() {
     for (int i = 0; i < SCOPE_SIZE; i++) {
         scopeBuffer_[i] = 0.0f;
     }
+    registerSoundModule(&feluccaHost_);
+    registerSoundModule(&jiantHost_);
+}
+
+bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {
+    if (host == nullptr) return false;
+    const int count = soundModuleCount_.load(std::memory_order_acquire);
+    for (int i = 0; i < count; ++i) {
+        if (soundModules_[i] == host) return true;
+    }
+    if (count >= MAX_SOUND_MODULES) return false;
+    soundModules_[count] = host;
+    soundModuleCount_.store(count + 1, std::memory_order_release);
+    return true;
+}
+
+jujidaw::modules::SoundModuleHost* AudioEngine::findSoundModuleForTrack(int trackIndex) const noexcept {
+    const int count = std::min(soundModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int i = 0; i < count; ++i) {
+        auto* host = soundModules_[i];
+        if (host != nullptr && host->handlesTrack(trackIndex)) {
+            return host;
+        }
+    }
+    return nullptr;
 }
 
 void AudioEngine::init(double sampleRate) {
@@ -42,6 +67,13 @@ void AudioEngine::init(double sampleRate) {
     sampler_->init(sampleRate);
     sampler_->setAudioEngine(this);
 
+    const int moduleCount = std::min(soundModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr) {
+            soundModules_[m]->init(sampleRate);
+        }
+    }
+
     // Clear the per-pad synth pool; instances are created only when a pad
     // enters synth mode or receives a pad-synth parameter update.
     for (auto& synth : synthForPad_) {
@@ -67,6 +99,12 @@ void AudioEngine::init(double sampleRate) {
 void AudioEngine::panicAllAudio() {
     if (synthInstrument_) synthInstrument_->panic();
     if (sampler_) sampler_->panic();
+    const int moduleCount = std::min(soundModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr) {
+            soundModules_[m]->requestPanic();
+        }
+    }
     for (auto& synth : synthForPad_) {
         if (synth) synth->panic();
     }
@@ -109,6 +147,19 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         transport_.clearPendingEvents();
     }
     transport_.drainEvents(eventQueue_);
+    const int moduleCount = std::min(soundModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr) {
+            soundModules_[m]->prepareForBlock();
+        }
+    }
+    const bool transportPlaying = transport_.isPlaying();
+    const float transportBpm = transport_.getTempo();
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr) {
+            soundModules_[m]->onTransportClock(transportPlaying, transportBpm, numFrames, sampleRate_);
+        }
+    }
     transport_.firePendingEvents(*this, sampleBeforeAdvance, numFrames);
 
     // Events can activate a previously unused row during this callback.
@@ -126,6 +177,14 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         }
     }
 
+    static_assert(MAX_SOUND_MODULES <= 32, "activeModuleMask width");
+    uint32_t activeModuleMask = 0;
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr && soundModules_[m]->needsProcessing()) {
+            activeModuleMask |= (1u << m);
+        }
+    }
+
     for (int i = 0; i < numFrames; i++) {
         instrumentSources_.fill(0.0f);
         if (synthInstrument_) {
@@ -133,6 +192,11 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         }
         if (sampler_) {
             sampler_->processToTracks(instrumentSources_.data(), activeTracks);
+        }
+        for (int m = 0; m < moduleCount; ++m) {
+            if ((activeModuleMask & (1u << m)) != 0u) {
+                soundModules_[m]->processToTracks(instrumentSources_.data(), activeTracks);
+            }
         }
 
         // Determine if any channel is soloed

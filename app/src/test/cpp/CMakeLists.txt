@@ -1,0 +1,150 @@
+cmake_minimum_required(VERSION 3.16)
+project(felucca_host_test LANGUAGES C CXX)
+
+# Linux host tests for the Felucca bank. Run through the Gradle task `feluccaHostTest`
+# (or: cmake -S app/src/test/cpp -B build/felucca-host-test && cmake --build ... && ctest).
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/felucca/felucca.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/jiant/jiant.cmake)
+
+option(FELUCCA_SANITIZE "Build the bank and tests with ASan + UBSan" OFF)
+
+foreach(RATE 44100 48000 96000)
+    felucca_add_variant(${RATE})
+    if(FELUCCA_SANITIZE)
+        target_compile_options(felucca_${RATE} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    endif()
+endforeach()
+
+add_executable(felucca_bank_test felucca_bank_test.c)
+target_link_libraries(felucca_bank_test PRIVATE felucca_44100 felucca_48000 felucca_96000)
+target_compile_options(felucca_bank_test PRIVATE -Wall -Wextra -Werror)
+if(FELUCCA_SANITIZE)
+    target_compile_options(felucca_bank_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(felucca_bank_test PRIVATE -fsanitize=address,undefined)
+endif()
+
+enable_testing()
+add_test(NAME felucca_bank COMMAND felucca_bank_test)
+
+find_package(Threads REQUIRED)
+add_executable(felucca_host_test
+    felucca_host_test.cpp
+    ../../main/cpp/felucca/FeluccaSynthHost.cpp
+)
+target_include_directories(felucca_host_test PRIVATE ../../main/cpp ../../main/cpp/felucca)
+target_link_libraries(felucca_host_test PRIVATE felucca_44100 felucca_48000 felucca_96000 Threads::Threads)
+set_target_properties(felucca_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(felucca_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(felucca_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(felucca_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME felucca_host COMMAND felucca_host_test)
+
+add_executable(sound_module_host_test
+    SoundModuleHostTest.cpp
+    ../../main/cpp/felucca/FeluccaSynthHost.cpp
+)
+target_include_directories(sound_module_host_test PRIVATE ../../main/cpp ../../main/cpp/felucca)
+target_link_libraries(sound_module_host_test PRIVATE felucca_44100 felucca_48000 felucca_96000 Threads::Threads)
+set_target_properties(sound_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(sound_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(sound_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(sound_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME sound_module_host COMMAND sound_module_host_test)
+
+set(SOUNDTOUCH_HOST_DIR ${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/soundtouch)
+add_library(soundtouch_host STATIC
+    ${SOUNDTOUCH_HOST_DIR}/source/AAFilter.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/BPMDetect.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/FIFOSampleBuffer.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/FIRFilter.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/InterpolateCubic.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/InterpolateLinear.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/InterpolateShannon.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/PeakFinder.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/RateTransposer.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/SoundTouch.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/TDStretch.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/cpu_detect_x86.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/mmx_optimized.cpp
+    ${SOUNDTOUCH_HOST_DIR}/source/sse_optimized.cpp
+)
+target_include_directories(soundtouch_host PUBLIC
+    ${SOUNDTOUCH_HOST_DIR}/include
+    ${SOUNDTOUCH_HOST_DIR}/source
+)
+target_compile_definitions(soundtouch_host PRIVATE SOUNDTOUCH_FLOAT_SAMPLES)
+target_compile_options(soundtouch_host PRIVATE -Wno-unused-parameter)
+set_target_properties(soundtouch_host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+add_executable(juji_dsp_host_test
+    SynthVoiceGainTest.cpp
+    ../../main/cpp/SynthVoice.cpp
+    ../../main/cpp/SynthInstrument.cpp
+    ../../main/cpp/Oscillator.cpp
+    ../../main/cpp/Filter.cpp
+    ../../main/cpp/Envelope.cpp
+    ../../main/cpp/LFO.cpp
+    ../../main/cpp/ModulationMatrix.cpp
+    ../../main/cpp/Sequencer.cpp
+    ../../main/cpp/Reverb.cpp
+    ../../main/cpp/Delay.cpp
+    ../../main/cpp/Distortion.cpp
+    ../../main/cpp/Chorus.cpp
+    ../../main/cpp/SamplerVoice.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/MixerChannel.cpp
+    ../../main/cpp/MasterBus.cpp
+    ../../main/cpp/AudioClipPlayer.cpp
+)
+target_include_directories(juji_dsp_host_test PRIVATE ../../main/cpp)
+target_link_libraries(juji_dsp_host_test PRIVATE soundtouch_host)
+set_target_properties(juji_dsp_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(juji_dsp_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(juji_dsp_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(juji_dsp_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME juji_dsp_host COMMAND juji_dsp_host_test)
+
+foreach(RATE 44100 48000 96000)
+    add_test(NAME no_heap_or_io_symbols_${RATE}
+        COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_no_heap_symbols.sh $<TARGET_FILE:felucca_${RATE}>)
+endforeach()
+
+if(FELUCCA_SANITIZE)
+    target_compile_options(jiant_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
+endif()
+
+add_executable(jiant_module_host_test
+    JiantModuleHostTest.cpp
+    ../../main/cpp/jiant/JiantModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+)
+target_include_directories(jiant_module_host_test PRIVATE ../../main/cpp ../../main/cpp/jiant)
+target_link_libraries(jiant_module_host_test PRIVATE jiant_core soundtouch_host Threads::Threads)
+set_target_properties(jiant_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(jiant_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(jiant_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(jiant_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME jiant_module_host COMMAND jiant_module_host_test)
+add_test(NAME jiant_symbol_hygiene
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_jiant_symbols.sh $<TARGET_FILE:jiant_core>)
