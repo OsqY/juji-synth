@@ -7,6 +7,7 @@ import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fimba.FimbaModuleBackend
 import com.jujidaw.audio.jiant.JiantModuleBackend
+import com.jujidaw.audio.x0x.X0xModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.SettingsDataStore
@@ -61,6 +62,7 @@ class JujiDawApp : Application() {
         }
         TrackInstrumentRegistry.registerModule(JiantModuleBackend)
         TrackInstrumentRegistry.registerModule(FimbaModuleBackend)
+        TrackInstrumentRegistry.registerModule(X0xModuleBackend)
 
         // Hydrate persisted app settings and seed any missing factory presets.
         applicationScope.launch {
