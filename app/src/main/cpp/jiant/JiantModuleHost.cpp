@@ -15,6 +15,17 @@ JiantModuleHost::JiantModuleHost() noexcept {
     for (auto& ch : trackChannel_) {
         ch.store(-1, std::memory_order_relaxed);
     }
+    for (auto& prog : channelPrograms_) {
+        prog.store(-1, std::memory_order_relaxed);
+    }
+    for (auto& pack : pendingProgramPack_) {
+        pack.store(0u, std::memory_order_relaxed);
+    }
+    for (auto& seq : nextProgramSeq_) {
+        seq.store(0u, std::memory_order_relaxed);
+    }
+    lastChannelEng_.fill(-1);
+    lastChannelPreset_.fill(-1);
 }
 
 void JiantModuleHost::init(double hostSampleRate) {
@@ -65,14 +76,20 @@ void JiantModuleHost::init(double hostSampleRate) {
     panicPending_.store(false, std::memory_order_release);
     stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
     prevTransportPlaying_ = false;
+    prevClockSyncEnabled_ = clockSyncEnabled_.load(std::memory_order_acquire);
     clockPhaseSamples_ = 0.0;
+    for (auto& pack : pendingProgramPack_) {
+        pack.store(0u, std::memory_order_release);
+    }
+    lastChannelEng_.fill(-1);
+    lastChannelPreset_.fill(-1);
     lastScreenDraws_ = 0;
     screenGeneration_.store(0, std::memory_order_release);
     booted_.store(true, std::memory_order_release);
     publishTelemetryAndScreenLockedOnAudio();
 }
 
-void JiantModuleHost::servicePendingStateRequestOnAudio() noexcept {
+bool JiantModuleHost::servicePendingStateRequestOnAudio() noexcept {
     int saveReq = static_cast<int>(StateReq::SavePending);
     if (stateReq_.compare_exchange_strong(
             saveReq, static_cast<int>(StateReq::InFlight), std::memory_order_acq_rel)) {
@@ -80,7 +97,7 @@ void JiantModuleHost::servicePendingStateRequestOnAudio() noexcept {
         stateLen_.store(n, std::memory_order_release);
         stateResult_.store((n > 0u && n <= stateBuf_.size()) ? 0 : -1, std::memory_order_release);
         stateReq_.store(static_cast<int>(StateReq::Done), std::memory_order_release);
-        return;
+        return false;
     }
     int loadReq = static_cast<int>(StateReq::LoadPending);
     if (stateReq_.compare_exchange_strong(
@@ -93,7 +110,9 @@ void JiantModuleHost::servicePendingStateRequestOnAudio() noexcept {
         }
         stateResult_.store(rc, std::memory_order_release);
         stateReq_.store(static_cast<int>(StateReq::Done), std::memory_order_release);
+        return rc == 0;
     }
+    return false;
 }
 
 void JiantModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
@@ -102,6 +121,19 @@ void JiantModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
     playing_.store(jiant_playing() != 0, std::memory_order_release);
     bpm_.store(jiant_bpm(), std::memory_order_release);
     voicesSounding_.store(jiant_voices_sounding(), std::memory_order_release);
+    for (int ch = 0; ch < kMaxChannels; ++ch) {
+        int eng = -1;
+        int pr = -1;
+        if (jiant_juji_channel_eng_preset(static_cast<uint32_t>(ch), &eng, &pr) != 0 &&
+            (eng != lastChannelEng_[static_cast<size_t>(ch)] ||
+             pr != lastChannelPreset_[static_cast<size_t>(ch)])) {
+            lastChannelEng_[static_cast<size_t>(ch)] = eng;
+            lastChannelPreset_[static_cast<size_t>(ch)] = pr;
+            channelPrograms_[static_cast<size_t>(ch)].store(
+                jiant_juji_channel_program(static_cast<uint32_t>(ch)),
+                std::memory_order_release);
+        }
+    }
 
     if (screenActive_.load(std::memory_order_acquire)) {
         const uint32_t draws = jiant_screen_draws();
@@ -126,6 +158,14 @@ void JiantModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
 void JiantModuleHost::prepareForBlock() noexcept {
     if (!booted_.load(std::memory_order_acquire)) {
         return;
+    }
+
+    // Snapshot optimistic program tokens before draining rings so only entries pushed
+    // prior to this block's drain are cleared after telemetry publishes the settled state.
+    std::array<uint64_t, kMaxChannels> snapPacks{};
+    for (int ch = 0; ch < kMaxChannels; ++ch) {
+        snapPacks[static_cast<size_t>(ch)] =
+            pendingProgramPack_[static_cast<size_t>(ch)].load(std::memory_order_acquire);
     }
 
     PanelCommand cmd{};
@@ -161,6 +201,12 @@ void JiantModuleHost::prepareForBlock() noexcept {
             case PanelCommand::Type::SelectSong:
                 jiant_song_select(static_cast<uint32_t>(std::max(0, cmd.i0)));
                 break;
+            case PanelCommand::Type::SelectTrack:
+                jiant_juji_select_track(static_cast<uint32_t>(std::max(0, cmd.i0)));
+                break;
+            case PanelCommand::Type::ResetChannelDefault:
+                jiant_juji_reset_channel_default(static_cast<uint32_t>(std::max(0, cmd.i0)));
+                break;
         }
     }
 
@@ -175,9 +221,21 @@ void JiantModuleHost::prepareForBlock() noexcept {
     // Service SavePending / LoadPending AFTER draining panelRing_ and midiRing_ so
     // any pre-load programChange/CC commands cannot overwrite a restored binary snapshot,
     // and pre-save commands are included in saved state.
-    servicePendingStateRequestOnAudio();
+    const bool loadedBinary = servicePendingStateRequestOnAudio();
 
     publishTelemetryAndScreenLockedOnAudio();
+
+    for (int ch = 0; ch < kMaxChannels; ++ch) {
+        if (loadedBinary) {
+            pendingProgramPack_[static_cast<size_t>(ch)].store(0u, std::memory_order_release);
+        } else {
+            uint64_t expected = snapPacks[static_cast<size_t>(ch)];
+            if (expected != 0u) {
+                pendingProgramPack_[static_cast<size_t>(ch)].compare_exchange_strong(
+                    expected, 0u, std::memory_order_acq_rel);
+            }
+        }
+    }
 }
 
 void JiantModuleHost::onTransportClock(
@@ -185,14 +243,28 @@ void JiantModuleHost::onTransportClock(
     if (!booted_.load(std::memory_order_acquire)) {
         return;
     }
-    if (!clockSyncEnabled_.load(std::memory_order_acquire) ||
-        attachedCount_.load(std::memory_order_acquire) <= 0) {
+    const bool syncEnabled = clockSyncEnabled_.load(std::memory_order_acquire);
+    if (!syncEnabled || attachedCount_.load(std::memory_order_acquire) <= 0) {
         if (prevTransportPlaying_) {
             jiant_midi(0xFCu, 0u, 0u);
             prevTransportPlaying_ = false;
             clockPhaseSamples_ = 0.0;
         }
+        prevClockSyncEnabled_ = false;
         return;
+    }
+
+    if (!prevClockSyncEnabled_) {
+        prevClockSyncEnabled_ = true;
+        if (!playing) {
+            jiant_midi(0xFCu, 0u, 0u);
+            if (jiant_playing() != 0) {
+                jiant_play(0);
+            }
+            prevTransportPlaying_ = false;
+            clockPhaseSamples_ = 0.0;
+            return;
+        }
     }
 
     if (playing && !prevTransportPlaying_) {
@@ -340,23 +412,30 @@ void JiantModuleHost::detachTrack(int trackIndex) {
     if (trackIndex < 0 || trackIndex >= kMaxTracks) {
         return;
     }
-    std::lock_guard<std::mutex> lock(producerMutex_);
-    const int prevCh = trackChannel_[trackIndex].load(std::memory_order_relaxed);
-    if (prevCh < 0) {
-        return;
-    }
-    if (prevCh < kMaxChannels) {
-        midiRing_.push(jujidaw::modules::MidiPacket::cc(prevCh, 123, 0, trackIndex));
-    }
-    trackChannel_[trackIndex].store(-1, std::memory_order_release);
-
-    int active = 0;
-    for (int t = 0; t < kMaxTracks; ++t) {
-        if (trackChannel_[t].load(std::memory_order_relaxed) >= 0) {
-            ++active;
+    bool lastDetached = false;
+    {
+        std::lock_guard<std::mutex> lock(producerMutex_);
+        const int prevCh = trackChannel_[trackIndex].load(std::memory_order_relaxed);
+        if (prevCh < 0) {
+            return;
         }
+        if (prevCh < kMaxChannels) {
+            midiRing_.push(jujidaw::modules::MidiPacket::cc(prevCh, 123, 0, trackIndex));
+        }
+        trackChannel_[trackIndex].store(-1, std::memory_order_release);
+
+        int active = 0;
+        for (int t = 0; t < kMaxTracks; ++t) {
+            if (trackChannel_[t].load(std::memory_order_relaxed) >= 0) {
+                ++active;
+            }
+        }
+        attachedCount_.store(active, std::memory_order_release);
+        lastDetached = (active == 0);
     }
-    attachedCount_.store(active, std::memory_order_release);
+    if (lastDetached) {
+        enqueuePlay(false);
+    }
 }
 
 int JiantModuleHost::channelForTrack(int trackIndex) const noexcept {
@@ -424,10 +503,19 @@ bool JiantModuleHost::enqueuePitchBend(int channel, float valueMinus1To1) {
 }
 
 bool JiantModuleHost::enqueueProgramChange(int channel, int program) {
-    if (channel < 0 || channel >= kMaxChannels) {
+    if (channel < 0 || channel >= kMaxChannels || program < 0 || program > 127) {
         return false;
     }
-    return midiRing_.push(jujidaw::modules::MidiPacket::programChange(channel, program));
+    const bool pushed = midiRing_.push(jujidaw::modules::MidiPacket::programChange(channel, program));
+    if (pushed) {
+        const uint32_t seq =
+            nextProgramSeq_[static_cast<size_t>(channel)].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        const uint32_t nonZeroSeq = (seq == 0u) ? 1u : seq;
+        const uint64_t pack =
+            (static_cast<uint64_t>(nonZeroSeq) << 32) | static_cast<uint32_t>(program & 0x7F);
+        pendingProgramPack_[static_cast<size_t>(channel)].store(pack, std::memory_order_release);
+    }
+    return pushed;
 }
 
 bool JiantModuleHost::enqueueChannelAllNotesOff(int channel) {
@@ -512,6 +600,44 @@ bool JiantModuleHost::enqueueSelectSong(int songIndex) {
     cmd.type = PanelCommand::Type::SelectSong;
     cmd.i0 = songIndex;
     return panelRing_.push(cmd);
+}
+
+bool JiantModuleHost::enqueueSelectTrack(int channel) {
+    if (channel < 0 || channel >= kMaxChannels) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SelectTrack;
+    cmd.i0 = channel;
+    return panelRing_.push(cmd);
+}
+
+bool JiantModuleHost::enqueueResetChannelDefault(int channel) {
+    if (channel < 0 || channel >= kMaxChannels) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::ResetChannelDefault;
+    cmd.i0 = channel;
+    const bool pushed = panelRing_.push(cmd);
+    if (pushed) {
+        pendingProgramPack_[static_cast<size_t>(channel)].store(0u, std::memory_order_release);
+    }
+    return pushed;
+}
+
+int JiantModuleHost::channelProgram(int channel) const noexcept {
+    if (channel < 0 || channel >= kMaxChannels) {
+        return -1;
+    }
+    const uint64_t pending =
+        pendingProgramPack_[static_cast<size_t>(channel)].load(std::memory_order_acquire);
+    if (pending != 0u) {
+        return static_cast<int>(pending & 0x7Fu);
+    }
+    return channelPrograms_[static_cast<size_t>(channel)].load(std::memory_order_acquire);
 }
 
 void JiantModuleHost::setScreenActive(bool active) noexcept {
@@ -618,8 +744,12 @@ bool JiantModuleHost::loadBinaryState(
 
         const int rc = jiant_state_load(stateBuf_.data(), len);
         if (rc == 0) {
+            for (auto& pack : pendingProgramPack_) {
+                pack.store(0u, std::memory_order_release);
+            }
             jiant_juji_configure_multitimbral();
             jiant_clock_external(clockSyncEnabled_.load(std::memory_order_acquire) ? 1 : 0);
+            publishTelemetryAndScreenLockedOnAudio();
         }
         return rc == 0;
     }

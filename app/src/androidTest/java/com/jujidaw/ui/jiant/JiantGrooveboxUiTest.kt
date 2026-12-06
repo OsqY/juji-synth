@@ -72,6 +72,12 @@ class JiantGrooveboxUiTest {
         composeRule.onNodeWithTag("jiant-mode-groovebox").performClick()
         composeRule.onNodeWithTag("jiant-mode-groovebox").assertIsSelected()
         composeRule.onNodeWithTag("jiant-groovebox-root").assertIsDisplayed()
+
+        // Tapping Quick CCs directly opens the bottom mini-keyboard for immediate auditioning.
+        composeRule.onNodeWithTag("jiant-mode-ccs").performClick()
+        composeRule.onNodeWithTag("jiant-mode-ccs").assertIsSelected()
+        composeRule.onNodeWithTag("module-device-root").assertIsDisplayed()
+        composeRule.onNodeWithTag("shape-mini-keyboard").assertIsDisplayed()
     }
 
     @Test
@@ -152,6 +158,7 @@ class JiantGrooveboxUiTest {
         composeRule.onNodeWithTag("jiant-resample-len-1").performClick()
         composeRule.onNodeWithTag("jiant-resample-dest-pad").assertIsDisplayed()
         composeRule.onNodeWithTag("jiant-resample-dest-arrange").performClick()
+        composeRule.onNodeWithTag("jiant-resample-autoplay").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("jiant-resample-start").performClick()
     }
 }

@@ -360,8 +360,14 @@ fun JiantGrooveboxView(
     var captureSampleRate by remember { mutableIntStateOf(48000) }
     var captureTrackIndex by remember { mutableIntStateOf(trackIndex) }
     var capturePadIndex by remember { mutableIntStateOf(selectedPad) }
+    var autoStartedTransport by remember { mutableStateOf(false) }
+    var autoStartedJiantPlay by remember { mutableStateOf(false) }
 
     val latestOnResampleToArrange by rememberUpdatedState(onResampleToArrange)
+
+    LaunchedEffect(safeChannel) {
+        JiantNativeBridge.selectTrack(safeChannel)
+    }
 
     fun resetKeys() {
         heldKeysMask.set(0)
@@ -387,10 +393,20 @@ fun JiantGrooveboxView(
         val bpmSnapshot = captureBpm
         val sampleRateSnapshot = captureSampleRate
         val arrangeCallbackSnapshot = latestOnResampleToArrange
+        val stopTransportAfter = autoStartedTransport
+        val stopJiantAfter = autoStartedJiantPlay
+        autoStartedTransport = false
+        autoStartedJiantPlay = false
 
         // Run finalization in app-lifetime scope so leaving Shape mid-save never drops an Arrange clip.
         persistScope.launch(Dispatchers.Main) {
             try {
+                if (stopTransportAfter) {
+                    app?.transportController?.stop()
+                }
+                if (stopJiantAfter) {
+                    JiantNativeBridge.setPlay(false)
+                }
                 JiantNativeBridge.stopResample()
                 val actualFrames =
                     JiantNativeBridge.resampleProgressFrames().takeIf { it > 0 } ?: framesFallback
@@ -443,9 +459,19 @@ fun JiantGrooveboxView(
         onDispose {
             resetButtons()
             resetKeys()
-            if (JiantNativeBridge.isResampling()) {
+            if (JiantNativeBridge.isResampling() || pendingDestination != null) {
                 pendingDestination = null
-                JiantNativeBridge.stopResample()
+                if (autoStartedTransport) {
+                    app?.transportController?.stop()
+                    autoStartedTransport = false
+                }
+                if (autoStartedJiantPlay) {
+                    JiantNativeBridge.setPlay(false)
+                    autoStartedJiantPlay = false
+                }
+                if (JiantNativeBridge.isResampling()) {
+                    JiantNativeBridge.stopResample()
+                }
             }
             JiantNativeBridge.setScreenActive(false)
         }
@@ -633,7 +659,7 @@ fun JiantGrooveboxView(
             trackLabel = "Track ${trackIndex + 1}",
             arrangeAvailable = onResampleToArrange != null,
             onDismiss = { showResampleDialog = false },
-            onStartCapture = { bars, dest ->
+            onStartCapture = { bars, dest, autoPlay ->
                 val transport = app?.transportController?.transportState
                 val bpm = transport?.tempoBpm ?: 120f
                 val beatsPerBar = transport?.timeSignature?.numerator ?: 4
@@ -650,6 +676,8 @@ fun JiantGrooveboxView(
                 captureSampleRate = sampleRate
                 captureTrackIndex = trackIndex
                 capturePadIndex = selectedPad.coerceIn(0, 31)
+                autoStartedTransport = false
+                autoStartedJiantPlay = false
                 pendingDestination = dest
                 val started = JiantNativeBridge.startResample(nativeTarget)
                 showResampleDialog = false
@@ -660,6 +688,16 @@ fun JiantGrooveboxView(
                         "Audio engine must be running to resample",
                         Toast.LENGTH_SHORT,
                     ).show()
+                } else if (autoPlay) {
+                    if (clockSyncEnabled && app != null) {
+                        if (!app.transportController.transportState.playing) {
+                            app.transportController.play()
+                            autoStartedTransport = true
+                        }
+                    } else if (!telemetry.playing) {
+                        JiantNativeBridge.setPlay(true)
+                        autoStartedJiantPlay = true
+                    }
                 }
             },
         )
@@ -1549,11 +1587,12 @@ private fun JiantResampleDialog(
     trackLabel: String,
     arrangeAvailable: Boolean,
     onDismiss: () -> Unit,
-    onStartCapture: (bars: Int, destination: JiantResampleDestination) -> Unit,
+    onStartCapture: (bars: Int, destination: JiantResampleDestination, autoPlay: Boolean) -> Unit,
 ) {
     val colors = SootTheme.colors
     var selectedBars by remember { mutableIntStateOf(2) }
     var destination by remember { mutableStateOf(JiantResampleDestination.ACTIVE_PAD) }
+    var autoPlay by remember { mutableStateOf(true) }
 
     val lengths =
         listOf(
@@ -1622,11 +1661,22 @@ private fun JiantResampleDialog(
                         modifier = Modifier.weight(1f),
                     )
                 }
+
+                JiantBridgeActionButton(
+                    label = if (autoPlay) "AUTO-START PLAY: ON" else "AUTO-START PLAY: OFF",
+                    active = autoPlay,
+                    activeFill = colors.amberSubtle,
+                    activeBorder = colors.amber,
+                    activeText = colors.amber,
+                    testTag = "jiant-resample-autoplay",
+                    onClick = { autoPlay = !autoPlay },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onStartCapture(selectedBars, destination) },
+                onClick = { onStartCapture(selectedBars, destination, autoPlay) },
                 modifier = Modifier.testTag("jiant-resample-start"),
             ) {
                 Text("Start Capture", color = colors.amber, style = LabelSmall)

@@ -190,6 +190,24 @@ Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSelectSong(
     return static_cast<jboolean>(host().enqueueSelectSong(static_cast<int>(song)) ? JNI_TRUE : JNI_FALSE);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSelectTrack(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint channel) {
+    return static_cast<jboolean>(host().enqueueSelectTrack(static_cast<int>(channel)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeResetChannelDefault(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint channel) {
+    return static_cast<jboolean>(host().enqueueResetChannelDefault(static_cast<int>(channel)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeChannelProgram(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint channel) {
+    return static_cast<jint>(host().channelProgram(static_cast<int>(channel)));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGenreCount(
     JNIEnv* /*env*/, jclass /*clazz*/) {

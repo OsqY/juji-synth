@@ -52,6 +52,8 @@ public:
             SetClockExternal = 5,
             Generate = 6,
             SelectSong = 7,
+            SelectTrack = 8,
+            ResetChannelDefault = 9,
         };
 
         Type type = Type::SetButtons;
@@ -102,6 +104,8 @@ public:
     bool enqueueClockExternal(bool on);
     bool enqueueGenerate(int genre, int seed, int energy, int form);
     bool enqueueSelectSong(int songIndex);
+    bool enqueueSelectTrack(int channel);
+    bool enqueueResetChannelDefault(int channel);
 
     // ---- Producer thread API: OLED mirror & live telemetry ----
     void setScreenActive(bool active) noexcept;
@@ -117,6 +121,7 @@ public:
     uint32_t bpm() const noexcept { return bpm_.load(std::memory_order_acquire); }
     uint32_t voicesSounding() const noexcept { return voicesSounding_.load(std::memory_order_acquire); }
     bool isClockSyncEnabled() const noexcept { return clockSyncEnabled_.load(std::memory_order_acquire); }
+    int channelProgram(int channel) const noexcept;
 
     // ---- Producer thread API: Binary JIANT state save/load ----
     bool saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback = false);
@@ -150,7 +155,7 @@ private:
     };
 
     void publishTelemetryAndScreenLockedOnAudio() noexcept;
-    void servicePendingStateRequestOnAudio() noexcept;
+    bool servicePendingStateRequestOnAudio() noexcept;
     bool waitResampleQuiescent() const noexcept;
 
     std::array<std::atomic<int>, kMaxTracks> trackChannel_{};
@@ -183,8 +188,14 @@ private:
     std::atomic<uint32_t> bpm_{120};
     std::atomic<uint32_t> voicesSounding_{0};
     std::atomic<bool> clockSyncEnabled_{false};
+    std::array<std::atomic<int>, kMaxChannels> channelPrograms_{};
+    std::array<std::atomic<uint64_t>, kMaxChannels> pendingProgramPack_{};
+    std::array<std::atomic<uint32_t>, kMaxChannels> nextProgramSeq_{};
+    std::array<int, kMaxChannels> lastChannelEng_{};
+    std::array<int, kMaxChannels> lastChannelPreset_{};
 
     bool prevTransportPlaying_ = false;
+    bool prevClockSyncEnabled_ = false;
     double clockPhaseSamples_ = 0.0;
 
     // Audio-thread binary state save/load handshake (pre-allocated in init)

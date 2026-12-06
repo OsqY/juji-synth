@@ -152,6 +152,13 @@ object JiantNativeBridge {
 
     fun selectSong(songIndex: Int): Boolean = ready && nativeSelectSong(songIndex)
 
+    fun selectTrack(channel: Int): Boolean = ready && nativeSelectTrack(channel)
+
+    fun resetChannelDefault(channel: Int): Boolean = ready && nativeResetChannelDefault(channel)
+
+    fun channelProgram(channel: Int): Int =
+        if (!ready) -1 else runCatching { nativeChannelProgram(channel) }.getOrDefault(-1)
+
     fun loadGenres(): List<String> {
         if (!ready) return listOf("Random")
         val count = runCatching { nativeGenreCount() }.getOrDefault(0).coerceIn(0, 64)
@@ -308,6 +315,15 @@ object JiantNativeBridge {
 
     @JvmStatic
     private external fun nativeSelectSong(song: Int): Boolean
+
+    @JvmStatic
+    private external fun nativeSelectTrack(channel: Int): Boolean
+
+    @JvmStatic
+    private external fun nativeResetChannelDefault(channel: Int): Boolean
+
+    @JvmStatic
+    private external fun nativeChannelProgram(channel: Int): Int
 
     @JvmStatic
     private external fun nativeGenreCount(): Int

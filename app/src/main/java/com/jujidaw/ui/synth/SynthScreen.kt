@@ -48,6 +48,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.jiant.JiantModuleBackend
+import com.jujidaw.audio.jiant.JiantNativeBridge
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiLearnMode
 import com.jujidaw.model.MidiTarget
@@ -175,6 +176,14 @@ fun SynthScreen(
     LaunchedEffect(showingJiantGroovebox) {
         if (showingJiantGroovebox) {
             moduleLearnMode = false
+            miniKeysExpanded = false
+        }
+    }
+
+    LaunchedEffect(isJiantModule, activeModuleSource?.channel) {
+        val ch = activeModuleSource?.channel
+        if (isJiantModule && ch != null) {
+            JiantNativeBridge.selectTrack(ch)
         }
     }
 
@@ -301,6 +310,10 @@ fun SynthScreen(
                                 } else {
                                     moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
                                 }
+                                if (moduleLearnMode) {
+                                    viewModel.releaseAllPreviewNotes()
+                                    miniKeysExpanded = false
+                                }
                             }
                             else -> {
                                 feluccaLearnMode = false
@@ -426,7 +439,15 @@ fun SynthScreen(
                 } else if (isJiantModule) {
                     JiantSurfaceModeStrip(
                         mode = jiantSurfaceMode,
-                        onSelectMode = { jiantSurfaceMode = it },
+                        onSelectMode = { nextMode ->
+                            jiantSurfaceMode = nextMode
+                            if (nextMode == JiantSurfaceMode.QUICK_CCS) {
+                                miniKeysExpanded = true
+                            } else {
+                                viewModel.releaseAllPreviewNotes()
+                                miniKeysExpanded = false
+                            }
+                        },
                     )
                 }
             }

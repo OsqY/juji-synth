@@ -182,10 +182,89 @@ static void jiant_drain_midi_queue_now(void)
 JC_API void jiant_juji_all_notes_off(void)
 {
     jiant_drain_midi_queue_now();
+    if (song.playing || cin_left) {
+        seq_stop();
+    }
+    transport_req = 0;
     for (uint32_t ch = 0u; ch < 6u; ++ch) {
         midi_event(0xB0u, ch, 120u, 0u);
         midi_event(0xB0u, ch, 123u, 0u);
     }
+}
+
+JC_API void jiant_juji_select_track(uint32_t channel)
+{
+    if (channel >= NTRK)
+        return;
+    track_select(channel);
+}
+
+static void jiant_settle_channel_reset(uint32_t channel)
+{
+    /* Reset param_kept() channel mix values so Program Change / project restore
+     * leaves JIANT's track mix aligned with JiantModuleBackend defaults. */
+    TSEL->p[P_LEVEL] = TP[P_LEVEL].def;
+    TSEL->p[P_PAN] = TP[P_PAN].def;
+    TSEL->p[P_MUTE] = 0;
+    /* Settle pending panic / engine switch immediately on this track so subsequent
+     * CCs and NoteOns in the same audio block target the new engine cleanly. */
+    panic_req &= (uint8_t)~(1u << channel);
+    midi_forget_track(channel);
+    trk_all_off(TSEL);
+    for (uint32_t v = 0u; v < NVOICE; ++v) {
+        TSEL->v[v].active = TSEL->v[v].gate = 0;
+        TSEL->v[v].stage = 0;
+        TSEL->v[v].env = TSEL->v[v].env_out = 0;
+    }
+    TSEL->xf_on = TSEL->xf_dip = 0;
+    TSEL->xf = 0;
+    TSEL->xp_n = 0;
+    if (xf_snap_t == channel)
+        xf_snap_t = 0xFFu;
+    engine_block(TSEL);
+    ui.force = 1;
+}
+
+JC_API void jiant_juji_reset_channel_default(uint32_t channel)
+{
+    if (channel >= NTRK)
+        return;
+    const uint8_t prevSel = song.sel;
+    song.sel = (uint8_t)channel;
+    load_begin(TSEL, LOAD_SOUND | LOAD_PAT);
+    track_defaults(TSEL);
+    power_sound_of(TSEL, channel);
+    motion_clear(TSEL);
+    load_end(TSEL);
+    jiant_settle_channel_reset(channel);
+    song.sel = prevSel;
+}
+
+JC_API int jiant_juji_channel_eng_preset(uint32_t channel, int* outEngine, int* outPreset)
+{
+    if (channel >= NTRK)
+        return 0;
+    if (outEngine)
+        *outEngine = (int)trk[channel].eng_req;
+    if (outPreset)
+        *outPreset = (int)trk[channel].preset;
+    return 1;
+}
+
+JC_API int jiant_juji_channel_program(uint32_t channel)
+{
+    if (channel >= NTRK)
+        return -1;
+    const uint32_t eng = (uint32_t)trk[channel].eng_req;
+    const uint32_t pr = (uint32_t)trk[channel].preset;
+    const uint32_t total = jiant_juji_preset_count();
+    for (uint32_t p = 0u; p < total; ++p) {
+        uint32_t k = 0u;
+        const uint32_t e = preset_all_at(p, &k);
+        if (e == eng && k == pr)
+            return (int)p;
+    }
+    return -1;
 }
 
 JC_API void jiant_juji_apply_program_now(uint32_t channel, uint32_t program)
@@ -206,28 +285,7 @@ JC_API void jiant_juji_apply_program_now(uint32_t channel, uint32_t program)
                 set_engine(e);
             apply_preset(k);
         }
-        /* Reset param_kept() channel mix values so Program Change / project restore
-         * leaves JIANT's track mix aligned with JiantModuleBackend defaults. */
-        TSEL->p[P_LEVEL] = TP[P_LEVEL].def;
-        TSEL->p[P_PAN] = TP[P_PAN].def;
-        TSEL->p[P_MUTE] = 0;
-        /* Settle pending panic / engine switch immediately on this track so subsequent
-         * CCs and NoteOns in the same audio block target the new engine cleanly. */
-        panic_req &= (uint8_t)~(1u << channel);
-        midi_forget_track(channel);
-        trk_all_off(TSEL);
-        for (uint32_t v = 0u; v < NVOICE; ++v) {
-            TSEL->v[v].active = TSEL->v[v].gate = 0;
-            TSEL->v[v].stage = 0;
-            TSEL->v[v].env = TSEL->v[v].env_out = 0;
-        }
-        TSEL->xf_on = TSEL->xf_dip = 0;
-        TSEL->xf = 0;
-        TSEL->xp_n = 0;
-        if (xf_snap_t == channel)
-            xf_snap_t = 0xFFu;
-        engine_block(TSEL);
-        ui.force = 1;
+        jiant_settle_channel_reset(channel);
     }
     song.sel = prevSel;
 }

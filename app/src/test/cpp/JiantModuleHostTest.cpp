@@ -315,6 +315,51 @@ int main() {
     CHECK(hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F');
     CHECK(hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E');
 
+    // 10. Distinct per-channel default sounds (T1 != T2 != T6), selectTrack, and panic/SYNC stops playback.
+    CHECK(host.enqueueResetChannelDefault(0));
+    CHECK(host.enqueueResetChannelDefault(1));
+    CHECK(host.enqueueResetChannelDefault(5));
+    CHECK(host.enqueueSelectTrack(4));
+    renderHostFrames(host, 256, 5);
+    const int progCh0 = host.channelProgram(0);
+    const int progCh1 = host.channelProgram(1);
+    const int progCh5 = host.channelProgram(5);
+    CHECK(progCh0 >= 0);
+    CHECK(progCh1 >= 0);
+    CHECK(progCh5 >= 0);
+    CHECK(progCh0 != progCh1);
+    CHECK(progCh1 != progCh5);
+    CHECK(progCh0 != progCh5);
+
+    // Optimistic programChange readback must settle cleanly to live firmware program & never shadow loadBinaryState.
+    CHECK(host.enqueueProgramChange(5, 0));
+    CHECK(host.channelProgram(5) == 0);
+    renderHostFrames(host, 256, 5);
+    CHECK(host.channelProgram(5) == 0);
+    // Reset back to T6 default via ResetChannelDefault; optimistic slot must not shadow it.
+    CHECK(host.enqueueResetChannelDefault(5));
+    renderHostFrames(host, 256, 5);
+    CHECK(host.channelProgram(5) == progCh5);
+
+    // Panic must stop running internal playback immediately.
+    CHECK(host.enqueueClockExternal(false));
+    CHECK(host.enqueuePlay(true));
+    renderHostFrames(host, 512, 5);
+    CHECK(host.isPlaying());
+    host.requestPanic();
+    renderHostFrames(host, 256, 5);
+    CHECK(!host.isPlaying());
+
+    // Enabling clock sync while DAW transport is stopped must also halt free-running playback.
+    CHECK(host.enqueuePlay(true));
+    renderHostFrames(host, 512, 5);
+    CHECK(host.isPlaying());
+    CHECK(host.enqueueClockExternal(true));
+    host.prepareForBlock();
+    host.onTransportClock(false, 120.0f, 64, 48000.0);
+    renderHostFrames(host, 256, 5);
+    CHECK(!host.isPlaying());
+
     std::printf(
         "JiantModuleHostTest: PASS (ch1_rms=%.4f, ch6_rms=%.4f, oled_diff=%d, clock_rms=%.4f, state=%zuB)\n",
         ch1Note.rms,

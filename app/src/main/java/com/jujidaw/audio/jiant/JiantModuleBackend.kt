@@ -371,6 +371,10 @@ object JiantModuleBackend : SoundModuleBackend {
         channel: Int,
     ): Int {
         if (channel !in 0 until CHANNEL_COUNT) return 0
+        if (JiantNativeBridge.isBooted()) {
+            val live = JiantNativeBridge.channelProgram(channel)
+            if (live >= 0) return live
+        }
         synchronized(lock) {
             return programByChannel[channel]
         }
@@ -392,6 +396,7 @@ object JiantModuleBackend : SoundModuleBackend {
 
     override fun restoreChannelStates(states: Map<Int, ModuleChannelState>) {
         val replay = mutableListOf<Pair<Int, ModuleChannelState>>()
+        val resetDefaults = mutableListOf<Int>()
         synchronized(lock) {
             for (ch in 0 until CHANNEL_COUNT) {
                 programByChannel[ch] = 0
@@ -407,12 +412,15 @@ object JiantModuleBackend : SoundModuleBackend {
                     ccByChannel[ch].putAll(safeCcs)
                     replay.add(ch to ModuleChannelState(program = safeProg, ccValues = safeCcs))
                 } else {
-                    // Explicitly replay program 0 so omitted/cleared channels reset native JIANT state.
-                    replay.add(ch to ModuleChannelState(program = 0, ccValues = emptyMap()))
+                    // Reset omitted channels to their distinct per-channel factory defaults (T1..T6).
+                    resetDefaults.add(ch)
                 }
             }
         }
         if (JiantNativeBridge.isBooted()) {
+            resetDefaults.forEach { ch ->
+                JiantNativeBridge.resetChannelDefault(ch)
+            }
             replay.forEach { (ch, state) ->
                 JiantNativeBridge.programChange(ch, state.program)
                 state.ccValues.forEach { (cc, raw) ->
