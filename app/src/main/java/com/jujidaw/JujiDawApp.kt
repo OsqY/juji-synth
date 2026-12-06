@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.room.Room
 import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.dxsloop.DxsloopModuleBackend
 import com.jujidaw.audio.fimba.FimbaModuleBackend
 import com.jujidaw.audio.hortator.HortatorModuleBackend
 import com.jujidaw.audio.jiant.JiantModuleBackend
@@ -65,6 +66,7 @@ class JujiDawApp : Application() {
         TrackInstrumentRegistry.registerModule(FimbaModuleBackend)
         TrackInstrumentRegistry.registerModule(X0xModuleBackend)
         TrackInstrumentRegistry.registerModule(HortatorModuleBackend)
+        TrackInstrumentRegistry.registerModule(DxsloopModuleBackend)
 
         // Hydrate persisted app settings and seed any missing factory presets.
         applicationScope.launch {

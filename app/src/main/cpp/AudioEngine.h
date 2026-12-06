@@ -16,6 +16,7 @@
 #include "Transport.h"
 #include "AudioClipPlayer.h"
 #include "Filter.h"
+#include "dxsloop/DxsloopModuleHost.h"
 #include "felucca/FeluccaSynthHost.h"
 #include "fimba/FimbaModuleHost.h"
 #include "fm1/Fm1ModuleHost.h"
@@ -219,6 +220,7 @@ private:
     jujidaw::fimba::FimbaModuleHost fimbaHost_;
     jujidaw::x0x::X0xModuleHost x0xHost_;
     jujidaw::hortator::HortatorModuleHost hortatorHost_;
+    jujidaw::dxsloop::DxsloopModuleHost dxsloopHost_;
     std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
     std::atomic<int> soundModuleCount_{0};
     std::array<jujidaw::fm1::Fm1ModuleHost*, MAX_SOUND_MODULES> fm1Modules_{};
