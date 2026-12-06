@@ -153,6 +153,13 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
             soundModules_[m]->prepareForBlock();
         }
     }
+    const bool transportPlaying = transport_.isPlaying();
+    const float transportBpm = transport_.getTempo();
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr) {
+            soundModules_[m]->onTransportClock(transportPlaying, transportBpm, numFrames, sampleRate_);
+        }
+    }
     transport_.firePendingEvents(*this, sampleBeforeAdvance, numFrames);
 
     // Events can activate a previously unused row during this callback.

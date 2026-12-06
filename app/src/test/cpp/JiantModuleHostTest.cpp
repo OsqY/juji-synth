@@ -2,10 +2,13 @@
 #include "jiant_bridge.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <vector>
 
 #define CHECK(cond)                                                                                \
@@ -190,9 +193,119 @@ int main() {
     CHECK(jiant_state_save(snapB.data(), snapB.size()) == sizeB);
     CHECK(snapA == snapB);
 
-    std::printf("JiantModuleHostTest: PASS (ch1_rms=%.4f, ch6_rms=%.4f, state=%zuB)\n",
-                ch1Note.rms,
-                ch6Note.rms,
-                sizeA);
+    // 6. Genre catalog + OLED 240x240 triple-buffered mirror & panel button/encoder commands.
+    const int genres = host.genreCount();
+    CHECK(genres > 3);
+    CHECK(!host.genreName(0).empty());
+
+    host.setScreenActive(true);
+    CHECK(host.enqueueButtons(1u << JIANT_B_SEQ));
+    CHECK(host.enqueueEncoder(JIANT_E_SELECT, 1));
+    CHECK(host.enqueueGenerate(0, 1234, 75, 0));
+    renderHostFrames(host, 4096, 5);
+
+    std::vector<uint32_t> argb(JiantModuleHost::kScreenPixels, 0u);
+    const uint32_t gen1 = host.copyScreenArgb(argb.data(), JiantModuleHost::kScreenPixels, 0u);
+    CHECK(gen1 > 0u);
+    CHECK(host.copyScreenArgb(argb.data(), JiantModuleHost::kScreenPixels, gen1) == 0u);
+    int nonUniformPixels = 0;
+    const uint32_t corner = argb[0];
+    for (int i = 0; i < JiantModuleHost::kScreenPixels; ++i) {
+        CHECK((argb[static_cast<size_t>(i)] & 0xFF000000u) == 0xFF000000u);
+        if (argb[static_cast<size_t>(i)] != corner) {
+            ++nonUniformPixels;
+        }
+    }
+    CHECK(nonUniformPixels > 500);
+    CHECK(host.enqueueButtons(0u));
+    renderHostFrames(host, 1024, 5);
+
+    // 7. 24-PPQN DAW transport clock sync starts & stops JIANT cleanly.
+    CHECK(host.enqueueClockExternal(true));
+    CHECK(host.isClockSyncEnabled());
+    host.prepareForBlock();
+
+    std::array<float, JiantModuleHost::kMaxTracks> clockOut{};
+    double clockSumSq = 0.0;
+    int clockFrames = 0;
+    for (int blk = 0; blk < 1500; ++blk) {  // 1500 * 64 = 96000 frames (2.0s @ 48 kHz)
+        host.prepareForBlock();
+        host.onTransportClock(true, 120.0f, 64, 48000.0);
+        for (int s = 0; s < 64; ++s) {
+            clockOut.fill(0.0f);
+            host.processToTracks(clockOut.data(), JiantModuleHost::kMaxTracks);
+            CHECK(std::isfinite(clockOut[5]));
+            clockSumSq += static_cast<double>(clockOut[5]) * static_cast<double>(clockOut[5]);
+            ++clockFrames;
+        }
+    }
+    const double clockRms = std::sqrt(clockSumSq / static_cast<double>(clockFrames));
+    CHECK(host.isPlaying());
+    CHECK(clockRms > 0.001);
+
+    // Trigger stop via transport clock false.
+    host.prepareForBlock();
+    host.onTransportClock(false, 120.0f, 64, 48000.0);
+    renderHostFrames(host, 4096, 5);
+    CHECK(!host.isPlaying());
+
+    // 8. Lock-free audio-thread-safe binary state save/load across concurrent producer + audio threads.
+    std::vector<uint8_t> rtSavedA;
+    std::vector<uint8_t> rtSavedB;
+    {
+        std::atomic<bool> runAudio{true};
+        std::thread audioThread([&]() {
+            std::array<float, JiantModuleHost::kMaxTracks> tmpOut{};
+            while (runAudio.load(std::memory_order_acquire)) {
+                host.prepareForBlock();
+                for (int s = 0; s < 64; ++s) {
+                    tmpOut.fill(0.0f);
+                    host.processToTracks(tmpOut.data(), JiantModuleHost::kMaxTracks);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        CHECK(host.saveBinaryState(rtSavedA, /*allowDirectFallback=*/false));
+        CHECK(rtSavedA.size() > 16u);
+        CHECK(host.enqueueGenerate(1, 777, 90, 0));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        CHECK(host.loadBinaryState(rtSavedA.data(), rtSavedA.size(), /*allowDirectFallback=*/false));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        CHECK(host.saveBinaryState(rtSavedB, /*allowDirectFallback=*/false));
+        runAudio.store(false, std::memory_order_release);
+        audioThread.join();
+    }
+    CHECK(rtSavedA == rtSavedB);
+
+    // 9. Lock-free resample capture + WAV export.
+    const std::string wavPath = "/tmp/jiant_resample_test.wav";
+    std::remove(wavPath.c_str());
+    CHECK(host.enqueuePlay(true));
+    CHECK(host.startResample(4800));
+    CHECK(host.isResampling());
+    renderHostFrames(host, 5000, 5);
+    CHECK(!host.isResampling());
+    CHECK(host.resampleProgressFrames() == 4800);
+    CHECK(host.finishResampleToWav(wavPath));
+    FILE* wf = std::fopen(wavPath.c_str(), "rb");
+    CHECK(wf != nullptr);
+    std::fseek(wf, 0, SEEK_END);
+    const long wavSize = std::ftell(wf);
+    std::fseek(wf, 0, SEEK_SET);
+    char hdr[12]{};
+    CHECK(std::fread(hdr, 1, sizeof(hdr), wf) == sizeof(hdr));
+    std::fclose(wf);
+    std::remove(wavPath.c_str());
+    CHECK(wavSize == 44L + 4800L * 2L);
+    CHECK(hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F');
+    CHECK(hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E');
+
+    std::printf(
+        "JiantModuleHostTest: PASS (ch1_rms=%.4f, ch6_rms=%.4f, oled_diff=%d, clock_rms=%.4f, state=%zuB)\n",
+        ch1Note.rms,
+        ch6Note.rms,
+        nonUniformPixels,
+        clockRms,
+        sizeA);
     return 0;
 }

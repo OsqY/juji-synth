@@ -124,4 +124,196 @@ Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativePanicAll(
     host().requestPanic();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSetButtons(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint heldMask) {
+    return static_cast<jboolean>(
+        host().enqueueButtons(static_cast<uint32_t>(heldMask)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSetKeys(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint heldMask) {
+    return static_cast<jboolean>(
+        host().enqueueKeys(static_cast<uint32_t>(heldMask)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeTurnEncoder(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint role, jint steps) {
+    return static_cast<jboolean>(
+        host().enqueueEncoder(static_cast<int>(role), static_cast<int>(steps))
+            ? JNI_TRUE
+            : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSetMaster(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint level) {
+    return static_cast<jboolean>(host().enqueueMaster(static_cast<int>(level)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSetPlay(
+    JNIEnv* /*env*/, jclass /*clazz*/, jboolean on) {
+    return static_cast<jboolean>(host().enqueuePlay(on == JNI_TRUE) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSetClockSync(
+    JNIEnv* /*env*/, jclass /*clazz*/, jboolean on) {
+    return static_cast<jboolean>(host().enqueueClockExternal(on == JNI_TRUE) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeIsClockSyncEnabled(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return static_cast<jboolean>(host().isClockSyncEnabled() ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGenerate(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint genre, jint seed, jint energy, jint form) {
+    return static_cast<jboolean>(
+        host().enqueueGenerate(
+            static_cast<int>(genre),
+            static_cast<int>(seed),
+            static_cast<int>(energy),
+            static_cast<int>(form))
+            ? JNI_TRUE
+            : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSelectSong(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint song) {
+    return static_cast<jboolean>(host().enqueueSelectSong(static_cast<int>(song)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGenreCount(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return static_cast<jint>(host().genreCount());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGenreName(
+    JNIEnv* env, jclass /*clazz*/, jint index) {
+    const std::string name = host().genreName(static_cast<int>(index));
+    return name.empty() ? nullptr : env->NewStringUTF(name.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSetScreenActive(
+    JNIEnv* /*env*/, jclass /*clazz*/, jboolean active) {
+    host().setScreenActive(active == JNI_TRUE);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeCopyScreenArgb(
+    JNIEnv* env, jclass /*clazz*/, jintArray outPixels, jlong lastGeneration) {
+    if (outPixels == nullptr) return 0L;
+    const jsize len = env->GetArrayLength(outPixels);
+    if (len < JiantModuleHost::kScreenPixels) return 0L;
+
+    static thread_local uint32_t scratch[JiantModuleHost::kScreenPixels];
+    const uint32_t nextGen =
+        host().copyScreenArgb(scratch, JiantModuleHost::kScreenPixels, static_cast<uint32_t>(lastGeneration));
+    if (nextGen == 0u) return 0L;
+
+    env->SetIntArrayRegion(
+        outPixels,
+        0,
+        JiantModuleHost::kScreenPixels,
+        reinterpret_cast<const jint*>(scratch));
+    return static_cast<jlong>(nextGen);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGetTelemetry(
+    JNIEnv* env, jclass /*clazz*/, jintArray outFiveInts) {
+    if (outFiveInts == nullptr || env->GetArrayLength(outFiveInts) < 5) {
+        return JNI_FALSE;
+    }
+    const auto& h = host();
+    const jint vals[5] = {
+        static_cast<jint>(h.ledButtons()),
+        static_cast<jint>(h.ledKeys()),
+        static_cast<jint>(h.isPlaying() ? 1 : 0),
+        static_cast<jint>(h.bpm()),
+        static_cast<jint>(h.voicesSounding()),
+    };
+    env->SetIntArrayRegion(outFiveInts, 0, 5, vals);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSaveBinaryState(
+    JNIEnv* env, jclass /*clazz*/) {
+    std::vector<uint8_t> bytes;
+    if (!host().saveBinaryState(bytes) || bytes.empty()) {
+        return nullptr;
+    }
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(bytes.size()));
+    if (arr == nullptr) return nullptr;
+    env->SetByteArrayRegion(
+        arr,
+        0,
+        static_cast<jsize>(bytes.size()),
+        reinterpret_cast<const jbyte*>(bytes.data()));
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeLoadBinaryState(
+    JNIEnv* env, jclass /*clazz*/, jbyteArray data) {
+    if (data == nullptr) return JNI_FALSE;
+    const jsize len = env->GetArrayLength(data);
+    if (len <= 0) return JNI_FALSE;
+    std::vector<uint8_t> buf(static_cast<size_t>(len));
+    env->GetByteArrayRegion(data, 0, len, reinterpret_cast<jbyte*>(buf.data()));
+    return static_cast<jboolean>(host().loadBinaryState(buf.data(), buf.size()) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeStartResample(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint targetFrames) {
+    return static_cast<jboolean>(host().startResample(static_cast<int>(targetFrames)) ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeStopResample(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    host().stopResample();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeIsResampling(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return static_cast<jboolean>(host().isResampling() ? JNI_TRUE : JNI_FALSE);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeResampleProgressFrames(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return static_cast<jint>(host().resampleProgressFrames());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeResampleTargetFrames(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return static_cast<jint>(host().resampleTargetFrames());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeFinishResampleToWav(
+    JNIEnv* env, jclass /*clazz*/, jstring path) {
+    if (path == nullptr) return JNI_FALSE;
+    const char* utf = env->GetStringUTFChars(path, nullptr);
+    if (utf == nullptr) return JNI_FALSE;
+    const std::string wavPath(utf);
+    env->ReleaseStringUTFChars(path, utf);
+    return static_cast<jboolean>(host().finishResampleToWav(wavPath) ? JNI_TRUE : JNI_FALSE);
+}
+
 }  // extern "C"

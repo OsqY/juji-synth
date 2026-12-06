@@ -17,10 +17,11 @@ namespace jujidaw::jiant {
 /**
  * C++20 SoundModuleHost wrapping JIANT's single-instance C firmware core.
  *
- * Audio-thread contract (`prepareForBlock`, `needsProcessing`, `handlesTrack`,
- * `onMidiFromAudioThread`, `processToTracks`, `requestPanic`): strictly lock-free,
- * zero heap allocations, zero JNI, zero logging. All producer calls use a mutex
- * solely among non-audio threads to push into the lock-free SPSC `midiRing_`.
+ * Audio-thread contract (`prepareForBlock`, `onTransportClock`, `needsProcessing`,
+ * `handlesTrack`, `onMidiFromAudioThread`, `processToTracks`, `requestPanic`):
+ * strictly lock-free, zero heap allocations, zero JNI, zero logging. Producer
+ * threads serialize under `producerMutex_`, `stateOpMutex_`, or `resampleMutex_`
+ * off the audio thread.
  */
 class JiantModuleHost final : public jujidaw::modules::SoundModuleHost {
 public:
@@ -31,9 +32,34 @@ public:
     /** Stereo-to-mono sum (`0.5 * (L + R)`) scaled by `-6 dB` (`0.5`) = `0.25f`. */
     static constexpr float kOutputGain = 0.25f;
 
+    static constexpr int kScreenW = 240;
+    static constexpr int kScreenH = 240;
+    static constexpr int kScreenPixels = kScreenW * kScreenH;
+    static constexpr int kMaxResampleSeconds = 60;
+
     struct PresetEntry {
         std::string name;
         std::string engine;
+    };
+
+    struct PanelCommand {
+        enum class Type : uint8_t {
+            SetButtons = 0,
+            SetKeys = 1,
+            TurnEncoder = 2,
+            SetMaster = 3,
+            SetPlay = 4,
+            SetClockExternal = 5,
+            Generate = 6,
+            SelectSong = 7,
+        };
+
+        Type type = Type::SetButtons;
+        uint32_t u0 = 0;
+        int32_t i0 = 0;
+        int32_t i1 = 0;
+        int32_t i2 = 0;
+        int32_t i3 = 0;
     };
 
     JiantModuleHost() noexcept;
@@ -46,13 +72,14 @@ public:
     const char* moduleId() const noexcept override { return "jiant"; }
     void init(double hostSampleRate) override;
     void prepareForBlock() noexcept override;
+    void onTransportClock(bool playing, float bpm, int numFrames, double sampleRate) noexcept override;
     bool needsProcessing() const noexcept override;
     bool handlesTrack(int trackIndex) const noexcept override;
     void onMidiFromAudioThread(int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept override;
     void processToTracks(float* outputs, int trackCount) noexcept override;
     void requestPanic() noexcept override;
 
-    // ---- Producer thread API (UI / MIDI / JNI) ----
+    // ---- Producer thread API: Track & MIDI ----
     bool attachTrack(int trackIndex, int channel);
     void detachTrack(int trackIndex);
     int channelForTrack(int trackIndex) const noexcept;
@@ -66,15 +93,66 @@ public:
     bool enqueueProgramChange(int channel, int program);
     bool enqueueChannelAllNotesOff(int channel);
 
+    // ---- Producer thread API: Groovebox panel, GENE, transport clock ----
+    bool enqueueButtons(uint32_t heldMask);
+    bool enqueueKeys(uint32_t heldMask);
+    bool enqueueEncoder(int role, int steps);
+    bool enqueueMaster(int level);
+    bool enqueuePlay(bool on);
+    bool enqueueClockExternal(bool on);
+    bool enqueueGenerate(int genre, int seed, int energy, int form);
+    bool enqueueSelectSong(int songIndex);
+
+    // ---- Producer thread API: OLED mirror & live telemetry ----
+    void setScreenActive(bool active) noexcept;
+    /**
+     * Copy current 240x240 OLED frame (decoded from BE RGB565 into ARGB_8888)
+     * if newer than [lastGeneration]. Returns updated generation, or `0` if unchanged / unavailable.
+     */
+    uint32_t copyScreenArgb(uint32_t* outArgb, int maxPixels, uint32_t lastGeneration) const noexcept;
+
+    uint32_t ledButtons() const noexcept { return ledButtons_.load(std::memory_order_acquire); }
+    uint32_t ledKeys() const noexcept { return ledKeys_.load(std::memory_order_acquire); }
+    bool isPlaying() const noexcept { return playing_.load(std::memory_order_acquire); }
+    uint32_t bpm() const noexcept { return bpm_.load(std::memory_order_acquire); }
+    uint32_t voicesSounding() const noexcept { return voicesSounding_.load(std::memory_order_acquire); }
+    bool isClockSyncEnabled() const noexcept { return clockSyncEnabled_.load(std::memory_order_acquire); }
+
+    // ---- Producer thread API: Binary JIANT state save/load ----
+    bool saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback = false);
+    bool loadBinaryState(const uint8_t* data, size_t len, bool allowDirectFallback = false);
+
+    // ---- Producer thread API: Lock-free audio resample capture ----
+    bool startResample(int targetFrames);
+    void stopResample();
+    bool isResampling() const noexcept { return resampleActive_.load(std::memory_order_acquire); }
+    int resampleProgressFrames() const noexcept { return resampleWrittenFrames_.load(std::memory_order_acquire); }
+    int resampleTargetFrames() const noexcept { return resampleTargetFrames_.load(std::memory_order_acquire); }
+    bool finishResampleToWav(const std::string& wavPath);
+
     // ---- Metadata & diagnostics (non-audio) ----
     bool isBooted() const noexcept { return booted_.load(std::memory_order_acquire); }
     const char* firmwareVersion() const noexcept;
     int presetCount() const;
     std::string presetName(int index) const;
     std::string presetEngineName(int index) const;
+    int genreCount() const;
+    std::string genreName(int index) const;
     uint64_t droppedEventCount() const noexcept { return midiRing_.droppedCount(); }
 
 private:
+    enum class StateReq : int {
+        Idle = 0,
+        SavePending = 1,
+        LoadPending = 2,
+        InFlight = 3,
+        Done = 4,
+    };
+
+    void publishTelemetryAndScreenLockedOnAudio() noexcept;
+    void servicePendingStateRequestOnAudio() noexcept;
+    bool waitResampleQuiescent() const noexcept;
+
     std::array<std::atomic<int>, kMaxTracks> trackChannel_{};
     std::atomic<int> attachedCount_{0};
     std::atomic<bool> booted_{false};
@@ -82,11 +160,48 @@ private:
 
     mutable std::mutex producerMutex_;
     std::vector<PresetEntry> cachedPresets_;
+    std::vector<std::string> cachedGenres_;
 
     jujidaw::modules::MidiEventRing<512> midiRing_;
+    std::mutex panelMutex_;
+    jujidaw::felucca::SpscRing<PanelCommand, 128> panelRing_;
+
     jujidaw::modules::RateAdapter<kRateBlockFrames> rateAdapter_;
     std::array<float, kRateBlockFrames> renderL_{};
     std::array<float, kRateBlockFrames> renderR_{};
+
+    // OLED triple-buffer + live telemetry (updated on audio thread, lock-free reads on UI thread)
+    std::atomic<bool> screenActive_{false};
+    std::atomic<uint32_t> screenGeneration_{0};
+    std::atomic<int> screenReadSlot_{0};
+    std::array<std::array<uint16_t, kScreenPixels>, 3> screenBuffers_{};
+    uint32_t lastScreenDraws_ = 0;
+
+    std::atomic<uint32_t> ledButtons_{0};
+    std::atomic<uint32_t> ledKeys_{0};
+    std::atomic<bool> playing_{false};
+    std::atomic<uint32_t> bpm_{120};
+    std::atomic<uint32_t> voicesSounding_{0};
+    std::atomic<bool> clockSyncEnabled_{false};
+
+    bool prevTransportPlaying_ = false;
+    double clockPhaseSamples_ = 0.0;
+
+    // Audio-thread binary state save/load handshake (pre-allocated in init)
+    mutable std::mutex stateOpMutex_;
+    std::vector<uint8_t> stateBuf_;
+    std::atomic<int> stateReq_{static_cast<int>(StateReq::Idle)};
+    std::atomic<size_t> stateLen_{0};
+    std::atomic<int> stateResult_{0};
+
+    // Audio resample capture (pre-allocated in startResample)
+    std::mutex resampleMutex_;
+    std::vector<float> resampleBuf_;
+    std::atomic<bool> resampleActive_{false};
+    std::atomic<bool> audioInResample_{false};
+    std::atomic<int> resampleTargetFrames_{0};
+    std::atomic<int> resampleWrittenFrames_{0};
+    std::atomic<double> hostSampleRate_{48000.0};
 };
 
 }  // namespace jujidaw::jiant

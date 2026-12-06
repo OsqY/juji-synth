@@ -131,9 +131,11 @@ endif()
 add_executable(jiant_module_host_test
     JiantModuleHostTest.cpp
     ../../main/cpp/jiant/JiantModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
 )
 target_include_directories(jiant_module_host_test PRIVATE ../../main/cpp ../../main/cpp/jiant)
-target_link_libraries(jiant_module_host_test PRIVATE jiant_core Threads::Threads)
+target_link_libraries(jiant_module_host_test PRIVATE jiant_core soundtouch_host Threads::Threads)
 set_target_properties(jiant_module_host_test PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON

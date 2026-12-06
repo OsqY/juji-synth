@@ -148,6 +148,13 @@ JC_API int jiant_juji_preset_info(
 
 static void jiant_drain_midi_queue_now(void)
 {
+    const uint32_t clock_mode = (uint32_t)song.g[G_CLOCK];
+    if (mi_r != mi_w && midi_clock.mode != clock_mode) {
+        seq_stop();
+        memset(&midi_clock, 0, sizeof midi_clock);
+        midi_clock.mode = (uint8_t)clock_mode;
+        midi_beat_samples = 0;
+    }
     while (mi_r != mi_w) {
         const uint32_t at = mi_r % MQ;
         const uint32_t pkt = midi_in_q[at];
@@ -156,8 +163,17 @@ static void jiant_drain_midi_queue_now(void)
         const uint32_t ch = status & 0x0Fu;
         const uint32_t d1 = (pkt >> 16) & 0x7Fu;
         const uint32_t d2 = (pkt >> 24) & 0x7Fu;
+        const uint32_t source = midi_in_source[at] ? midi_in_source[at] : 1u;
+        const uint32_t ms = midi_in_ms[at];
         mi_r++;
-        if (status < 0xF8u) {
+        if (status >= 0xF8u) {
+            if (clock_mode == source) {
+                if (status == 0xF8u)
+                    midi_clock_pulse(ms);
+                else
+                    midi_clock_transport(status, ms);
+            }
+        } else {
             midi_event(st, ch, d1, d2);
         }
     }
