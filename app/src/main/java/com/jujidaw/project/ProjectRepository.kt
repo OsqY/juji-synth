@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import com.jujidaw.audio.AudioConverter
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantModuleBackend
+import com.jujidaw.audio.jiant.JiantNativeBridge
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.AudioClip
 import com.jujidaw.model.TransportPosition
@@ -93,7 +95,12 @@ class ProjectRepository(private val context: Context) {
      * subdirectory. The [Project.samplePaths] list is updated with
      * relative paths.
      */
-    suspend fun saveProject(project: Project, sourceProjectName: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun saveProject(
+        project: Project,
+        sourceProjectName: String? = null,
+        jiantBinaryState: ByteArray? = null,
+        captureLiveJiantState: Boolean = true,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val projectDir =
                 ProjectPathPolicy.projectDirectory(projectsDir, project.name)
@@ -127,6 +134,15 @@ class ProjectRepository(private val context: Context) {
 
             val jsonString = json.encodeToString(normalizedProject)
             File(projectDir, "project.json").writeText(jsonString)
+            syncJiantStateFile(
+                project = normalizedProject,
+                sourceDir = sourceDir,
+                projectDir = projectDir,
+                explicitBytes = jiantBinaryState,
+                captureLiveState = {
+                    if (captureLiveJiantState) JiantNativeBridge.saveBinaryState() else null
+                },
+            )
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -518,6 +534,67 @@ class ProjectRepository(private val context: Context) {
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val JIANT_STATE_FILE = "jiant_state.bin"
+
+        internal fun hasJiantTrack(project: Project): Boolean =
+            project.trackSoundSources.values.any {
+                it is TrackSoundSource.FirmwareModule && it.moduleId == JiantModuleBackend.MODULE_ID
+            }
+
+        internal fun readJiantStateFile(projectDir: File): ByteArray? =
+            File(projectDir, JIANT_STATE_FILE)
+                .takeIf { it.isFile && it.length() > 0L }
+                ?.readBytes()
+
+        internal fun syncJiantStateFile(
+            project: Project,
+            sourceDir: File,
+            projectDir: File,
+            explicitBytes: ByteArray? = null,
+            captureLiveState: () -> ByteArray? = { null },
+        ) {
+            val targetFile = File(projectDir, JIANT_STATE_FILE)
+            val hasJiant = hasJiantTrack(project)
+            if (!hasJiant && explicitBytes == null) {
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                return
+            }
+            val bytes = explicitBytes ?: captureLiveState()
+            if (bytes != null && bytes.isNotEmpty()) {
+                writeJiantStateAtomically(targetFile) { tmpFile ->
+                    tmpFile.writeBytes(bytes)
+                }
+            } else if (hasJiant && sourceDir.canonicalFile != projectDir.canonicalFile) {
+                val srcFile = File(sourceDir, JIANT_STATE_FILE)
+                if (srcFile.isFile && srcFile.length() > 0L) {
+                    writeJiantStateAtomically(targetFile) { tmpFile ->
+                        srcFile.copyTo(tmpFile, overwrite = true)
+                    }
+                }
+            }
+        }
+
+        private inline fun writeJiantStateAtomically(
+            targetFile: File,
+            writeToTmp: (File) -> Unit,
+        ) {
+            val tmpFile = File(targetFile.parentFile, "$JIANT_STATE_FILE.tmp")
+            try {
+                writeToTmp(tmpFile)
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (e: Throwable) {
+                tmpFile.delete()
+                throw e
+            }
         }
     }
 }

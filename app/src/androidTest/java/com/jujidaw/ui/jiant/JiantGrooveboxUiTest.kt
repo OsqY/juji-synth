@@ -115,6 +115,10 @@ class JiantGrooveboxUiTest {
             )
 
         interactiveTags.forEach { tag ->
+            if (tag == "jiant-key-0") {
+                // Ensure the outer verticalScroll reveals the entire mini-keyboard card before inner-key checks.
+                composeRule.onNodeWithTag("jiant-mini-keyboard").performScrollTo()
+            }
             composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
             val bounds = composeRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
             assertTrue("$tag right edge ${bounds.right} exceeds 360dp", bounds.right <= 360.dp)
@@ -131,6 +135,7 @@ class JiantGrooveboxUiTest {
             swipeLeft()
         }
         composeRule.onNodeWithTag("jiant-btn-play").performScrollTo().performTouchInput { click() }
+        composeRule.onNodeWithTag("jiant-mini-keyboard").performScrollTo()
         composeRule.onNodeWithTag("jiant-key-0").performScrollTo().performTouchInput { click() }
 
         // Toggle keyboard visibility cleanly.

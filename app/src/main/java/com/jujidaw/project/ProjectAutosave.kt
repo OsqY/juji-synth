@@ -3,6 +3,7 @@ package com.jujidaw.project
 import android.content.Context
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantNativeBridge
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.engine.TransportController
@@ -91,6 +92,7 @@ object ProjectAutosave {
             trackFeluccaStates = feluccaStates,
             padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
             moduleChannelStates = TrackInstrumentRegistry.snapshotModuleStates(),
+            jiantClockSync = JiantNativeBridge.isClockSyncEnabled(),
         )
     }
 
@@ -107,6 +109,7 @@ object ProjectAutosave {
             ) ?: return
         LivePatternRecorder.reset()
         if (SynthEngine.isLoaded) {
+            JiantNativeBridge.setPlay(false)
             tc.arrangement.clips.filterIsInstance<AudioClip>().forEach { oldClip ->
                 SynthEngine.unloadAudioClip(oldClip.id)
             }
@@ -129,7 +132,13 @@ object ProjectAutosave {
             legacyInstruments = project.trackInstruments,
             feluccaStates = project.trackFeluccaStates,
         )
+        // Restore Kotlin UI mirrors & fallback module state first, then overlay the full binary
+        // JIANT firmware snapshot so restoreModuleStates does not overwrite user patterns/patches.
         TrackInstrumentRegistry.restoreModuleStates(project.moduleChannelStates)
+        ProjectRepository.readJiantStateFile(projectsBase)?.let { jiantBytes ->
+            JiantNativeBridge.loadBinaryState(jiantBytes)
+        }
+        JiantNativeBridge.setClockSync(project.jiantClockSync)
         for (clip in project.arrangement.clips) {
             if (clip is AudioClip) {
                 val full = ProjectPathPolicy.audioFile(projectsBase, clip.audioFilePath)
@@ -183,7 +192,12 @@ object ProjectAutosave {
 
                     // Validate target name & persist blank project BEFORE wiping live engine/session state.
                     val repo = ProjectRepository(appContext)
-                    val saveRes = repo.saveProject(blankProject, sourceProjectName = null)
+                    val saveRes =
+                        repo.saveProject(
+                            blankProject,
+                            sourceProjectName = null,
+                            captureLiveJiantState = false,
+                        )
                     if (saveRes.isFailure) return@withLock saveRes
 
                     LivePatternRecorder.reset()
@@ -213,6 +227,9 @@ object ProjectAutosave {
                     TrackSynthSessionStore.clear()
                     MixerSessionStore.set(MixerState())
                     TrackInstrumentRegistry.clear()
+                    JiantNativeBridge.setPlay(false)
+                    JiantNativeBridge.setClockSync(false)
+                    JiantNativeBridge.panicAll()
                     PadFeluccaSessionStore.clear()
                     PadSelectionStore.select(0)
                     PatternSelectionStore.select(0)

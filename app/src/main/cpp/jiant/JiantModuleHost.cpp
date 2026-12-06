@@ -128,8 +128,6 @@ void JiantModuleHost::prepareForBlock() noexcept {
         return;
     }
 
-    servicePendingStateRequestOnAudio();
-
     PanelCommand cmd{};
     while (panelRing_.pop(cmd)) {
         switch (cmd.type) {
@@ -173,6 +171,11 @@ void JiantModuleHost::prepareForBlock() noexcept {
     if (panicPending_.exchange(false, std::memory_order_acq_rel)) {
         jiant_juji_all_notes_off();
     }
+
+    // Service SavePending / LoadPending AFTER draining panelRing_ and midiRing_ so
+    // any pre-load programChange/CC commands cannot overwrite a restored binary snapshot,
+    // and pre-save commands are included in saved state.
+    servicePendingStateRequestOnAudio();
 
     publishTelemetryAndScreenLockedOnAudio();
 }
@@ -607,6 +610,12 @@ bool JiantModuleHost::loadBinaryState(
     std::memcpy(stateBuf_.data(), data, len);
 
     if (allowDirectFallback) {
+        // Match audio-thread ordering: discard any stale queued panel/MIDI commands before load.
+        PanelCommand stalePanel{};
+        while (panelRing_.pop(stalePanel)) {}
+        jujidaw::modules::MidiPacket staleMidi{};
+        while (midiRing_.pop(staleMidi)) {}
+
         const int rc = jiant_state_load(stateBuf_.data(), len);
         if (rc == 0) {
             jiant_juji_configure_multitimbral();

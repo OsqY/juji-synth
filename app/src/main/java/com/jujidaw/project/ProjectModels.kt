@@ -163,6 +163,8 @@ data class Project(
     val padFeluccaStates: Map<Int, FeluccaTrackState> = emptyMap(),
     /** Per-module, per-channel persisted state (`moduleId -> (channel -> state)`). */
     val moduleChannelStates: Map<String, Map<Int, ModuleChannelState>> = emptyMap(),
+    /** Whether JIANT FM-1 internal sequencer syncs to Juji DAW's 24-PPQN transport clock. */
+    val jiantClockSync: Boolean = false,
 )
 
 /** Serializable program & CC state for one MIDI channel of an external/firmware sound module. */

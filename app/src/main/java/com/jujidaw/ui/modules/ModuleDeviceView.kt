@@ -73,8 +73,10 @@ import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TouchTargetMin
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 
 private val ModuleControlShape = RoundedCornerShape(RadiusSm)
 
@@ -179,11 +181,13 @@ fun ModuleDeviceView(
             if (event != null) {
                 armedLearnCc = null
                 latestOnMidiLearnModeChange(false)
-                Toast.makeText(
-                    context,
-                    "Mapped CC ${event.sourceCc} -> ${event.label}",
-                    Toast.LENGTH_SHORT,
-                ).show()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        "Mapped CC ${event.sourceCc} -> ${event.label}",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }
     }

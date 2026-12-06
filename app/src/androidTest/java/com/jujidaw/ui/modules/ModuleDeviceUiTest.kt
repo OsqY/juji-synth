@@ -197,7 +197,9 @@ class ModuleDeviceUiTest {
 
         composeRule.onNodeWithTag("module-device-page-filter").performClick()
         composeRule.onNodeWithTag("module-device-page-filter").assertIsSelected()
-        composeRule.onNodeWithTag("module-device-cc-74").assertIsDisplayed().performTouchInput { swipeUp() }
+        composeRule.onNodeWithTag("module-device-cc-74").assertIsDisplayed().performTouchInput {
+            swipeUp(startY = height * 0.40f, endY = -height.toFloat())
+        }
 
         composeRule.runOnIdle {
             assertTrue(

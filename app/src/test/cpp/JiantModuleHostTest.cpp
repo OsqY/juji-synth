@@ -269,6 +269,10 @@ int main() {
         CHECK(rtSavedA.size() > 16u);
         CHECK(host.enqueueGenerate(1, 777, 90, 0));
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        for (int ch = 0; ch < 6; ++ch) {
+            CHECK(host.enqueueProgramChange(ch, 0));
+        }
+        CHECK(host.enqueueControlChange(0, 74, 12));
         CHECK(host.loadBinaryState(rtSavedA.data(), rtSavedA.size(), /*allowDirectFallback=*/false));
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         CHECK(host.saveBinaryState(rtSavedB, /*allowDirectFallback=*/false));
@@ -276,6 +280,17 @@ int main() {
         audioThread.join();
     }
     CHECK(rtSavedA == rtSavedB);
+
+    // Verify stale pre-load MIDI packets cannot overwrite loadBinaryState in a parked single block.
+    for (int ch = 0; ch < 6; ++ch) {
+        CHECK(host.enqueueProgramChange(ch, 3));
+    }
+    CHECK(host.enqueueControlChange(0, 74, 99));
+    CHECK(host.loadBinaryState(rtSavedA.data(), rtSavedA.size(), /*allowDirectFallback=*/true));
+    renderHostFrames(host, 64, 5);
+    std::vector<uint8_t> rtSavedAfterStale;
+    CHECK(host.saveBinaryState(rtSavedAfterStale, /*allowDirectFallback=*/true));
+    CHECK(rtSavedA == rtSavedAfterStale);
 
     // 9. Lock-free resample capture + WAV export.
     const std::string wavPath = "/tmp/jiant_resample_test.wav";
