@@ -451,10 +451,11 @@ class SynthViewModel(
     fun previewNoteOn(
         note: Int,
         velocity: Int = 100,
+        channelOverride: Int? = null,
     ) {
         val clampedNote = note.coerceIn(0, 127)
         val clampedVel = velocity.coerceIn(1, 127)
-        val dest = currentPreviewDestination()
+        val dest = currentPreviewDestination(channelOverride)
         val prev = activePreviewEntries[clampedNote]
         if (prev != null && prev.first != dest) {
             dispatchPreviewNoteOff(prev.first, clampedNote)
@@ -472,7 +473,12 @@ class SynthViewModel(
             is ResolvedPreviewDestination.FeluccaTrack ->
                 FeluccaTrackSessionStore.noteOn(dest.trackIndex, clampedNote, clampedVel)
             is ResolvedPreviewDestination.ModuleTrack ->
-                TrackInstrumentRegistry.noteOn(dest.trackIndex, clampedNote, clampedVel)
+                TrackInstrumentRegistry.noteOnForSource(
+                    dest.trackIndex,
+                    TrackSoundSource.FirmwareModule(dest.moduleId, dest.channel),
+                    clampedNote,
+                    clampedVel,
+                )
             is ResolvedPreviewDestination.SubtractiveTrack ->
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOn(clampedNote, clampedVel)
@@ -482,11 +488,14 @@ class SynthViewModel(
         }
     }
 
-    fun previewNoteOff(note: Int) {
+    fun previewNoteOff(
+        note: Int,
+        channelOverride: Int? = null,
+    ) {
         val clampedNote = note.coerceIn(0, 127)
         val entry = activePreviewEntries[clampedNote]
         if (entry == null) {
-            dispatchPreviewNoteOff(currentPreviewDestination(), clampedNote)
+            dispatchPreviewNoteOff(currentPreviewDestination(channelOverride), clampedNote)
             return
         }
         if (entry.second > 1) {
@@ -506,15 +515,19 @@ class SynthViewModel(
         }
     }
 
-    private fun currentPreviewDestination(): ResolvedPreviewDestination {
+    private fun currentPreviewDestination(channelOverride: Int? = null): ResolvedPreviewDestination {
         val state = _uiState.value
         val padIdx = state.selectedPadIndex
         return when {
             padIdx >= 0 -> ResolvedPreviewDestination.PadSynth(padIdx)
             else -> when (val source = TrackInstrumentRegistry.sourceForTrack(state.selectedTrack)) {
                 is TrackSoundSource.Felucca -> ResolvedPreviewDestination.FeluccaTrack(state.selectedTrack)
-                is TrackSoundSource.FirmwareModule ->
-                    ResolvedPreviewDestination.ModuleTrack(state.selectedTrack, source.moduleId, source.channel)
+                is TrackSoundSource.FirmwareModule -> {
+                    val effectiveChannel =
+                        channelOverride?.takeIf { it in 0 until TrackInstrumentRegistry.MIDI_CHANNEL_COUNT }
+                            ?: source.channel
+                    ResolvedPreviewDestination.ModuleTrack(state.selectedTrack, source.moduleId, effectiveChannel)
+                }
                 is TrackSoundSource.Subtractive -> ResolvedPreviewDestination.SubtractiveTrack(state.selectedTrack)
             }
         }
@@ -532,7 +545,12 @@ class SynthViewModel(
                     SynthEngine.synthNoteOff(dest.padIndex, note)
                 }
             is ResolvedPreviewDestination.FeluccaTrack -> FeluccaTrackSessionStore.noteOff(dest.trackIndex, note)
-            is ResolvedPreviewDestination.ModuleTrack -> TrackInstrumentRegistry.noteOff(dest.trackIndex, note)
+            is ResolvedPreviewDestination.ModuleTrack ->
+                TrackInstrumentRegistry.noteOffForSource(
+                    dest.trackIndex,
+                    TrackSoundSource.FirmwareModule(dest.moduleId, dest.channel),
+                    note,
+                )
             is ResolvedPreviewDestination.SubtractiveTrack ->
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOff(note)

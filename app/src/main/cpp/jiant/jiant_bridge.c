@@ -199,6 +199,11 @@ JC_API void jiant_juji_select_track(uint32_t channel)
     track_select(channel);
 }
 
+JC_API int jiant_juji_selected_track(void)
+{
+    return (song.sel < NTRK) ? (int)song.sel : 0;
+}
+
 static void jiant_settle_channel_reset(uint32_t channel)
 {
     /* Reset param_kept() channel mix values so Program Change / project restore

@@ -84,6 +84,18 @@ class JiantModuleBackendTest {
     }
 
     @Test
+    fun inPlaceRebindSwitchesChannelAndFreesPreviousChannel() {
+        assertTrue(JiantModuleBackend.attachTrack(0, 0))
+        assertTrue(JiantModuleBackend.isChannelOccupied(0))
+        assertFalse(JiantModuleBackend.attachTrack(1, 0))
+
+        assertTrue(JiantModuleBackend.attachTrack(0, 2))
+        assertFalse(JiantModuleBackend.isChannelOccupied(0))
+        assertTrue(JiantModuleBackend.isChannelOccupied(2))
+        assertTrue(JiantModuleBackend.attachTrack(1, 0))
+    }
+
+    @Test
     fun ccProgramChangesAndCoordinatorSnapshotRestoreRoundTrip() {
         val felucca = FeluccaTrackManager()
         val coordinator = TrackInstrumentCoordinator(felucca)

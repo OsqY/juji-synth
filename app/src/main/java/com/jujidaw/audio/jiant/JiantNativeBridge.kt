@@ -16,6 +16,7 @@ data class JiantTelemetry(
     val playing: Boolean = false,
     val bpm: Int = 120,
     val voicesSounding: Int = 0,
+    val selectedTrack: Int = 0,
 )
 
 /**
@@ -159,6 +160,9 @@ object JiantNativeBridge {
     fun channelProgram(channel: Int): Int =
         if (!ready) -1 else runCatching { nativeChannelProgram(channel) }.getOrDefault(-1)
 
+    fun selectedTrack(): Int =
+        if (!ready) -1 else runCatching { nativeSelectedTrack() }.getOrDefault(-1)
+
     fun loadGenres(): List<String> {
         if (!ready) return listOf("Random")
         val count = runCatching { nativeGenreCount() }.getOrDefault(0).coerceIn(0, 64)
@@ -182,16 +186,17 @@ object JiantNativeBridge {
         return runCatching { nativeCopyScreenArgb(outPixels, lastGeneration) }.getOrDefault(0L)
     }
 
-    fun pollTelemetry(scratchFiveInts: IntArray = IntArray(5)): JiantTelemetry? {
-        if (!ready || scratchFiveInts.size < 5) return null
-        val ok = runCatching { nativeGetTelemetry(scratchFiveInts) }.getOrDefault(false)
+    fun pollTelemetry(scratchSixInts: IntArray = IntArray(6)): JiantTelemetry? {
+        if (!ready || scratchSixInts.size < 5) return null
+        val ok = runCatching { nativeGetTelemetry(scratchSixInts) }.getOrDefault(false)
         if (!ok) return null
         return JiantTelemetry(
-            ledButtons = scratchFiveInts[0],
-            ledKeys = scratchFiveInts[1],
-            playing = scratchFiveInts[2] != 0,
-            bpm = scratchFiveInts[3],
-            voicesSounding = scratchFiveInts[4],
+            ledButtons = scratchSixInts[0],
+            ledKeys = scratchSixInts[1],
+            playing = scratchSixInts[2] != 0,
+            bpm = scratchSixInts[3],
+            voicesSounding = scratchSixInts[4],
+            selectedTrack = if (scratchSixInts.size >= 6) scratchSixInts[5] else 0,
         )
     }
 
@@ -324,6 +329,9 @@ object JiantNativeBridge {
 
     @JvmStatic
     private external fun nativeChannelProgram(channel: Int): Int
+
+    @JvmStatic
+    private external fun nativeSelectedTrack(): Int
 
     @JvmStatic
     private external fun nativeGenreCount(): Int

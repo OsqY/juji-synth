@@ -122,6 +122,7 @@ public:
     uint32_t voicesSounding() const noexcept { return voicesSounding_.load(std::memory_order_acquire); }
     bool isClockSyncEnabled() const noexcept { return clockSyncEnabled_.load(std::memory_order_acquire); }
     int channelProgram(int channel) const noexcept;
+    int selectedTrack() const noexcept;
 
     // ---- Producer thread API: Binary JIANT state save/load ----
     bool saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback = false);
@@ -188,6 +189,9 @@ private:
     std::atomic<uint32_t> bpm_{120};
     std::atomic<uint32_t> voicesSounding_{0};
     std::atomic<bool> clockSyncEnabled_{false};
+    std::atomic<int> selectedTrack_{0};
+    std::atomic<uint64_t> pendingSelectTrackPack_{0};
+    std::atomic<uint32_t> nextSelectTrackSeq_{0};
     std::array<std::atomic<int>, kMaxChannels> channelPrograms_{};
     std::array<std::atomic<uint64_t>, kMaxChannels> pendingProgramPack_{};
     std::array<std::atomic<uint32_t>, kMaxChannels> nextProgramSeq_{};

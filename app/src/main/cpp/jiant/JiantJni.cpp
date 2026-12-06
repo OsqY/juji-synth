@@ -209,6 +209,12 @@ Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeChannelProgram(
 }
 
 JNIEXPORT jint JNICALL
+Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeSelectedTrack(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    return static_cast<jint>(host().selectedTrack());
+}
+
+JNIEXPORT jint JNICALL
 Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGenreCount(
     JNIEnv* /*env*/, jclass /*clazz*/) {
     return static_cast<jint>(host().genreCount());
@@ -249,19 +255,24 @@ Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeCopyScreenArgb(
 
 JNIEXPORT jboolean JNICALL
 Java_com_jujidaw_audio_jiant_JiantNativeBridge_nativeGetTelemetry(
-    JNIEnv* env, jclass /*clazz*/, jintArray outFiveInts) {
-    if (outFiveInts == nullptr || env->GetArrayLength(outFiveInts) < 5) {
+    JNIEnv* env, jclass /*clazz*/, jintArray outInts) {
+    if (outInts == nullptr) {
+        return JNI_FALSE;
+    }
+    const jsize len = env->GetArrayLength(outInts);
+    if (len < 5) {
         return JNI_FALSE;
     }
     const auto& h = host();
-    const jint vals[5] = {
+    const jint vals[6] = {
         static_cast<jint>(h.ledButtons()),
         static_cast<jint>(h.ledKeys()),
         static_cast<jint>(h.isPlaying() ? 1 : 0),
         static_cast<jint>(h.bpm()),
         static_cast<jint>(h.voicesSounding()),
+        static_cast<jint>(h.selectedTrack()),
     };
-    env->SetIntArrayRegion(outFiveInts, 0, 5, vals);
+    env->SetIntArrayRegion(outInts, 0, len >= 6 ? 6 : 5, vals);
     return JNI_TRUE;
 }
 

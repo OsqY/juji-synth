@@ -213,12 +213,7 @@ class TrackInstrumentCoordinator(
 
                     val sameModule = previous as? TrackSoundSource.FirmwareModule
                     if (sameModule != null && sameModule.moduleId == source.moduleId) {
-                        backend.detachTrack(trackIndex)
                         if (!backend.attachTrack(trackIndex, source.channel)) {
-                            // Restore prior channel lease if switching channel fails; otherwise clear stale mapping.
-                            if (!backend.attachTrack(trackIndex, sameModule.channel)) {
-                                _trackSources.update { it - trackIndex }
-                            }
                             return@synchronized false
                         }
                     } else {
@@ -241,7 +236,17 @@ class TrackInstrumentCoordinator(
         velocity: Int = 100,
     ): Boolean {
         if (trackIndex !in 0 until TRACK_COUNT) return false
-        return when (val source = sourceForTrack(trackIndex)) {
+        return noteOnForSource(trackIndex, sourceForTrack(trackIndex), note, velocity)
+    }
+
+    fun noteOnForSource(
+        trackIndex: Int,
+        source: TrackSoundSource,
+        note: Int,
+        velocity: Int = 100,
+    ): Boolean {
+        if (trackIndex !in 0 until TRACK_COUNT) return false
+        return when (source) {
             is TrackSoundSource.Subtractive -> false
             is TrackSoundSource.Felucca -> felucca.noteOn(trackIndex, note, velocity)
             is TrackSoundSource.FirmwareModule ->
@@ -493,6 +498,7 @@ class TrackInstrumentCoordinator(
 
 /** Process-wide track sound-source registry delegating Felucca tracks to [FeluccaTrackSessionStore]. */
 object TrackInstrumentRegistry {
+    const val MIDI_CHANNEL_COUNT = 16
     private val coordinator: TrackInstrumentCoordinator = TrackInstrumentCoordinator(FeluccaTrackSessionStore.manager)
 
     val trackSources: StateFlow<Map<Int, TrackSoundSource>> get() = coordinator.trackSources
@@ -521,6 +527,13 @@ object TrackInstrumentRegistry {
         note: Int,
         velocity: Int = 100,
     ): Boolean = coordinator.noteOn(trackIndex, note, velocity)
+
+    fun noteOnForSource(
+        trackIndex: Int,
+        source: TrackSoundSource,
+        note: Int,
+        velocity: Int = 100,
+    ): Boolean = coordinator.noteOnForSource(trackIndex, source, note, velocity)
 
     fun noteOff(
         trackIndex: Int,

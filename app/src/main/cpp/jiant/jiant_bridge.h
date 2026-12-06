@@ -30,6 +30,9 @@ void jiant_juji_all_notes_off(void);
 /** Switch JIANT's active hardware/OLED track selection (`song.sel`, 0..5). */
 void jiant_juji_select_track(uint32_t channel);
 
+/** Return JIANT's active hardware/OLED track selection (`song.sel`, 0..5). */
+int jiant_juji_selected_track(void);
+
 /** Reset synth channel [channel] (0..5) to its distinct factory power-on default (`TRK_DEF[channel]`). */
 void jiant_juji_reset_channel_default(uint32_t channel);
 

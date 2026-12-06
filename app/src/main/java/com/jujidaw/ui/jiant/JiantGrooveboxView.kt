@@ -82,6 +82,7 @@ import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
 import com.jujidaw.project.ProjectAutosave
 import com.jujidaw.project.ProjectPathPolicy
+import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.ui.components.SootSectionCard
 import com.jujidaw.ui.pads.PadParamIds
 import com.jujidaw.ui.theme.BodyMedium
@@ -201,7 +202,7 @@ private data class JiantButtonSpec(
 private val ENCODERS_TOP =
     listOf(
         JiantEncoderSpec(JiantNativeBridge.ENC_SELECT, "SELECT", "jiant-enc-select"),
-        JiantEncoderSpec(JiantNativeBridge.ENC_ALGO, "ALGO", "jiant-enc-algo"),
+        JiantEncoderSpec(JiantNativeBridge.ENC_ALGO, "TRK/ALGO", "jiant-enc-algo"),
         JiantEncoderSpec(JiantNativeBridge.ENC_PRESET, "PRESET", "jiant-enc-preset"),
     )
 
@@ -336,7 +337,7 @@ fun JiantGrooveboxView(
             Bitmap.Config.ARGB_8888,
         )
     }
-    val telemetryScratch = remember { IntArray(5) }
+    val telemetryScratch = remember { IntArray(6) }
 
     val frameTickState = remember { mutableLongStateOf(0L) }
     var telemetry by remember { mutableStateOf(JiantTelemetry()) }
@@ -364,6 +365,9 @@ fun JiantGrooveboxView(
     var autoStartedJiantPlay by remember { mutableStateOf(false) }
 
     val latestOnResampleToArrange by rememberUpdatedState(onResampleToArrange)
+    val latestSafeChannel by rememberUpdatedState(safeChannel)
+    val latestOnAssignChannel by rememberUpdatedState(onAssignChannel)
+    val latestTrackIndex by rememberUpdatedState(trackIndex)
 
     LaunchedEffect(safeChannel) {
         JiantNativeBridge.selectTrack(safeChannel)
@@ -479,6 +483,8 @@ fun JiantGrooveboxView(
 
     LaunchedEffect(Unit) {
         var lastGen = 0L
+        var lastObservedSelectedTrack = -1
+        var lastObservedProgram = -2
         while (true) {
             val nextGen = JiantNativeBridge.copyScreenArgb(pixelBuf, lastGen)
             if (nextGen != 0L) {
@@ -494,7 +500,31 @@ fun JiantGrooveboxView(
                 )
                 frameTickState.longValue++
             }
-            JiantNativeBridge.pollTelemetry(telemetryScratch)?.let { telemetry = it }
+            JiantNativeBridge.pollTelemetry(telemetryScratch)?.let { next ->
+                telemetry = next
+                if (SynthEngine.isLoaded) {
+                    if (lastObservedSelectedTrack != -1 &&
+                        next.selectedTrack != lastObservedSelectedTrack &&
+                        next.selectedTrack in 0 until JiantModuleBackend.CHANNEL_COUNT
+                    ) {
+                        if (next.selectedTrack != latestSafeChannel &&
+                            !JiantModuleBackend.isChannelOccupied(
+                                next.selectedTrack,
+                                excludingTrackIndex = latestTrackIndex,
+                            )
+                        ) {
+                            latestOnAssignChannel(next.selectedTrack)
+                        }
+                    }
+                    lastObservedSelectedTrack = next.selectedTrack
+
+                    val liveProg = JiantNativeBridge.channelProgram(latestSafeChannel)
+                    if (lastObservedProgram != -2 && liveProg != lastObservedProgram) {
+                        TrackInstrumentRegistry.notifyModuleStateChanged()
+                    }
+                    lastObservedProgram = liveProg
+                }
+            }
             if (SynthEngine.isLoaded) {
                 clockSyncEnabled = JiantNativeBridge.isClockSyncEnabled()
             }
@@ -801,8 +831,17 @@ private fun JiantDawBridgeBar(
     onResampleClick: () -> Unit,
 ) {
     val colors = SootTheme.colors
+    val title =
+        if (SynthEngine.isLoaded &&
+            telemetry.selectedTrack in 0 until JiantModuleBackend.CHANNEL_COUNT &&
+            telemetry.selectedTrack != assignedChannel
+        ) {
+            "JIANT FM-1 · CH ${assignedChannel + 1} (OLED T${telemetry.selectedTrack + 1})"
+        } else {
+            "JIANT FM-1 · CH ${assignedChannel + 1}"
+        }
     SootSectionCard(
-        title = "JIANT FM-1 · CH ${assignedChannel + 1}",
+        title = title,
         modifier = Modifier.testTag("jiant-daw-bridge"),
     ) {
         Row(

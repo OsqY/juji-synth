@@ -360,6 +360,46 @@ int main() {
     renderHostFrames(host, 256, 5);
     CHECK(!host.isPlaying());
 
+    // 11. Live selectedTrack telemetry (optimistic + settled + ALGO encoder + binary load reset)
+    // and in-place channel rebind preserving sequencer playback.
+    // Dismiss any confirmation dialog left open by Test 6's SEQ+SELECT combo.
+    CHECK(host.enqueueButtons(1u << JIANT_B_OCTDN));
+    renderHostFrames(host, 1024, 5);
+    CHECK(host.enqueueButtons(0u));
+    renderHostFrames(host, 1024, 5);
+
+    std::vector<uint8_t> selSnapshot;
+    CHECK(host.enqueueSelectTrack(2));
+    CHECK(host.selectedTrack() == 2);
+    renderHostFrames(host, 1024, 5);
+    CHECK(host.selectedTrack() == 2);
+    CHECK(host.saveBinaryState(selSnapshot, /*allowDirectFallback=*/true));
+
+    CHECK(host.enqueueEncoder(JIANT_E_ALGO, 1));
+    renderHostFrames(host, 1024, 5);
+    CHECK(host.selectedTrack() == 3);
+
+    CHECK(host.enqueueSelectTrack(5));
+    CHECK(host.selectedTrack() == 5);
+    CHECK(host.loadBinaryState(selSnapshot.data(), selSnapshot.size(), /*allowDirectFallback=*/true));
+    CHECK(host.selectedTrack() == 2);
+
+    // Rebind the sole attached track in place while sequencer is playing: playback must stay active.
+    host.detachTrack(5);
+    renderHostFrames(host, 128, 0);
+    CHECK(!host.needsProcessing());
+    CHECK(host.attachTrack(0, 0));
+    CHECK(host.needsProcessing());
+    CHECK(host.enqueueClockExternal(false));
+    CHECK(host.enqueuePlay(true));
+    renderHostFrames(host, 512, 0);
+    CHECK(host.isPlaying());
+    CHECK(host.attachTrack(0, 1));
+    renderHostFrames(host, 512, 0);
+    CHECK(host.channelForTrack(0) == 1);
+    CHECK(!host.isChannelOccupied(0));
+    CHECK(host.isPlaying());
+
     std::printf(
         "JiantModuleHostTest: PASS (ch1_rms=%.4f, ch6_rms=%.4f, oled_diff=%d, clock_rms=%.4f, state=%zuB)\n",
         ch1Note.rms,

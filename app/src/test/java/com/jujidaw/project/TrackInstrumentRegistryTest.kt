@@ -45,19 +45,35 @@ class TrackInstrumentRegistryTest {
         assertEquals(jiantCh0, coordinator.sourceForTrack(0))
         assertEquals(0, jiant.channelForTrack(0))
 
-        // Moving Track 0 to free channel 3 succeeds cleanly.
+        // Moving Track 0 to free channel 3 succeeds cleanly without detaching first.
+        jiant.detachCalls.clear()
         val jiantCh2 = TrackSoundSource.FirmwareModule("jiant", 2)
         assertTrue(coordinator.setTrackSource(0, jiantCh2))
+        assertTrue(jiant.detachCalls.isEmpty())
         assertEquals(2, jiant.channelForTrack(0))
         assertEquals("JIANT CH3", coordinator.badgeLabelForTrack(0))
 
-        // Dispatch NoteOn/NoteOff/CC/PitchBend/ProgramChange to active firmware track.
+        // Dispatch NoteOn/NoteOff/CC/PitchBend/ProgramChange and explicit source noteOn/noteOff.
         assertTrue(coordinator.noteOn(0, 60, 110))
         assertTrue(coordinator.noteOff(0, 60))
+        val explicitCh4 = TrackSoundSource.FirmwareModule("jiant", 4)
+        assertTrue(coordinator.noteOnForSource(0, explicitCh4, 64, 96))
+        assertTrue(coordinator.noteOffForSource(0, explicitCh4, 64))
         assertTrue(coordinator.sendTrackCc(0, 74, 0.65f))
         assertTrue(coordinator.pitchBend(0, -0.5f))
         assertTrue(coordinator.programChange(0, 12))
-        assertEquals(listOf("noteOn:0:60:110:2", "noteOff:0:60:2", "cc:0:74:0.65:2", "bend:0:-0.5:2", "pc:0:12:2"), jiant.events)
+        assertEquals(
+            listOf(
+                "noteOn:0:60:110:2",
+                "noteOff:0:60:2",
+                "noteOn:0:64:96:4",
+                "noteOff:0:64:4",
+                "cc:0:74:0.65:2",
+                "bend:0:-0.5:2",
+                "pc:0:12:2",
+            ),
+            jiant.events,
+        )
     }
 
     @Test
@@ -123,18 +139,20 @@ class TrackInstrumentRegistryTest {
         assertTrue(createdCoordinator.setTrackSource(0, TrackSoundSource.Felucca))
         assertEquals(listOf(0), jiant.detachCalls)
 
-        // Double-failure rollback during channel switch cleans stale mapping from trackSources.
+        // Same-module channel switch failure keeps the existing channel lease intact without detaching.
         assertTrue(createdCoordinator.setTrackSource(1, TrackSoundSource.FirmwareModule("jiant", 2)))
-        jiant.failNextAttaches = 2 // fails target channel 3 AND fails rollback channel 2
+        jiant.detachCalls.clear()
+        jiant.failNextAttaches = 1
         assertFalse(createdCoordinator.setTrackSource(1, TrackSoundSource.FirmwareModule("jiant", 3)))
-        assertEquals(TrackSoundSource.Subtractive, createdCoordinator.sourceForTrack(1))
-        assertFalse(1 in createdCoordinator.trackSources.value)
+        assertTrue(jiant.detachCalls.isEmpty())
+        assertEquals(TrackSoundSource.FirmwareModule("jiant", 2), createdCoordinator.sourceForTrack(1))
+        assertEquals(2, jiant.channelForTrack(1))
 
         // panicAll dispatches allNotesOff across active firmware tracks cleanly.
         assertTrue(createdCoordinator.setTrackSource(2, TrackSoundSource.FirmwareModule("jiant", 4)))
         jiant.events.clear()
         createdCoordinator.panicAll()
-        assertEquals(listOf("panic:2:4"), jiant.events)
+        assertEquals(listOf("panic:1:2", "panic:2:4"), jiant.events)
     }
 
     private class FakeSoundModuleBackend(

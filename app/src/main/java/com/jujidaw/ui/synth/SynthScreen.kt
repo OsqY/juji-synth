@@ -139,6 +139,13 @@ fun SynthScreen(
     val isSubtractive = !isFelucca && !isModule
     val isJiantModule = isTrackTarget && activeModuleSource?.moduleId == JiantModuleBackend.MODULE_ID
     val showingJiantGroovebox = isJiantModule && jiantSurfaceMode == JiantSurfaceMode.GROOVEBOX
+    val resolveJiantPreviewChannel: () -> Int? = {
+        if (showingJiantGroovebox) {
+            JiantNativeBridge.selectedTrack().takeIf { it in 0 until JiantModuleBackend.CHANNEL_COUNT }
+        } else {
+            null
+        }
+    }
     val activeFeluccaState =
         when {
             !isFelucca -> null
@@ -426,8 +433,12 @@ fun SynthScreen(
                             }
                             miniKeysExpanded = !miniKeysExpanded
                         },
-                        onNoteOn = viewModel::previewNoteOn,
-                        onNoteOff = viewModel::previewNoteOff,
+                        onNoteOn = { note, vel ->
+                            viewModel.previewNoteOn(note, vel, channelOverride = resolveJiantPreviewChannel())
+                        },
+                        onNoteOff = { note ->
+                            viewModel.previewNoteOff(note, channelOverride = resolveJiantPreviewChannel())
+                        },
                     )
                 }
 
@@ -486,6 +497,8 @@ fun SynthScreen(
                                 "Channel CH${nextCh + 1} unavailable",
                                 Toast.LENGTH_SHORT,
                             ).show()
+                        } else if (activeModuleSource.moduleId == JiantModuleBackend.MODULE_ID) {
+                            JiantNativeBridge.selectTrack(nextCh)
                         }
                     }
                 }
@@ -593,8 +606,12 @@ fun SynthScreen(
                             activeFeluccaState?.presetIndex,
                             activeModuleProgram,
                         ),
-                    onNoteOn = viewModel::previewNoteOn,
-                    onNoteOff = viewModel::previewNoteOff,
+                    onNoteOn = { note, vel ->
+                        viewModel.previewNoteOn(note, vel, channelOverride = resolveJiantPreviewChannel())
+                    },
+                    onNoteOff = { note ->
+                        viewModel.previewNoteOff(note, channelOverride = resolveJiantPreviewChannel())
+                    },
                     onClose = {
                         viewModel.releaseAllPreviewNotes()
                         miniKeysExpanded = false
