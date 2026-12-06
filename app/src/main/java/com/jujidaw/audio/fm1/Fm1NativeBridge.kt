@@ -56,6 +56,10 @@ object Fm1NativeBridge {
     const val ENC_K3 = 5
     const val ENC_K4 = 6
 
+    private val buttonMaskLock = Any()
+    private val touchButtonMasks = HashMap<String, Int>()
+    private val midiButtonMasks = HashMap<String, Int>()
+
     private val ready: Boolean
         get() = SynthEngine.isLoaded
 
@@ -151,6 +155,10 @@ object Fm1NativeBridge {
     ): Boolean = ready && moduleId.isNotBlank() && nativeAllNotesOff(moduleId, channel)
 
     fun panicAll(moduleId: String) {
+        synchronized(buttonMaskLock) {
+            touchButtonMasks.remove(moduleId)
+            midiButtonMasks.remove(moduleId)
+        }
         if (ready && moduleId.isNotBlank()) nativePanicAll(moduleId)
     }
 
@@ -158,6 +166,52 @@ object Fm1NativeBridge {
         moduleId: String,
         heldMask: Int,
     ): Boolean = ready && moduleId.isNotBlank() && nativeSetButtons(moduleId, heldMask)
+
+    /** Update held panel buttons from the touch UI while preserving active MIDI-mapped button holds. */
+    fun setTouchButtons(
+        moduleId: String,
+        touchMask: Int,
+    ): Boolean {
+        if (moduleId.isBlank()) return false
+        synchronized(buttonMaskLock) {
+            touchButtonMasks[moduleId] = touchMask
+            val combined = touchMask or (midiButtonMasks[moduleId] ?: 0)
+            return setButtons(moduleId, combined)
+        }
+    }
+
+    /** Press or release a single FM-1 panel button bit from MIDI while preserving touch button holds. */
+    fun setMidiButtonPressed(
+        moduleId: String,
+        bit: Int,
+        pressed: Boolean,
+    ): Boolean {
+        if (moduleId.isBlank() || bit !in 0 until 32) return false
+        val bitMask = 1 shl bit
+        synchronized(buttonMaskLock) {
+            val curMidi = midiButtonMasks[moduleId] ?: 0
+            val nextMidi = if (pressed) curMidi or bitMask else curMidi and bitMask.inv()
+            midiButtonMasks[moduleId] = nextMidi
+            val combined = (touchButtonMasks[moduleId] ?: 0) or nextMidi
+            return setButtons(moduleId, combined)
+        }
+    }
+
+    /** Release MIDI-held panel button bits (all modules when [moduleId] is null). */
+    fun clearMidiButtons(moduleId: String? = null) {
+        synchronized(buttonMaskLock) {
+            if (moduleId != null) {
+                if (midiButtonMasks.remove(moduleId) != null) {
+                    setButtons(moduleId, touchButtonMasks[moduleId] ?: 0)
+                }
+            } else {
+                midiButtonMasks.keys.toList().forEach { id ->
+                    midiButtonMasks.remove(id)
+                    setButtons(id, touchButtonMasks[id] ?: 0)
+                }
+            }
+        }
+    }
 
     fun setKeys(
         moduleId: String,

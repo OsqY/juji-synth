@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jujidaw.JujiDawApp
+import com.jujidaw.data.MidiMapping
 import com.jujidaw.midi.MidiRouter
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.ModulePageDescriptor
@@ -161,6 +162,24 @@ fun ModuleDeviceView(
     val backendRevision by backend.stateRevision.collectAsStateWithLifecycle()
     val registryRevision by TrackInstrumentRegistry.moduleStateRevision.collectAsStateWithLifecycle()
     val latestOnMidiLearnModeChange by rememberUpdatedState(onMidiLearnModeChange)
+    val allMappings by (
+        resolvedRouter?.mappings?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf(emptyList<MidiMapping>()) }
+        )
+    val mappedCcByParam =
+        remember(allMappings, moduleId, safeChannel) {
+            buildMap {
+                allMappings.forEach { mapping ->
+                    val target = mapping.effectiveTarget()
+                    if (target is MidiTarget.ModuleCcTarget &&
+                        target.moduleId == moduleId &&
+                        target.channel == safeChannel
+                    ) {
+                        put(target.ccNumber, mapping.ccNumber)
+                    }
+                }
+            }
+        }
 
     val learnFeedbackSeq = remember { AtomicLong(0L) }
     val learnFeedbackFlow = remember { MutableStateFlow<ModuleLearnFeedback?>(null) }
@@ -356,6 +375,7 @@ fun ModuleDeviceView(
                         ccValues = ccValues,
                         midiLearnMode = midiLearnMode,
                         armedLearnCc = armedLearnCc,
+                        mappedCcByParam = mappedCcByParam,
                         onSetParam = { param, norm ->
                             val span = (param.maxValue - param.minValue).coerceAtLeast(1)
                             val raw =
@@ -548,6 +568,7 @@ private fun ModuleParameterGrid(
     ccValues: Map<Int, Int>,
     midiLearnMode: Boolean,
     armedLearnCc: Int?,
+    mappedCcByParam: Map<Int, Int>,
     onSetParam: (ModuleParamDescriptor, Float) -> Unit,
     onSelectLearnTarget: (ModuleParamDescriptor) -> Unit,
 ) {
@@ -567,6 +588,7 @@ private fun ModuleParameterGrid(
                     val defaultNorm =
                         ((param.defaultValue - param.minValue).toFloat() / span.toFloat()).coerceIn(0f, 1f)
                     val isLearningThis = midiLearnMode && armedLearnCc == param.cc
+                    val mappedSourceCc = mappedCcByParam[param.cc]
                     val accentColor = accentForRole(param.accentRole, colors.amber, colors.amber.copy(alpha = 0.82f), colors.signalTeal)
 
                     Box(
@@ -588,7 +610,12 @@ private fun ModuleParameterGrid(
                             value = norm,
                             onValueChange = { nextNorm -> onSetParam(param, nextNorm) },
                             label = param.shortLabel,
-                            valueText = rawValue.toString(),
+                            valueText =
+                                if (midiLearnMode && mappedSourceCc != null) {
+                                    "CC$mappedSourceCc"
+                                } else {
+                                    rawValue.toString()
+                                },
                             defaultValue = defaultNorm,
                             size = knobSize,
                             accentColor = accentColor,

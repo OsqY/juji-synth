@@ -77,6 +77,9 @@ import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
 import com.jujidaw.audio.fm1.Fm1NativeBridge
 import com.jujidaw.audio.fm1.Fm1Telemetry
+import com.jujidaw.data.MidiMapping
+import com.jujidaw.midi.MidiRouter
+import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.PPQ
 import com.jujidaw.model.TICKS_PER_STEP
 import com.jujidaw.project.PadFeluccaSessionStore
@@ -102,6 +105,7 @@ import com.jujidaw.ui.theme.TitleSmall
 import com.jujidaw.ui.theme.TouchTargetMin
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -113,6 +117,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -275,11 +281,17 @@ fun Fm1GrooveboxView(
     onAssignChannel: (Int) -> Unit,
     onResampleToArrange: ((trackIndex: Int, wavPath: String, durationTicks: Long) -> Unit)? = null,
     onCustomAction: (() -> Unit)? = null,
+    midiLearnMode: Boolean = false,
+    onMidiLearnModeChange: ((Boolean) -> Unit)? = null,
+    fullscreenMode: Boolean = false,
+    onFullscreenChange: ((Boolean) -> Unit)? = null,
+    midiRouter: MidiRouter? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
     val context = LocalContext.current
     val app = remember(context) { context.applicationContext as? JujiDawApp }
+    val resolvedRouter = midiRouter ?: remember(app) { app?.midiRouter }
     val appContext = remember(context) { context.applicationContext }
     val uiScope = rememberCoroutineScope()
     val persistScope = remember(app, uiScope) { app?.applicationScope ?: uiScope }
@@ -288,6 +300,46 @@ fun Fm1GrooveboxView(
     val maxChannels = config.channelCount.coerceAtLeast(1)
     val safeChannel = assignedChannel.coerceIn(0, maxChannels - 1)
     val tagPrefix = config.testTagPrefix
+
+    var localLearnMode by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+    var localFullscreen by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+    val effectiveLearnMode = if (onMidiLearnModeChange != null) midiLearnMode else localLearnMode
+    val setLearnMode: (Boolean) -> Unit = { next ->
+        if (onMidiLearnModeChange != null) onMidiLearnModeChange(next) else localLearnMode = next
+    }
+    val effectiveFullscreen = if (onFullscreenChange != null) fullscreenMode else localFullscreen
+
+    val allMappings by (
+        resolvedRouter?.mappings?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf(emptyList<MidiMapping>()) }
+        )
+    val bankMappings =
+        remember(allMappings, config.moduleId) {
+            allMappings.filter { it.effectiveBankId() == config.moduleId }
+        }
+    val encoderCcByRole =
+        remember(bankMappings, config.moduleId) {
+            buildMap {
+                bankMappings.forEach { m ->
+                    val t = m.effectiveTarget()
+                    if (t is MidiTarget.Fm1EncoderTarget && t.moduleId == config.moduleId) {
+                        put(t.role, m.ccNumber)
+                    }
+                }
+            }
+        }
+    val buttonCcByBit =
+        remember(bankMappings, config.moduleId) {
+            buildMap {
+                bankMappings.forEach { m ->
+                    val t = m.effectiveTarget()
+                    if (t is MidiTarget.Fm1ButtonTarget && t.moduleId == config.moduleId) {
+                        put(t.bit, m.ccNumber)
+                    }
+                }
+            }
+        }
+    var armedLearnTarget by remember(config.moduleId) { mutableStateOf<MidiTarget?>(null) }
 
     val pixelBuf = remember(config.moduleId) { IntArray(Fm1NativeBridge.SCREEN_PIXELS) }
     val oledBitmap = remember(config.moduleId) {
@@ -349,7 +401,83 @@ fun Fm1GrooveboxView(
     fun resetButtons() {
         heldButtonsMask.set(0)
         uiHeldButtons = 0
-        Fm1NativeBridge.setButtons(config.moduleId, 0)
+        Fm1NativeBridge.setTouchButtons(config.moduleId, 0)
+    }
+
+    val setFullscreen: (Boolean) -> Unit = { next ->
+        if (next) {
+            resetKeys()
+        }
+        if (onFullscreenChange != null) {
+            onFullscreenChange(next)
+        } else {
+            localFullscreen = next
+        }
+    }
+
+    LaunchedEffect(effectiveFullscreen) {
+        if (effectiveFullscreen) {
+            resetKeys()
+        }
+    }
+
+    val learnFeedbackSeq = remember(config.moduleId) { AtomicLong(0L) }
+    val learnFeedbackFlow = remember(config.moduleId) { MutableStateFlow<Pair<Long, String>?>(null) }
+
+    LaunchedEffect(learnFeedbackFlow) {
+        learnFeedbackFlow.collectLatest { event ->
+            if (event != null) {
+                armedLearnTarget = null
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        event.second,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(effectiveLearnMode, config.moduleId, resolvedRouter) {
+        if (!effectiveLearnMode) {
+            armedLearnTarget = null
+            val active = resolvedRouter?.learnTarget
+            val ownsActive =
+                (active is MidiTarget.Fm1EncoderTarget && active.moduleId == config.moduleId) ||
+                    (active is MidiTarget.Fm1ButtonTarget && active.moduleId == config.moduleId)
+            if (ownsActive) {
+                resolvedRouter?.stopLearn()
+            }
+        }
+    }
+
+    DisposableEffect(resolvedRouter, config.moduleId) {
+        val router = resolvedRouter
+        if (router != null) {
+            val listener: (Int, MidiTarget, Float) -> Unit = { ccNumber, target, _ ->
+                val matchesModule =
+                    (target is MidiTarget.Fm1EncoderTarget && target.moduleId == config.moduleId) ||
+                        (target is MidiTarget.Fm1ButtonTarget && target.moduleId == config.moduleId)
+                if (matchesModule) {
+                    learnFeedbackFlow.value =
+                        learnFeedbackSeq.incrementAndGet() to "Mapped CC $ccNumber -> ${target.displayLabel}"
+                }
+            }
+            router.addLearnCapturedListener(listener)
+            onDispose {
+                router.removeLearnCapturedListener(listener)
+                val active = router.learnTarget
+                val ownsActive =
+                    (active is MidiTarget.Fm1EncoderTarget && active.moduleId == config.moduleId) ||
+                        (active is MidiTarget.Fm1ButtonTarget && active.moduleId == config.moduleId)
+                if (ownsActive) {
+                    router.stopLearn()
+                }
+            }
+        } else {
+            onDispose {}
+        }
     }
 
     fun launchFinalizeResample(
@@ -523,7 +651,7 @@ fun Fm1GrooveboxView(
                     if (down) cur or bitMask else cur and bitMask.inv()
                 }
             uiHeldButtons = next
-            Fm1NativeBridge.setButtons(config.moduleId, next)
+            Fm1NativeBridge.setTouchButtons(config.moduleId, next)
         }
     }
 
@@ -539,6 +667,21 @@ fun Fm1GrooveboxView(
         }
     }
 
+    val armLearnTarget: (MidiTarget) -> Unit = remember(config.moduleId, resolvedRouter) {
+        { target ->
+            armedLearnTarget = target
+            resolvedRouter?.startLearn(target)
+        }
+    }
+    val armedLearnRole = (armedLearnTarget as? MidiTarget.Fm1EncoderTarget)?.takeIf { it.moduleId == config.moduleId }?.role
+    val armedLearnBit = (armedLearnTarget as? MidiTarget.Fm1ButtonTarget)?.takeIf { it.moduleId == config.moduleId }?.bit
+    val armedMappedCc =
+        when (val armed = armedLearnTarget) {
+            is MidiTarget.Fm1EncoderTarget -> encoderCcByRole[armed.role]
+            is MidiTarget.Fm1ButtonTarget -> buttonCcByBit[armed.bit]
+            else -> null
+        }
+
     Column(
         modifier =
             modifier
@@ -547,150 +690,224 @@ fun Fm1GrooveboxView(
                 .testTag("$tagPrefix-groovebox-root"),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val wideRack = maxWidth >= 620.dp
-            val oledSide = if (maxWidth < 380.dp) 216.dp else 240.dp
-            val pinnedPortraitOled = !wideRack && pinOledTop
+            if (effectiveFullscreen) {
+                Fm1FullscreenSurface(
+                    config = config,
+                    assignedChannel = safeChannel,
+                    telemetry = telemetry,
+                    bitmap = oledBitmap,
+                    frameTickState = frameTickState,
+                    uiHeldButtons = uiHeldButtons,
+                    midiLearnMode = effectiveLearnMode,
+                    armedLearnTarget = armedLearnTarget,
+                    armedMappedCc = armedMappedCc,
+                    armedLearnBit = armedLearnBit,
+                    buttonCcByBit = buttonCcByBit,
+                    mappedCount = bankMappings.size,
+                    pulseScope = uiScope,
+                    onToggleMidiLearn = { setLearnMode(!effectiveLearnMode) },
+                    onExitFullscreen = { setFullscreen(false) },
+                    onUnmapTarget = { target ->
+                        resolvedRouter?.removeMappingForTarget(target)
+                        resolvedRouter?.stopLearn()
+                        armedLearnTarget = null
+                    },
+                    onClearBank = {
+                        resolvedRouter?.clearBankMappings(config.moduleId)
+                        resolvedRouter?.stopLearn()
+                        armedLearnTarget = null
+                    },
+                    onPressChange = updateButtonMask,
+                    onSelectLearnButton = { spec ->
+                        armLearnTarget(MidiTarget.Fm1ButtonTarget(config.moduleId, spec.bit))
+                    },
+                )
+            } else {
+                val wideRack = maxWidth >= 620.dp
+                val oledSide = if (maxWidth < 380.dp) 216.dp else 240.dp
+                val pinnedPortraitOled = !wideRack && pinOledTop
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (pinnedPortraitOled) {
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .background(colors.soot1)
-                                .border(BorderHairline, colors.hairline)
-                                .padding(Spacing.xs),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                    ) {
-                        Fm1OledFrame(
-                            config = config,
-                            bitmap = oledBitmap,
-                            frameTickState = frameTickState,
-                            oledSide = 180.dp,
-                            showPinButton = true,
-                            pinned = true,
-                            onTogglePin = { pinOledTop = false },
-                        )
-                    }
-                }
-
-                Column(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(Spacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    Fm1DawBridgeBar(
-                        config = config,
-                        trackIndex = trackIndex,
-                        assignedChannel = safeChannel,
-                        backendIsChannelOccupied = { ch ->
-                            backend?.isChannelOccupied(ch, excludingTrackIndex = trackIndex) ?: false
-                        },
-                        telemetry = telemetry,
-                        clockSyncEnabled = clockSyncEnabled,
-                        isResampling = isResampling,
-                        isSavingResample = isSavingResample,
-                        resampleProgress = resampleProgress,
-                        resampleTarget = resampleTarget,
-                        onAssignChannel = onAssignChannel,
-                        onToggleClockSync = {
-                            val next = !clockSyncEnabled
-                            if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
-                                clockSyncEnabled = next
-                            } else {
-                                Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onOpenGene = { showGeneDialog = true },
-                        onCustomAction = onCustomAction,
-                        onResampleClick = {
-                            val activeDest = pendingDestination
-                            if (isResampling && activeDest != null) {
-                                launchFinalizeResample(activeDest, resampleProgress)
-                            } else {
-                                showResampleDialog = true
-                            }
-                        },
-                    )
-
-                    if (wideRack) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                            verticalAlignment = Alignment.Top,
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (pinnedPortraitOled) {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.soot1)
+                                    .border(BorderHairline, colors.hairline)
+                                    .padding(Spacing.xs),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                         ) {
-                            Fm1OledDisplay(
+                            Fm1OledFrame(
                                 config = config,
                                 bitmap = oledBitmap,
                                 frameTickState = frameTickState,
-                                size = oledSide,
+                                oledSide = 180.dp,
+                                showPinButton = true,
+                                pinned = true,
+                                onTogglePin = { pinOledTop = false },
                             )
+                        }
+                    }
+
+                    Column(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(Spacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Fm1DawBridgeBar(
+                            config = config,
+                            trackIndex = trackIndex,
+                            assignedChannel = safeChannel,
+                            backendIsChannelOccupied = { ch ->
+                                backend?.isChannelOccupied(ch, excludingTrackIndex = trackIndex) ?: false
+                            },
+                            telemetry = telemetry,
+                            clockSyncEnabled = clockSyncEnabled,
+                            isResampling = isResampling,
+                            isSavingResample = isSavingResample,
+                            resampleProgress = resampleProgress,
+                            resampleTarget = resampleTarget,
+                            onAssignChannel = onAssignChannel,
+                            onToggleClockSync = {
+                                val next = !clockSyncEnabled
+                                if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
+                                    clockSyncEnabled = next
+                                } else {
+                                    Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onOpenGene = { showGeneDialog = true },
+                            onCustomAction = onCustomAction,
+                            onResampleClick = {
+                                val activeDest = pendingDestination
+                                if (isResampling && activeDest != null) {
+                                    launchFinalizeResample(activeDest, resampleProgress)
+                                } else {
+                                    showResampleDialog = true
+                                }
+                            },
+                            onEnterFullscreen = { setFullscreen(true) },
+                        )
+
+                        if (effectiveLearnMode) {
+                            Fm1MidiLearnBanner(
+                                config = config,
+                                armedLearnTarget = armedLearnTarget,
+                                armedMappedCc = armedMappedCc,
+                                mappedCount = bankMappings.size,
+                                onUnmapArmed = {
+                                    armedLearnTarget?.let { target ->
+                                        resolvedRouter?.removeMappingForTarget(target)
+                                        resolvedRouter?.stopLearn()
+                                        armedLearnTarget = null
+                                    }
+                                },
+                                onClearBank = {
+                                    resolvedRouter?.clearBankMappings(config.moduleId)
+                                    resolvedRouter?.stopLearn()
+                                    armedLearnTarget = null
+                                },
+                            )
+                        }
+
+                        if (wideRack) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Fm1OledDisplay(
+                                    config = config,
+                                    bitmap = oledBitmap,
+                                    frameTickState = frameTickState,
+                                    size = oledSide,
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                                ) {
+                                    Fm1EncoderRack(
+                                        config = config,
+                                        midiLearnMode = effectiveLearnMode,
+                                        armedLearnRole = armedLearnRole,
+                                        encoderCcByRole = encoderCcByRole,
+                                        onTurnEncoder = { role, steps ->
+                                            Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                        },
+                                        onSelectLearnEncoder = { spec ->
+                                            armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(Spacing.sm),
                             ) {
+                                if (!pinnedPortraitOled) {
+                                    Fm1OledFrame(
+                                        config = config,
+                                        bitmap = oledBitmap,
+                                        frameTickState = frameTickState,
+                                        oledSide = oledSide,
+                                        showPinButton = true,
+                                        pinned = false,
+                                        onTogglePin = { pinOledTop = true },
+                                    )
+                                }
                                 Fm1EncoderRack(
                                     config = config,
+                                    midiLearnMode = effectiveLearnMode,
+                                    armedLearnRole = armedLearnRole,
+                                    encoderCcByRole = encoderCcByRole,
                                     onTurnEncoder = { role, steps ->
                                         Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                    },
+                                    onSelectLearnEncoder = { spec ->
+                                        armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))
                                     },
                                 )
                             }
                         }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                        ) {
-                            if (!pinnedPortraitOled) {
-                                Fm1OledFrame(
-                                    config = config,
-                                    bitmap = oledBitmap,
-                                    frameTickState = frameTickState,
-                                    oledSide = oledSide,
-                                    showPinButton = true,
-                                    pinned = false,
-                                    onTogglePin = { pinOledTop = true },
-                                )
-                            }
-                            Fm1EncoderRack(
-                                config = config,
-                                onTurnEncoder = { role, steps ->
-                                    Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
-                                },
-                            )
-                        }
+
+                        Fm1PanelButtonGrid(
+                            config = config,
+                            ledButtons = telemetry.ledButtons,
+                            heldButtons = uiHeldButtons,
+                            playing = telemetry.playing,
+                            midiLearnMode = effectiveLearnMode,
+                            armedLearnBit = armedLearnBit,
+                            buttonCcByBit = buttonCcByBit,
+                            pulseScope = uiScope,
+                            onPressChange = updateButtonMask,
+                            onSelectLearnButton = { spec ->
+                                armLearnTarget(MidiTarget.Fm1ButtonTarget(config.moduleId, spec.bit))
+                            },
+                        )
+
+                        Fm1MiniKeyboard(
+                            config = config,
+                            expanded = keysExpanded,
+                            onToggleExpanded = {
+                                if (keysExpanded) {
+                                    resetKeys()
+                                }
+                                keysExpanded = !keysExpanded
+                            },
+                            ledKeys = telemetry.ledKeys,
+                            heldKeys = uiHeldKeys,
+                            pulseScope = uiScope,
+                            onKeyPressChange = updateKeyMask,
+                        )
                     }
-
-                    Fm1PanelButtonGrid(
-                        config = config,
-                        ledButtons = telemetry.ledButtons,
-                        heldButtons = uiHeldButtons,
-                        playing = telemetry.playing,
-                        pulseScope = uiScope,
-                        onPressChange = updateButtonMask,
-                    )
-
-                    Fm1MiniKeyboard(
-                        config = config,
-                        expanded = keysExpanded,
-                        onToggleExpanded = {
-                            if (keysExpanded) {
-                                resetKeys()
-                            }
-                            keysExpanded = !keysExpanded
-                        },
-                        ledKeys = telemetry.ledKeys,
-                        heldKeys = uiHeldKeys,
-                        pulseScope = uiScope,
-                        onKeyPressChange = updateKeyMask,
-                    )
                 }
             }
         }
@@ -863,6 +1080,7 @@ private fun Fm1DawBridgeBar(
     onOpenGene: () -> Unit,
     onCustomAction: (() -> Unit)?,
     onResampleClick: () -> Unit,
+    onEnterFullscreen: () -> Unit,
 ) {
     val colors = SootTheme.colors
     val p = config.testTagPrefix
@@ -1012,6 +1230,247 @@ private fun Fm1DawBridgeBar(
                     modifier = Modifier.weight(1f),
                 )
             }
+            Fm1BridgeActionButton(
+                label = "FULL",
+                active = false,
+                activeFill = colors.amberSubtle,
+                activeBorder = colors.amber,
+                activeText = colors.amber,
+                testTag = "$p-fullscreen-toggle",
+                onClick = onEnterFullscreen,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Fm1MidiLearnBanner(
+    config: Fm1DeviceConfig,
+    armedLearnTarget: MidiTarget?,
+    armedMappedCc: Int?,
+    mappedCount: Int,
+    onUnmapArmed: () -> Unit,
+    onClearBank: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    val statusText =
+        if (armedLearnTarget != null) {
+            val existingSuffix = if (armedMappedCc != null) " (currently CC $armedMappedCc)" else ""
+            "ARMED: ${armedLearnTarget.displayLabel}$existingSuffix — move a MIDI CC"
+        } else {
+            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then move a CC"
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(ControlShape)
+                .background(colors.midiLearn.copy(alpha = 0.14f))
+                .border(BorderHairline, colors.midiLearn, ControlShape)
+                .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                .testTag("$p-midi-learn-banner"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        Text(
+            text = statusText,
+            style = CaptionSmall,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (armedLearnTarget != null && armedMappedCc != null) {
+            Fm1BridgeActionButton(
+                label = "UNMAP",
+                active = true,
+                activeFill = colors.soot2,
+                activeBorder = colors.midiLearn,
+                activeText = colors.midiLearn,
+                testTag = "$p-midi-learn-unmap",
+                onClick = onUnmapArmed,
+            )
+        }
+        if (mappedCount > 0) {
+            Fm1BridgeActionButton(
+                label = "CLR BANK",
+                active = false,
+                activeFill = colors.soot2,
+                activeBorder = colors.hairline,
+                activeText = colors.textSecondary,
+                testTag = "$p-midi-learn-clear-bank",
+                onClick = onClearBank,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Fm1FullscreenSurface(
+    config: Fm1DeviceConfig,
+    assignedChannel: Int,
+    telemetry: Fm1Telemetry,
+    bitmap: Bitmap,
+    frameTickState: LongState,
+    uiHeldButtons: Int,
+    midiLearnMode: Boolean,
+    armedLearnTarget: MidiTarget?,
+    armedMappedCc: Int?,
+    armedLearnBit: Int?,
+    buttonCcByBit: Map<Int, Int>,
+    mappedCount: Int,
+    pulseScope: CoroutineScope,
+    onToggleMidiLearn: () -> Unit,
+    onExitFullscreen: () -> Unit,
+    onUnmapTarget: (MidiTarget) -> Unit,
+    onClearBank: () -> Unit,
+    onPressChange: (bit: Int, down: Boolean) -> Unit,
+    onSelectLearnButton: (Fm1ButtonSpec) -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    val chBadge = config.channelBadgeLabel(assignedChannel)
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(colors.soot0)
+                .padding(Spacing.sm)
+                .testTag("$p-fullscreen-root"),
+        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .clip(ControlShape)
+                    .background(colors.soot1)
+                    .border(BorderHairline, colors.hairline, ControlShape)
+                    .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                    .testTag("$p-fullscreen-bar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            Text(
+                text = "${config.displayName} · $chBadge",
+                style = LabelSmall,
+                color = colors.amber,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${telemetry.bpm} BPM",
+                style = MonoMedium,
+                color = colors.textSecondary,
+                maxLines = 1,
+            )
+            Fm1BridgeActionButton(
+                label = "MIDI",
+                active = midiLearnMode,
+                activeFill = colors.midiLearn.copy(alpha = 0.22f),
+                activeBorder = colors.midiLearn,
+                activeText = colors.midiLearn,
+                testTag = "$p-fullscreen-midi",
+                onClick = onToggleMidiLearn,
+            )
+            Fm1BridgeActionButton(
+                label = "EXIT FULL",
+                active = false,
+                activeFill = colors.amberSubtle,
+                activeBorder = colors.amber,
+                activeText = colors.amber,
+                testTag = "$p-fullscreen-exit",
+                onClick = onExitFullscreen,
+            )
+        }
+
+        if (midiLearnMode) {
+            Fm1MidiLearnBanner(
+                config = config,
+                armedLearnTarget = armedLearnTarget,
+                armedMappedCc = armedMappedCc,
+                mappedCount = mappedCount,
+                onUnmapArmed = {
+                    armedLearnTarget?.let(onUnmapTarget)
+                },
+                onClearBank = onClearBank,
+            )
+        }
+
+        BoxWithConstraints(
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+        ) {
+            val wideFullscreen = maxWidth >= 600.dp
+            if (wideFullscreen) {
+                val oledSize =
+                    minOf(maxHeight - 8.dp, maxWidth * 0.42f)
+                        .coerceIn(180.dp, 340.dp)
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Fm1OledDisplay(
+                        config = config,
+                        bitmap = bitmap,
+                        frameTickState = frameTickState,
+                        size = oledSize,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Fm1PanelButtonGrid(
+                            config = config,
+                            ledButtons = telemetry.ledButtons,
+                            heldButtons = uiHeldButtons,
+                            playing = telemetry.playing,
+                            midiLearnMode = midiLearnMode,
+                            armedLearnBit = armedLearnBit,
+                            buttonCcByBit = buttonCcByBit,
+                            pulseScope = pulseScope,
+                            onPressChange = onPressChange,
+                            onSelectLearnButton = onSelectLearnButton,
+                        )
+                    }
+                }
+            } else {
+                val oledSize =
+                    minOf(maxWidth - 16.dp, (maxHeight - 210.dp).coerceAtLeast(180.dp))
+                        .coerceIn(180.dp, 300.dp)
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Fm1OledDisplay(
+                        config = config,
+                        bitmap = bitmap,
+                        frameTickState = frameTickState,
+                        size = oledSize,
+                    )
+                    Fm1PanelButtonGrid(
+                        config = config,
+                        ledButtons = telemetry.ledButtons,
+                        heldButtons = uiHeldButtons,
+                        playing = telemetry.playing,
+                        midiLearnMode = midiLearnMode,
+                        armedLearnBit = armedLearnBit,
+                        buttonCcByBit = buttonCcByBit,
+                        pulseScope = pulseScope,
+                        onPressChange = onPressChange,
+                        onSelectLearnButton = onSelectLearnButton,
+                    )
+                }
+            }
         }
     }
 }
@@ -1154,7 +1613,11 @@ private fun Fm1OledDisplay(
 @Composable
 private fun Fm1EncoderRack(
     config: Fm1DeviceConfig,
+    midiLearnMode: Boolean,
+    armedLearnRole: Int?,
+    encoderCcByRole: Map<Int, Int>,
     onTurnEncoder: (role: Int, steps: Int) -> Boolean,
+    onSelectLearnEncoder: (Fm1EncoderSpec) -> Unit,
 ) {
     val colors = SootTheme.colors
     SootSectionCard(title = "ENCODERS") {
@@ -1167,7 +1630,11 @@ private fun Fm1EncoderRack(
                     moduleId = config.moduleId,
                     spec = spec,
                     ringColor = colors.amber,
+                    midiLearnMode = midiLearnMode,
+                    isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
+                    mappedCc = encoderCcByRole[spec.role],
                     onStep = { steps -> onTurnEncoder(spec.role, steps) },
+                    onSelectLearn = { onSelectLearnEncoder(spec) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1182,7 +1649,11 @@ private fun Fm1EncoderRack(
                     moduleId = config.moduleId,
                     spec = spec,
                     ringColor = colors.signalTeal,
+                    midiLearnMode = midiLearnMode,
+                    isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
+                    mappedCc = encoderCcByRole[spec.role],
                     onStep = { steps -> onTurnEncoder(spec.role, steps) },
+                    onSelectLearn = { onSelectLearnEncoder(spec) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1195,68 +1666,95 @@ private fun Fm1EncoderControl(
     moduleId: String,
     spec: Fm1EncoderSpec,
     ringColor: Color,
+    midiLearnMode: Boolean,
+    isArmedLearn: Boolean,
+    mappedCc: Int?,
     onStep: (Int) -> Unit,
+    onSelectLearn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
     val density = LocalDensity.current
     val stepPx = with(density) { 14.dp.toPx() }.coerceAtLeast(12f)
     var dialAngleDeg by remember(moduleId, spec.role) { mutableFloatStateOf(-90f) }
+    val activeRingColor =
+        when {
+            isArmedLearn -> colors.midiLearn
+            midiLearnMode && mappedCc != null -> colors.signalTeal
+            else -> ringColor
+        }
 
     Column(
         modifier =
             modifier
                 .defaultMinSize(minWidth = TouchTargetMin, minHeight = 56.dp)
                 .clip(ControlShape)
-                .pointerInput(spec.role, stepPx) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var prevY = down.position.y
-                        var accumY = 0f
-                        var movedPastSlop = false
-                        var consumedByOther = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change =
-                                event.changes.firstOrNull { it.id == down.id }
-                                    ?: event.changes.firstOrNull()
-                            if (change == null) {
-                                consumedByOther = true
-                                break
-                            }
-                            if (change.isConsumed) {
-                                consumedByOther = true
-                                break
-                            }
-                            if (!change.pressed) {
-                                if (!movedPastSlop && !consumedByOther) {
-                                    val delta = if (down.position.x < size.width / 2f) -1 else 1
-                                    dialAngleDeg += delta * 18f
-                                    onStep(delta)
+                .then(
+                    if (isArmedLearn) {
+                        Modifier
+                            .background(colors.midiLearn.copy(alpha = 0.14f))
+                            .border(BorderHairline, colors.midiLearn, ControlShape)
+                    } else if (midiLearnMode && mappedCc != null) {
+                        Modifier.border(BorderHairline, colors.signalTeal.copy(alpha = 0.6f), ControlShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (midiLearnMode) {
+                        Modifier.clickable(role = Role.Button, onClick = onSelectLearn)
+                    } else {
+                        Modifier.pointerInput(spec.role, stepPx) {
+                            val slop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var prevY = down.position.y
+                                var accumY = 0f
+                                var movedPastSlop = false
+                                var consumedByOther = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change =
+                                        event.changes.firstOrNull { it.id == down.id }
+                                            ?: event.changes.firstOrNull()
+                                    if (change == null) {
+                                        consumedByOther = true
+                                        break
+                                    }
+                                    if (change.isConsumed) {
+                                        consumedByOther = true
+                                        break
+                                    }
+                                    if (!change.pressed) {
+                                        if (!movedPastSlop && !consumedByOther) {
+                                            val delta = if (down.position.x < size.width / 2f) -1 else 1
+                                            dialAngleDeg += delta * 18f
+                                            onStep(delta)
+                                        }
+                                        break
+                                    }
+                                    val dxTotal = abs(change.position.x - down.position.x)
+                                    val dyTotal = abs(change.position.y - down.position.y)
+                                    if (dxTotal > slop || dyTotal > slop) {
+                                        movedPastSlop = true
+                                    }
+                                    if (movedPastSlop && dyTotal >= dxTotal) {
+                                        change.consume()
+                                        val dy = prevY - change.position.y
+                                        accumY += dy
+                                        val steps = (accumY / stepPx).toInt()
+                                        if (steps != 0) {
+                                            accumY -= steps * stepPx
+                                            dialAngleDeg += steps * 18f
+                                            onStep(steps)
+                                        }
+                                    }
+                                    prevY = change.position.y
                                 }
-                                break
                             }
-                            val dxTotal = abs(change.position.x - down.position.x)
-                            val dyTotal = abs(change.position.y - down.position.y)
-                            if (dxTotal > slop || dyTotal > slop) {
-                                movedPastSlop = true
-                            }
-                            if (movedPastSlop && dyTotal >= dxTotal) {
-                                change.consume()
-                                val dy = prevY - change.position.y
-                                accumY += dy
-                                val steps = (accumY / stepPx).toInt()
-                                if (steps != 0) {
-                                    accumY -= steps * stepPx
-                                    dialAngleDeg += steps * 18f
-                                    onStep(steps)
-                                }
-                            }
-                            prevY = change.position.y
                         }
-                    }
-                }
+                    },
+                )
                 .padding(vertical = 4.dp)
                 .testTag(spec.testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1271,10 +1769,10 @@ private fun Fm1EncoderControl(
                 center = center,
             )
             drawCircle(
-                color = ringColor.copy(alpha = 0.65f),
+                color = activeRingColor.copy(alpha = if (isArmedLearn) 1f else 0.65f),
                 radius = radius,
                 center = center,
-                style = Stroke(width = 1.5.dp.toPx()),
+                style = Stroke(width = if (isArmedLearn) 2.5.dp.toPx() else 1.5.dp.toPx()),
             )
             val rad = (dialAngleDeg * PI / 180.0).toFloat()
             val end =
@@ -1283,7 +1781,7 @@ private fun Fm1EncoderControl(
                     y = center.y + sin(rad) * (radius - 2.dp.toPx()),
                 )
             drawLine(
-                color = ringColor,
+                color = activeRingColor,
                 start = center,
                 end = end,
                 strokeWidth = 2.dp.toPx(),
@@ -1291,9 +1789,9 @@ private fun Fm1EncoderControl(
             )
         }
         Text(
-            text = spec.label,
+            text = if (midiLearnMode && mappedCc != null) "${spec.label} · $mappedCc" else spec.label,
             style = CaptionSmall,
-            color = colors.textPrimary,
+            color = if (isArmedLearn) colors.midiLearn else colors.textPrimary,
             maxLines = 1,
             textAlign = TextAlign.Center,
         )
@@ -1306,8 +1804,12 @@ private fun Fm1PanelButtonGrid(
     ledButtons: Int,
     heldButtons: Int,
     playing: Boolean,
+    midiLearnMode: Boolean,
+    armedLearnBit: Int?,
+    buttonCcByBit: Map<Int, Int>,
     pulseScope: CoroutineScope,
     onPressChange: (bit: Int, down: Boolean) -> Unit,
+    onSelectLearnButton: (Fm1ButtonSpec) -> Unit,
 ) {
     SootSectionCard(title = "PANEL") {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1320,8 +1822,12 @@ private fun Fm1PanelButtonGrid(
                         ledButtons = ledButtons,
                         heldButtons = heldButtons,
                         playing = playing,
+                        midiLearnMode = midiLearnMode,
+                        armedLearnBit = armedLearnBit,
+                        buttonCcByBit = buttonCcByBit,
                         pulseScope = pulseScope,
                         onPressChange = onPressChange,
+                        onSelectLearnButton = onSelectLearnButton,
                     )
                 }
             }
@@ -1335,8 +1841,12 @@ private fun Fm1PanelButtonRow(
     ledButtons: Int,
     heldButtons: Int,
     playing: Boolean,
+    midiLearnMode: Boolean,
+    armedLearnBit: Int?,
+    buttonCcByBit: Map<Int, Int>,
     pulseScope: CoroutineScope,
     onPressChange: (bit: Int, down: Boolean) -> Unit,
+    onSelectLearnButton: (Fm1ButtonSpec) -> Unit,
 ) {
     val colors = SootTheme.colors
     Row(
@@ -1349,13 +1859,24 @@ private fun Fm1PanelButtonRow(
             val isLedLit =
                 (ledButtons and bitMask) != 0 ||
                     (spec.bit == Fm1NativeBridge.BTN_PLAY && playing)
+            val isArmed = midiLearnMode && armedLearnBit == spec.bit
+            val mappedCc = buttonCcByBit[spec.bit]
             val lit = isHeld || isLedLit
             val ledColor =
                 when {
+                    isArmed -> colors.midiLearn
+                    midiLearnMode && mappedCc != null -> colors.signalTeal
                     !lit -> colors.soot3
                     spec.bit == Fm1NativeBridge.BTN_PLAY -> colors.statePlay
                     spec.bit == Fm1NativeBridge.BTN_REC -> colors.stateRecord
                     else -> colors.amber
+                }
+            val borderColor =
+                when {
+                    isArmed -> colors.midiLearn
+                    midiLearnMode && mappedCc != null -> colors.signalTeal
+                    lit -> ledColor
+                    else -> colors.hairline
                 }
             Column(
                 modifier =
@@ -1363,14 +1884,26 @@ private fun Fm1PanelButtonRow(
                         .weight(1f)
                         .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
                         .clip(ControlShape)
-                        .background(if (isHeld) colors.soot3 else colors.soot2)
+                        .background(
+                            when {
+                                isArmed -> colors.midiLearn.copy(alpha = 0.16f)
+                                isHeld -> colors.soot3
+                                else -> colors.soot2
+                            },
+                        )
                         .border(
                             BorderHairline,
-                            if (lit) ledColor else colors.hairline,
+                            borderColor,
                             ControlShape,
                         )
                         .semantics { role = Role.Button }
-                        .fm1HoldTouch(spec.bit, pulseScope, onPressChange)
+                        .then(
+                            if (midiLearnMode) {
+                                Modifier.clickable(role = Role.Button) { onSelectLearnButton(spec) }
+                            } else {
+                                Modifier.fm1HoldTouch(spec.bit, pulseScope, onPressChange)
+                            },
+                        )
                         .padding(horizontal = 2.dp, vertical = 6.dp)
                         .testTag(spec.testTag),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1386,9 +1919,14 @@ private fun Fm1PanelButtonRow(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = spec.label,
+                    text = if (midiLearnMode && mappedCc != null) "CC$mappedCc" else spec.label,
                     style = CaptionSmall,
-                    color = if (lit) colors.textPrimary else colors.textSecondary,
+                    color =
+                        when {
+                            isArmed -> colors.midiLearn
+                            lit || (midiLearnMode && mappedCc != null) -> colors.textPrimary
+                            else -> colors.textSecondary
+                        },
                     maxLines = 1,
                     overflow = TextOverflow.Clip,
                     textAlign = TextAlign.Center,

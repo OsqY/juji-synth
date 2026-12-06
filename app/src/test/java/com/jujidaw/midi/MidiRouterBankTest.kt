@@ -1,0 +1,358 @@
+package com.jujidaw.midi
+
+import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.data.MIDI_BANK_GLOBAL
+import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
+import com.jujidaw.data.MidiMapping
+import com.jujidaw.data.MidiMappingRepository
+import com.jujidaw.data.midiBankForTarget
+import com.jujidaw.model.MidiTarget
+import com.jujidaw.project.TrackSoundSource
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class InMemoryMidiMappingRepository : MidiMappingRepository {
+    private val state = MutableStateFlow<List<MidiMapping>>(emptyList())
+    override val mappingsFlow: Flow<List<MidiMapping>> = state.asStateFlow()
+
+    override suspend fun saveMappings(mappings: List<MidiMapping>) {
+        state.value = mappings
+    }
+
+    override suspend fun clearMappings() {
+        state.value = emptyList()
+    }
+
+    override suspend fun clearBankMappings(bankId: String) {
+        state.value = state.value.filterNot { it.effectiveBankId() == bankId }
+    }
+
+    override suspend fun addMapping(mapping: MidiMapping) {
+        val bank = mapping.effectiveBankId()
+        val target = mapping.effectiveTarget()
+        val normalized = mapping.copy(bankId = bank)
+        state.value =
+            state.value.filterNot {
+                it.effectiveBankId() == bank &&
+                    (it.ccNumber == normalized.ccNumber || it.effectiveTarget() == target)
+            } + normalized
+    }
+
+    override suspend fun removeMappingByTarget(target: MidiTarget) {
+        state.value = state.value.filterNot { it.effectiveTarget() == target }
+    }
+
+    override suspend fun removeMapping(
+        ccNumber: Int,
+        bankId: String?,
+    ) {
+        state.value =
+            state.value.filterNot {
+                it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+            }
+    }
+
+    override suspend fun findMapping(
+        ccNumber: Int,
+        bankId: String?,
+    ): MidiMapping? =
+        state.value.firstOrNull {
+            it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+        }
+
+    override suspend fun loadMappings(): List<MidiMapping> = state.value
+}
+
+class MidiRouterBankTest {
+    @Test
+    fun sameCcMapsIndependentlyAcrossAllFiveFm1EnginesWithoutCollision() =
+        runBlocking {
+            val repo = InMemoryMidiMappingRepository()
+            var activeTrack = 0
+            val trackSources =
+                mutableMapOf<Int, TrackSoundSource>(
+                    0 to TrackSoundSource.FirmwareModule("x0x", 0),
+                    1 to TrackSoundSource.FirmwareModule("hortator", 0),
+                    2 to TrackSoundSource.FirmwareModule("dxsloop", 0),
+                    3 to TrackSoundSource.FirmwareModule("fimba", 0),
+                    4 to TrackSoundSource.FirmwareModule("jiant", 0),
+                )
+            val encoderEvents = mutableListOf<Triple<String, Int, Int>>()
+            val buttonEvents = mutableListOf<Triple<String, Int, Boolean>>()
+            val moduleCcEvents = mutableListOf<Triple<String, Int, Float>>()
+
+            val router =
+                MidiRouter(
+                    mappingStore = repo,
+                    activeTrackProvider = { activeTrack },
+                    trackSourceProvider = { trackSources[it] ?: TrackSoundSource.Subtractive },
+                    moduleCcSender = { mod, _, cc, v ->
+                        moduleCcEvents += Triple(mod, cc, v)
+                        true
+                    },
+                    fm1EncoderTurner = { mod, role, steps ->
+                        encoderEvents += Triple(mod, role, steps)
+                        true
+                    },
+                    fm1ButtonSetter = { mod, bit, down ->
+                        buttonEvents += Triple(mod, bit, down)
+                        true
+                    },
+                )
+
+            // 1. Learn CC 21 on X0X -> ENC_K1 (primed at 0.0f without jumping on capture)
+            activeTrack = 0
+            router.startLearn(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1))
+            router.processCc(ccNumber = 21, value = 0.0f)
+            assertTrue("Learning encoder must not emit steps on capture", encoderEvents.isEmpty())
+
+            // 2. Learn CC 21 on Hortator -> Quick CC 74 Cutoff
+            activeTrack = 1
+            router.startLearn(MidiTarget.ModuleCcTarget("hortator", 0, 74))
+            router.processCc(ccNumber = 21, value = 0.5f)
+            assertEquals(listOf(Triple("hortator", 74, 0.5f)), moduleCcEvents)
+            moduleCcEvents.clear()
+
+            // 3. Learn CC 21 on sloopDX -> BTN_PLAY (must not fire button press during learn)
+            activeTrack = 2
+            router.startLearn(MidiTarget.Fm1ButtonTarget("dxsloop", Fm1NativeBridge.BTN_PLAY))
+            router.processCc(ccNumber = 21, value = 1.0f)
+            assertTrue("Learning button must not fire press during capture", buttonEvents.isEmpty())
+
+            // 4. Learn CC 21 on FiMba-1 -> Quick CC 73 Hardness
+            activeTrack = 3
+            router.startLearn(MidiTarget.ModuleCcTarget("fimba", 0, 73))
+            router.processCc(ccNumber = 21, value = 0.75f)
+            moduleCcEvents.clear()
+
+            // 5. Learn CC 21 on JIANT -> ENC_SELECT
+            activeTrack = 4
+            router.startLearn(MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_SELECT))
+            router.processCc(ccNumber = 21, value = 0.5f)
+
+            // All 5 banks coexist simultaneously
+            assertEquals(5, router.mappings.value.size)
+
+            // Verify switching active engine dispatches CC 21 strictly to that engine's bank
+            activeTrack = 0 // x0x -> K1 encoder delta (+10 raw units -> +5 steps)
+            router.processCc(ccNumber = 21, value = 10f / 127f)
+            assertEquals(listOf(Triple("x0x", Fm1NativeBridge.ENC_K1, 5)), encoderEvents)
+            assertTrue(moduleCcEvents.isEmpty())
+            assertTrue(buttonEvents.isEmpty())
+
+            encoderEvents.clear()
+            activeTrack = 1 // hortator -> Quick CC 74
+            router.processCc(ccNumber = 21, value = 0.25f)
+            assertEquals(listOf(Triple("hortator", 74, 0.25f)), moduleCcEvents)
+            assertTrue(encoderEvents.isEmpty())
+
+            moduleCcEvents.clear()
+            activeTrack = 2 // dxsloop -> BTN_PLAY press & release
+            router.processCc(ccNumber = 21, value = 1.0f)
+            router.processCc(ccNumber = 21, value = 0.0f)
+            assertEquals(
+                listOf(
+                    Triple("dxsloop", Fm1NativeBridge.BTN_PLAY, true),
+                    Triple("dxsloop", Fm1NativeBridge.BTN_PLAY, false),
+                ),
+                buttonEvents,
+            )
+
+            buttonEvents.clear()
+            activeTrack = 3 // fimba -> Quick CC 73
+            router.processCc(ccNumber = 21, value = 0.9f)
+            assertEquals(listOf(Triple("fimba", 73, 0.9f)), moduleCcEvents)
+
+            moduleCcEvents.clear()
+            activeTrack = 4 // jiant -> SELECT encoder delta (-4 raw units -> -2 steps)
+            router.processCc(ccNumber = 21, value = (64f - 4f) / 127f)
+            assertEquals(listOf(Triple("jiant", Fm1NativeBridge.ENC_SELECT, -2)), encoderEvents)
+
+            // Simulate next app session loading from the same repository
+            Thread.sleep(50L)
+            val nextSessionRouter =
+                MidiRouter(
+                    mappingStore = repo,
+                    activeTrackProvider = { activeTrack },
+                    trackSourceProvider = { trackSources[it] ?: TrackSoundSource.Subtractive },
+                    moduleCcSender = { mod, _, cc, v ->
+                        moduleCcEvents += Triple(mod, cc, v)
+                        true
+                    },
+                )
+            nextSessionRouter.load()
+            Thread.sleep(50L)
+            moduleCcEvents.clear()
+            activeTrack = 1 // hortator
+            nextSessionRouter.processCc(ccNumber = 21, value = 0.6f)
+            assertEquals(listOf(Triple("hortator", 74, 0.6f)), moduleCcEvents)
+        }
+
+    @Test
+    fun boxesFocusOverridesActiveBankAndRestoresWhenCleared() =
+        runBlocking {
+            val repo = InMemoryMidiMappingRepository()
+            repo.addMapping(MidiMapping(ccNumber = 19, target = MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_REC)))
+            repo.addMapping(MidiMapping(ccNumber = 19, target = MidiTarget.ModuleCcTarget("fimba", 0, 91)))
+
+            val ccEvents = mutableListOf<Triple<String, Int, Float>>()
+            val btnEvents = mutableListOf<Triple<String, Int, Boolean>>()
+            val router =
+                MidiRouter(
+                    mappingStore = repo,
+                    activeTrackProvider = { 0 },
+                    trackSourceProvider = { TrackSoundSource.FirmwareModule("x0x", 0) },
+                    moduleCcSender = { mod, _, cc, v ->
+                        ccEvents += Triple(mod, cc, v)
+                        true
+                    },
+                    fm1ButtonSetter = { mod, bit, down ->
+                        btnEvents += Triple(mod, bit, down)
+                        true
+                    },
+                )
+            router.replaceMappings(repo.loadMappings())
+
+            // Active track is X0X, so CC 19 triggers X0X REC
+            router.processCc(19, 1.0f)
+            assertEquals(listOf(Triple("x0x", Fm1NativeBridge.BTN_REC, true)), btnEvents)
+            btnEvents.clear()
+
+            // Browsing FiMba-1 in Boxes switches bank focus to FiMba-1 (and releases held X0X button)
+            router.focusedModuleBankId = "fimba"
+            router.focusedTrackIndex = 2
+            assertEquals("fimba", router.activeEngineBankId())
+            assertEquals(listOf(Triple("x0x", Fm1NativeBridge.BTN_REC, false)), btnEvents)
+            btnEvents.clear()
+            router.processCc(19, 0.4f)
+            assertEquals(listOf(Triple("fimba", 91, 0.4f)), ccEvents)
+            assertTrue(btnEvents.isEmpty())
+
+            // Leaving Boxes restores track-based bank ("x0x")
+            router.focusedModuleBankId = null
+            router.focusedTrackIndex = null
+            assertEquals("x0x", router.activeEngineBankId())
+        }
+
+    @Test
+    fun clearBankAndRemoveTargetPreserveOtherEngineBanks() =
+        runBlocking {
+            val repo = InMemoryMidiMappingRepository()
+            val x0xTarget = MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1)
+            val x0xBtn = MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY)
+            val hortatorTarget = MidiTarget.Fm1ButtonTarget("hortator", Fm1NativeBridge.BTN_HOME)
+            val subTarget = MidiTarget.SynthParam(10)
+            repo.addMapping(MidiMapping(ccNumber = 20, target = x0xTarget))
+            repo.addMapping(MidiMapping(ccNumber = 21, target = x0xBtn))
+            repo.addMapping(MidiMapping(ccNumber = 20, target = hortatorTarget))
+            repo.addMapping(MidiMapping(ccNumber = 20, target = subTarget))
+
+            val router = MidiRouter(repo)
+            router.replaceMappings(repo.loadMappings())
+
+            router.removeMappingForTarget(x0xTarget)
+            assertNull(router.mappings.value.firstOrNull { it.effectiveTarget() == x0xTarget })
+            assertEquals(3, router.mappings.value.size)
+
+            router.clearBankMappings("x0x")
+            assertEquals(2, router.mappings.value.size)
+            assertTrue(router.mappings.value.any { it.effectiveBankId() == "hortator" })
+            assertTrue(router.mappings.value.any { it.effectiveBankId() == MIDI_BANK_SUBTRACTIVE })
+        }
+
+    @Test
+    fun newTargetsSerializeAndComputeBankIdsAndDisplayLabelsAccurately() {
+        val json = Json { classDiscriminator = "type" }
+        val encoderTarget: MidiTarget = MidiTarget.Fm1EncoderTarget("dxsloop", Fm1NativeBridge.ENC_K2)
+        val buttonTarget: MidiTarget = MidiTarget.Fm1ButtonTarget("hortator", Fm1NativeBridge.BTN_HOME)
+
+        val decEnc = json.decodeFromString<MidiTarget>(json.encodeToString(encoderTarget))
+        val decBtn = json.decodeFromString<MidiTarget>(json.encodeToString(buttonTarget))
+        assertEquals(encoderTarget, decEnc)
+        assertEquals(buttonTarget, decBtn)
+        assertEquals("DXSLOOP K2", decEnc.displayLabel)
+        assertEquals("HORTATOR HOME", decBtn.displayLabel)
+
+        assertEquals("dxsloop", midiBankForTarget(encoderTarget))
+        assertEquals("hortator", midiBankForTarget(buttonTarget))
+        assertEquals(MIDI_BANK_GLOBAL, midiBankForTarget(MidiTarget.MasterFader))
+        assertEquals("x0x", MidiMapping(ccNumber = 12, target = MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY)).effectiveBankId())
+        assertFalse(MidiMapping(ccNumber = 74).effectiveBankId().isBlank())
+    }
+
+    @Test
+    fun switchingBankClearingOrNaNInputsReleaseHeldButtonsWithoutStuckBitsOrExceptions() {
+        val repo = InMemoryMidiMappingRepository()
+        val btnEvents = mutableListOf<Triple<String, Int, Boolean>>()
+        val encEvents = mutableListOf<Triple<String, Int, Int>>()
+        var activeTrack = 0
+        val sources =
+            mapOf<Int, TrackSoundSource>(
+                0 to TrackSoundSource.FirmwareModule("x0x", 0),
+                1 to TrackSoundSource.FirmwareModule("hortator", 0),
+            )
+        val router =
+            MidiRouter(
+                mappingStore = repo,
+                activeTrackProvider = { activeTrack },
+                trackSourceProvider = { sources[it] ?: TrackSoundSource.Subtractive },
+                fm1ButtonSetter = { mod, bit, down ->
+                    btnEvents += Triple(mod, bit, down)
+                    true
+                },
+                fm1EncoderTurner = { mod, role, steps ->
+                    encEvents += Triple(mod, role, steps)
+                    true
+                },
+            )
+        router.load()
+
+        // Map CC 30 -> X0X PLAY button and hold it down, then switch focused bank to Hortator.
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY))
+        router.processCc(30, 1.0f)
+        router.processCc(30, 1.0f) // pressed
+        router.focusedModuleBankId = "hortator" // switching focus must release held X0X button
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_PLAY, false)))
+
+        // Map CC 31 -> X0X REC button, hold it down, then overwrite CC 31 via learn -> must release REC
+        btnEvents.clear()
+        router.focusedModuleBankId = "x0x"
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_REC))
+        router.processCc(31, 1.0f)
+        router.processCc(31, 1.0f) // pressed
+        router.startLearn(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2))
+        router.processCc(31, 0.5f)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_REC, false)))
+
+        // Clearing bank after holding PLAY releases it; sequential learn immediately after remains present
+        btnEvents.clear()
+        router.processCc(30, 1.0f) // hold PLAY again
+        router.clearBankMappings("x0x")
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_PLAY, false)))
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_HOME))
+        router.processCc(32, 0.0f)
+        Thread.sleep(60L)
+        assertTrue(
+            router.mappings.value.any {
+                it.ccNumber == 32 &&
+                    it.effectiveTarget() == MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_HOME)
+            },
+        )
+
+        // Malformed NaN / Inf CC values never crash encoder/button dispatch
+        router.applyValueToTarget(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1), Float.NaN, sourceCc = 40)
+        router.applyValueToTarget(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_HOME), Float.POSITIVE_INFINITY, sourceCc = 32)
+        assertEquals(Triple("x0x", Fm1NativeBridge.BTN_HOME, false), btnEvents.last())
+        assertTrue(encEvents.isEmpty())
+    }
+}

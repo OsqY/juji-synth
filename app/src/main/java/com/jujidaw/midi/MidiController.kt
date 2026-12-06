@@ -7,6 +7,7 @@ import android.media.midi.MidiOutputPort
 import android.media.midi.MidiManager
 import android.os.Handler
 import android.os.Looper
+import com.jujidaw.audio.fm1.Fm1NativeBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -190,6 +191,8 @@ class MidiController(context: Context, val router: MidiRouter) {
                 sustainedNotes.toList().also { sustainedNotes.clear() }
             }
         released.forEach { (ch, note) -> router.processNoteOff(note, ch) }
+        router.releaseHeldMidiButtons()
+        Fm1NativeBridge.clearMidiButtons()
         synchronized(portLock) {
             outputPort?.close()
             outputPort = null

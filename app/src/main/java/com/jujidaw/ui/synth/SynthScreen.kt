@@ -114,6 +114,7 @@ fun SynthScreen(
     var activeTab by rememberSaveable { mutableStateOf(SynthSectionTab.MACROS) }
     var feluccaLearnMode by rememberSaveable { mutableStateOf(false) }
     var moduleLearnMode by rememberSaveable { mutableStateOf(false) }
+    var moduleFullscreenMode by rememberSaveable { mutableStateOf(false) }
     var jiantSurfaceMode by rememberSaveable { mutableStateOf(JiantSurfaceMode.GROOVEBOX) }
     var miniKeysExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -178,14 +179,30 @@ fun SynthScreen(
             null
         }
 
-    LaunchedEffect(uiState.selectedTrack, uiState.selectedPadIndex, activeSource) {
+    val activeSourceIdentity =
+        when (activeSource) {
+            is TrackSoundSource.FirmwareModule -> "fw:${activeSource.moduleId}"
+            is TrackSoundSource.Felucca -> "felucca"
+            TrackSoundSource.Subtractive -> "subtractive"
+        }
+
+    LaunchedEffect(uiState.selectedTrack, uiState.selectedPadIndex, activeSourceIdentity) {
         feluccaLearnMode = false
         moduleLearnMode = false
+        moduleFullscreenMode = false
     }
 
     LaunchedEffect(showingFm1Groovebox) {
         if (showingFm1Groovebox) {
-            moduleLearnMode = false
+            miniKeysExpanded = false
+        } else {
+            moduleFullscreenMode = false
+        }
+    }
+
+    LaunchedEffect(moduleFullscreenMode, showingFm1Groovebox) {
+        if (showingFm1Groovebox && moduleFullscreenMode) {
+            viewModel.releaseAllPreviewNotes()
             miniKeysExpanded = false
         }
     }
@@ -275,6 +292,8 @@ fun SynthScreen(
             buildModuleCatalogue(registeredModules.map { it.descriptor() })
         }
 
+    val showingGrooveboxFullscreen = showingFm1Groovebox && moduleFullscreenMode
+
     Box(
         modifier =
             modifier
@@ -285,54 +304,50 @@ fun SynthScreen(
         Column(
             modifier = Modifier.fillMaxSize(),
         ) {
-            Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .background(colors.soot1)
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-            ) {
-                SynthToolbar(
-                    selectedTrack = uiState.selectedTrack,
-                    selectedPadIndex = uiState.selectedPadIndex,
-                    learnMode = learnMode,
-                    targetsVisible = showTargetPicker,
-                    saveEnabled = isSubtractive,
-                    onToggleTargets = { showTargetPicker = !showTargetPicker },
-                    onToggleMidiLearn = {
-                        when {
-                            isFelucca -> {
-                                if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                    viewModel.clearMidiLearn()
+            if (!showingGrooveboxFullscreen) {
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(colors.soot1)
+                            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    SynthToolbar(
+                        selectedTrack = uiState.selectedTrack,
+                        selectedPadIndex = uiState.selectedPadIndex,
+                        learnMode = learnMode,
+                        targetsVisible = showTargetPicker,
+                        saveEnabled = isSubtractive,
+                        onToggleTargets = { showTargetPicker = !showTargetPicker },
+                        onToggleMidiLearn = {
+                            when {
+                                isFelucca -> {
+                                    if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                        viewModel.clearMidiLearn()
+                                    }
+                                    moduleLearnMode = false
+                                    feluccaLearnMode =
+                                        if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
                                 }
-                                moduleLearnMode = false
-                                feluccaLearnMode =
-                                    if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
-                            }
-                            isModule -> {
-                                if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                    viewModel.clearMidiLearn()
-                                }
-                                feluccaLearnMode = false
-                                if (showingFm1Groovebox) {
-                                    jiantSurfaceMode = JiantSurfaceMode.QUICK_CCS
-                                    moduleLearnMode = isTrackTarget
-                                } else {
+                                isModule -> {
+                                    if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                        viewModel.clearMidiLearn()
+                                    }
+                                    feluccaLearnMode = false
                                     moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
+                                    if (moduleLearnMode) {
+                                        viewModel.releaseAllPreviewNotes()
+                                        miniKeysExpanded = false
+                                    }
                                 }
-                                if (moduleLearnMode) {
-                                    viewModel.releaseAllPreviewNotes()
-                                    miniKeysExpanded = false
+                                else -> {
+                                    feluccaLearnMode = false
+                                    moduleLearnMode = false
+                                    viewModel.toggleMidiLearn()
                                 }
                             }
-                            else -> {
-                                feluccaLearnMode = false
-                                moduleLearnMode = false
-                                viewModel.toggleMidiLearn()
-                            }
-                        }
-                    },
+                        },
                     onShowPresets = {
                         if (onOpenSoundCatalogue != null) {
                             onOpenSoundCatalogue()
@@ -467,13 +482,14 @@ fun SynthScreen(
                 }
             }
 
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(BorderHairline)
-                        .background(colors.hairline),
-            )
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(BorderHairline)
+                            .background(colors.hairline),
+                )
+            }
 
             if (isFelucca) {
                 FeluccaDeviceView(
@@ -513,6 +529,11 @@ fun SynthScreen(
                         assignedChannel = activeModuleSource.channel,
                         onAssignChannel = assignModuleChannel,
                         onResampleToArrange = onResampleToArrange,
+                        midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
+                        onMidiLearnModeChange = { moduleLearnMode = it },
+                        fullscreenMode = moduleFullscreenMode,
+                        onFullscreenChange = { moduleFullscreenMode = it },
+                        midiRouter = midiRouter,
                         modifier =
                             Modifier
                                 .weight(1f)
@@ -600,7 +621,7 @@ fun SynthScreen(
                 }
             }
 
-            if (miniKeysExpanded) {
+            if (miniKeysExpanded && !showingGrooveboxFullscreen) {
                 ShapeMiniKeyboardStrip(
                     resetKey =
                         listOf(

@@ -134,7 +134,7 @@ object ProjectAutosave {
         val loopEndSample = tickToSample(project.arrangement.loopEndTick, project.bpm)
         SynthEngine.setLoop(project.arrangement.loopEnabled, loopStartSample, loopEndSample)
         applyMixerState(project.mixerState)
-        JujiDawApp.instance.midiRouter.replaceMappings(project.midiMappings)
+        // MIDI controller banks persist app-wide in MidiMappingStore across projects and sessions.
         applyTrackSynthStates(project.trackSynthStates)
         TrackInstrumentRegistry.restore(
             sources = project.trackSoundSources,
@@ -254,11 +254,7 @@ object ProjectAutosave {
                     PadSelectionStore.select(0)
                     PatternSelectionStore.select(0)
                     ActiveTrackStore.reset()
-                    try {
-                        JujiDawApp.instance.midiRouter.replaceMappings(emptyList())
-                    } catch (_: UninitializedPropertyAccessException) {
-                        // Safe when initialized outside JujiDawApp
-                    }
+                    // App-wide MIDI mapping banks intentionally survive resetting to a blank project.
 
                     applyProjectToEngine(blankProject, tc, appContext)
                     SettingsDataStore(appContext).setLastProjectName(name)

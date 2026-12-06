@@ -10,13 +10,30 @@ import com.jujidaw.model.MidiTarget
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 
+const val MIDI_BANK_GLOBAL = "global"
+const val MIDI_BANK_SUBTRACTIVE = "subtractive"
+const val MIDI_BANK_FELUCCA = "felucca"
+
+/** Canonical per-engine mapping bank key for a [MidiTarget]. */
+fun midiBankForTarget(target: MidiTarget): String =
+    when (target) {
+        is MidiTarget.SynthParam -> MIDI_BANK_SUBTRACTIVE
+        is MidiTarget.FeluccaParamTarget -> MIDI_BANK_FELUCCA
+        is MidiTarget.ModuleCcTarget -> target.moduleId
+        is MidiTarget.Fm1EncoderTarget -> target.moduleId
+        is MidiTarget.Fm1ButtonTarget -> target.moduleId
+        else -> MIDI_BANK_GLOBAL
+    }
+
 /**
- * A single MIDI CC → parameter mapping.
+ * A single MIDI CC → parameter mapping scoped to an engine bank ([bankId]).
  *
  * New-style mappings store the destination in [target].
  * Legacy mappings only stored [paramId]; when [target] is `null` and
@@ -27,6 +44,7 @@ import kotlinx.serialization.decodeFromString
  * @property paramId Legacy synth-param id; used only when [target] is null.
  * @property minValue Minimum output value (default 0.0).
  * @property maxValue Maximum output value (default 1.0).
+ * @property bankId Optional explicit mapping bank identifier; defaults from [effectiveTarget].
  */
 @Serializable
 data class MidiMapping(
@@ -34,26 +52,59 @@ data class MidiMapping(
     val target: MidiTarget? = null,
     val paramId: Int = -1,
     val minValue: Float = 0f,
-    val maxValue: Float = 1f
+    val maxValue: Float = 1f,
+    val bankId: String? = null,
 ) {
     /** Resolve the effective target, migrating legacy [paramId] values. */
     fun effectiveTarget(): MidiTarget = target
         ?: if (paramId >= 0) MidiTarget.SynthParam(paramId)
         else MidiTarget.SynthParam(0)
+
+    /** Resolve the canonical engine bank key for this mapping. */
+    fun effectiveBankId(): String =
+        bankId?.takeIf { it.isNotBlank() } ?: midiBankForTarget(effectiveTarget())
+}
+
+/** Persistence contract for app-wide banked MIDI CC mappings. */
+interface MidiMappingRepository {
+    val mappingsFlow: Flow<List<MidiMapping>>
+
+    suspend fun saveMappings(mappings: List<MidiMapping>)
+
+    suspend fun clearMappings()
+
+    suspend fun clearBankMappings(bankId: String)
+
+    suspend fun addMapping(mapping: MidiMapping)
+
+    suspend fun removeMappingByTarget(target: MidiTarget)
+
+    suspend fun removeMapping(
+        ccNumber: Int,
+        bankId: String? = null,
+    )
+
+    suspend fun findMapping(
+        ccNumber: Int,
+        bankId: String? = null,
+    ): MidiMapping?
+
+    suspend fun loadMappings(): List<MidiMapping>
 }
 
 /**
  * Application-level [DataStore] for MIDI mapping persistence.
  *
- * All mappings are serialised as a single JSON array stored under one
- * preferences key.  This keeps the DataStore schema simple and avoids
- * migration complexity as the mapping list grows.
+ * All mappings across every engine bank are serialised as a single JSON array stored
+ * under one preferences key so user controller layouts persist app-wide across sessions.
  */
-class MidiMappingStore(private val context: Context) {
+class MidiMappingStore(private val context: Context) : MidiMappingRepository {
 
     companion object {
         private val MAPPINGS_KEY = stringPreferencesKey("mappings")
     }
+
+    private val mutex = Mutex()
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -63,7 +114,7 @@ class MidiMappingStore(private val context: Context) {
     }
 
     /** Reactive stream of the current mapping list. */
-    val mappingsFlow: Flow<List<MidiMapping>> = context.mappingStore.data.map { prefs ->
+    override val mappingsFlow: Flow<List<MidiMapping>> = context.mappingStore.data.map { prefs ->
         val raw = prefs[MAPPINGS_KEY] ?: return@map emptyList()
         try {
             json.decodeFromString<List<MidiMapping>>(raw)
@@ -73,61 +124,100 @@ class MidiMappingStore(private val context: Context) {
     }
 
     /** Replace all mappings. */
-    suspend fun saveMappings(mappings: List<MidiMapping>) {
-        context.mappingStore.edit { prefs ->
-            prefs[MAPPINGS_KEY] = json.encodeToString(mappings)
+    override suspend fun saveMappings(mappings: List<MidiMapping>) {
+        mutex.withLock {
+            writeMappingsLocked(mappings)
         }
     }
 
-    /** Remove every mapping. */
-    suspend fun clearMappings() {
-        context.mappingStore.edit { prefs ->
-            prefs.remove(MAPPINGS_KEY)
+    /** Remove every mapping across all banks. */
+    override suspend fun clearMappings() {
+        mutex.withLock {
+            context.mappingStore.edit { prefs ->
+                prefs.remove(MAPPINGS_KEY)
+            }
+        }
+    }
+
+    /** Remove every mapping in a specific [bankId] while preserving all other banks. */
+    override suspend fun clearBankMappings(bankId: String) {
+        mutex.withLock {
+            val current = readMappingsLocked().toMutableList()
+            current.removeAll { it.effectiveBankId() == bankId }
+            writeMappingsLocked(current)
         }
     }
 
     /**
-     * Add (or overwrite) a single mapping.
+     * Add (or overwrite) a single mapping within its own engine bank.
      *
-     * If a mapping for the same CC number already exists it is replaced.
+     * Any existing mapping in the same bank with the same CC number or same target is
+     * replaced without disturbing mappings in other engine banks.
      */
-    suspend fun addMapping(mapping: MidiMapping) {
-        val current = loadMappings().toMutableList()
-        current.removeAll { it.ccNumber == mapping.ccNumber }
-        current.add(mapping)
-        saveMappings(current)
+    override suspend fun addMapping(mapping: MidiMapping) {
+        mutex.withLock {
+            val bank = mapping.effectiveBankId()
+            val target = mapping.effectiveTarget()
+            val normalized = mapping.copy(bankId = bank)
+            val current = readMappingsLocked().toMutableList()
+            current.removeAll {
+                it.effectiveBankId() == bank &&
+                    (it.ccNumber == normalized.ccNumber || it.effectiveTarget() == target)
+            }
+            current.add(normalized)
+            writeMappingsLocked(current)
+        }
     }
 
     /** Remove every mapping that targets the given [target]. */
-    suspend fun removeMappingByTarget(target: MidiTarget) {
-        val current = loadMappings().toMutableList()
-        current.removeAll {
-            // Compare structural equality for equal-value data classes
-            it.effectiveTarget() == target
+    override suspend fun removeMappingByTarget(target: MidiTarget) {
+        mutex.withLock {
+            val current = readMappingsLocked().toMutableList()
+            current.removeAll { it.effectiveTarget() == target }
+            writeMappingsLocked(current)
         }
-        saveMappings(current)
     }
 
-    /** Remove every mapping for the given [ccNumber]. */
-    suspend fun removeMapping(ccNumber: Int) {
-        val current = loadMappings().toMutableList()
-        current.removeAll { it.ccNumber == ccNumber }
-        saveMappings(current)
+    /** Remove every mapping for [ccNumber] (scoped to [bankId] when provided). */
+    override suspend fun removeMapping(
+        ccNumber: Int,
+        bankId: String?,
+    ) {
+        mutex.withLock {
+            val current = readMappingsLocked().toMutableList()
+            current.removeAll {
+                it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+            }
+            writeMappingsLocked(current)
+        }
     }
 
-    /** Return the active mapping for [ccNumber], or `null`. */
-    suspend fun findMapping(ccNumber: Int): MidiMapping? {
-        return loadMappings().find { it.ccNumber == ccNumber }
+    /** Return the active mapping for [ccNumber] (optionally in [bankId]), or `null`. */
+    override suspend fun findMapping(
+        ccNumber: Int,
+        bankId: String?,
+    ): MidiMapping? {
+        return loadMappings().find {
+            it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+        }
     }
 
     /** One-shot snapshot of all persisted mappings. */
-    suspend fun loadMappings(): List<MidiMapping> {
+    override suspend fun loadMappings(): List<MidiMapping> = readMappingsLocked()
+
+    private suspend fun readMappingsLocked(): List<MidiMapping> {
         val prefs = context.mappingStore.data.first()
         val raw = prefs[MAPPINGS_KEY] ?: return emptyList()
         return try {
             json.decodeFromString<List<MidiMapping>>(raw)
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    private suspend fun writeMappingsLocked(mappings: List<MidiMapping>) {
+        context.mappingStore.edit { prefs ->
+            prefs[MAPPINGS_KEY] = json.encodeToString(mappings)
         }
     }
 }

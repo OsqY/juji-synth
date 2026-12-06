@@ -2,8 +2,13 @@ package com.jujidaw.midi
 
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.felucca.FeluccaParam
+import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.data.MIDI_BANK_FELUCCA
+import com.jujidaw.data.MIDI_BANK_GLOBAL
+import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
 import com.jujidaw.data.MidiMapping
-import com.jujidaw.data.MidiMappingStore
+import com.jujidaw.data.MidiMappingRepository
+import com.jujidaw.data.midiBankForTarget
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.ParamIds
 import com.jujidaw.project.ActiveTrackStore
@@ -20,7 +25,7 @@ import com.jujidaw.project.resolveNoteDestination
 import com.jujidaw.ui.keyboard.KeyboardTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,39 +33,140 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
+
+/**
+ * Converts 0–1 normalized MIDI CC sweeps into discrete signed encoder steps (`stepSize = 2`
+ * raw MIDI units per detent) without jumping on initial learn capture.
+ */
+internal class Fm1EncoderDeltaTracker(
+    private val stepSize: Int = 2,
+) {
+    private data class Key(val moduleId: String, val role: Int, val ccNumber: Int)
+
+    private data class State(var lastRaw: Int, var remainder: Int = 0)
+
+    private val lock = Any()
+    private val states = HashMap<Key, State>()
+
+    fun prime(
+        moduleId: String,
+        role: Int,
+        ccNumber: Int,
+        normalizedValue: Float,
+    ) {
+        if (!normalizedValue.isFinite()) return
+        val raw = (normalizedValue.coerceIn(0f, 1f) * 127f).roundToInt().coerceIn(0, 127)
+        synchronized(lock) {
+            states[Key(moduleId, role, ccNumber)] = State(lastRaw = raw, remainder = 0)
+        }
+    }
+
+    fun consumeSteps(
+        moduleId: String,
+        role: Int,
+        ccNumber: Int,
+        normalizedValue: Float,
+    ): Int {
+        if (!normalizedValue.isFinite()) return 0
+        val raw = (normalizedValue.coerceIn(0f, 1f) * 127f).roundToInt().coerceIn(0, 127)
+        synchronized(lock) {
+            val key = Key(moduleId, role, ccNumber)
+            val prev = states[key]
+            if (prev == null) {
+                states[key] = State(lastRaw = raw, remainder = 0)
+                return 0
+            }
+            val accum = prev.remainder + (raw - prev.lastRaw)
+            prev.lastRaw = raw
+            val safeStep = stepSize.coerceAtLeast(1)
+            val steps = accum / safeStep
+            prev.remainder = accum % safeStep
+            return steps
+        }
+    }
+
+    fun clearModule(moduleId: String? = null) {
+        synchronized(lock) {
+            if (moduleId == null) {
+                states.clear()
+            } else {
+                states.keys.removeAll { it.moduleId == moduleId }
+            }
+        }
+    }
+}
 
 /**
  * Central MIDI router — receives note/CC/pitch-bend events from [MidiController]
  * and dispatches them to the correct engine call based on the active
- * [keyboardTarget] and the persisted [mappings].
+ * [keyboardTarget], active engine bank ([activeEngineBankId]), and the
+ * app-wide persisted banked [mappings].
+ *
+ * ### Per-engine mapping banks
+ * Each engine (`subtractive`, `felucca`, `jiant`, `fimba`, `x0x`, `hortator`, `dxsloop`)
+ * owns its own independent CC bank stored app-wide in [MidiMappingRepository], plus a
+ * `"global"` Mixer/FX bank consulted when the active engine bank has no claim on a CC.
  *
  * ### Learn mode
  * Call [startLearn] with a [MidiTarget] to capture the next incoming CC.
- * When captured the mapping is persisted and [onLearnCaptured] fires.
+ * When captured the mapping is persisted into that target's engine bank and [onLearnCaptured] fires.
  *
  * ### Thread safety
  * All public methods are safe to call from any thread.  State-flow emissions
  * happen on the caller's thread; persistence kicks off on [Dispatchers.IO].
  */
 class MidiRouter(
-    private val mappingStore: MidiMappingStore,
+    private val mappingStore: MidiMappingRepository,
+    private val activeTrackProvider: () -> Int = { ActiveTrackStore.activeTrack.value },
+    private val trackSourceProvider: (Int) -> TrackSoundSource = TrackInstrumentRegistry::sourceForTrack,
+    private val trackCcSender: (Int, Int, Float) -> Boolean = TrackInstrumentRegistry::sendTrackCc,
+    private val moduleCcSender: (String, Int, Int, Float) -> Boolean = TrackInstrumentRegistry::sendModuleCc,
+    private val pitchBendSender: (Int, Float) -> Boolean = TrackInstrumentRegistry::pitchBend,
+    private val programChangeSender: (Int, Int) -> Boolean = TrackInstrumentRegistry::programChange,
+    private val fm1EncoderTurner: (String, Int, Int) -> Boolean = Fm1NativeBridge::turnEncoder,
+    private val fm1ButtonSetter: (String, Int, Boolean) -> Boolean = Fm1NativeBridge::setMidiButtonPressed,
 ) {
     // ── scope ──────────────────────────────────────────────────────────────
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
-    // ── Keyboard target ────────────────────────────────────────────────────
+    // ── Keyboard target & active engine focus ──────────────────────────────
 
     /** Current note-routing target.  Set by [KeyboardViewModel] on change. */
     @Volatile
     var keyboardTarget: KeyboardTarget = KeyboardTarget.Synth
+
+    /** Optional explicit FM-1 engine focus (e.g. while browsing a box in `Create -> Boxes`). */
+    @Volatile
+    var focusedModuleBankId: String? = null
+        set(value) {
+            val prevBank = activeEngineBankId()
+            field = value
+            val nextBank = activeEngineBankId()
+            if (prevBank != nextBank) {
+                releaseHeldMidiButtons(prevBank)
+            }
+        }
+
+    /** Optional track index paired with [focusedModuleBankId] for pass-through CC/PC/PB. */
+    @Volatile
+    var focusedTrackIndex: Int? = null
+
     private val activeNoteDestinations = ConcurrentHashMap<Pair<Int, Int>, ResolvedNoteDestination>()
+    private val encoderDeltaTracker = Fm1EncoderDeltaTracker()
+    private val heldButtonsLock = Any()
+    private val heldMidiButtons = HashSet<MidiTarget.Fm1ButtonTarget>()
+    private val lastDispatchedBank = AtomicReference<String?>(null)
 
     // ── Mappings ───────────────────────────────────────────────────────────
+    private val mappingsLock = Any()
+    private val mutationEpoch = AtomicLong(0L)
     private val _mappings = MutableStateFlow<List<MidiMapping>>(emptyList())
-    private var mappingsJob: Job? = null
 
-    /** Reactive stream of all active MIDI CC→target mappings. */
+    /** Reactive stream of all active app-wide MIDI CC→target mappings across all engine banks. */
     val mappings: StateFlow<List<MidiMapping>> = _mappings.asStateFlow()
 
     // ── Learn mode ─────────────────────────────────────────────────────────
@@ -114,24 +220,108 @@ class MidiRouter(
 
     // ── Initialisation ─────────────────────────────────────────────────────
 
-    /** Load persisted mappings from [MidiMappingStore] and start observing. */
+    /** Load persisted mappings from [MidiMappingRepository] on the ordered persistence executor. */
     fun load() {
-        mappingsJob?.cancel()
-        mappingsJob = ioScope.launch {
-            mappingStore.mappingsFlow.collect { list ->
-                _mappings.value = list
+        persistScope.launch {
+            val initial = mappingStore.loadMappings()
+            synchronized(mappingsLock) {
+                if (mutationEpoch.get() == 0L) {
+                    _mappings.value = initial
+                }
             }
         }
     }
 
-    /** Replace mappings while loading a project and persist the new snapshot. */
+    /** Replace mappings and persist the new snapshot. */
     fun replaceMappings(mappings: List<MidiMapping>) {
-        mappingsJob?.cancel()
-        _mappings.value = mappings
-        ioScope.launch {
-            mappingStore.saveMappings(mappings)
-            load()
+        releaseHeldMidiButtons()
+        synchronized(mappingsLock) {
+            mutationEpoch.incrementAndGet()
+            _mappings.value = mappings
         }
+        persistScope.launch {
+            mappingStore.saveMappings(mappings)
+        }
+    }
+
+    /** Resolve the currently active engine bank key from Boxes focus or the active track instrument. */
+    fun activeEngineBankId(): String {
+        val focused = focusedModuleBankId?.takeIf { it.isNotBlank() }
+        if (focused != null) return focused
+        return when (val source = trackSourceProvider(activeTrackProvider())) {
+            TrackSoundSource.Subtractive -> MIDI_BANK_SUBTRACTIVE
+            TrackSoundSource.Felucca -> MIDI_BANK_FELUCCA
+            is TrackSoundSource.FirmwareModule -> source.moduleId
+        }
+    }
+
+    /** Release any momentary MIDI-mapped FM-1 panel buttons currently held (scoped to [moduleId] when given). */
+    fun releaseHeldMidiButtons(moduleId: String? = null) {
+        val toRelease =
+            synchronized(heldButtonsLock) {
+                val matching =
+                    heldMidiButtons.filter { moduleId == null || it.moduleId == moduleId }
+                heldMidiButtons.removeAll(matching.toSet())
+                matching
+            }
+        toRelease.forEach { target ->
+            fm1ButtonSetter(target.moduleId, target.bit, false)
+        }
+    }
+
+    /** Remove any mapping pointing to [target] across both memory and DataStore. */
+    fun removeMappingForTarget(target: MidiTarget) {
+        synchronized(mappingsLock) {
+            mutationEpoch.incrementAndGet()
+            _mappings.value = _mappings.value.filterNot { it.effectiveTarget() == target }
+        }
+        if (target is MidiTarget.Fm1ButtonTarget) {
+            releaseSingleMidiButtonHold(target)
+        }
+        persistScope.launch {
+            mappingStore.removeMappingByTarget(target)
+        }
+    }
+
+    /** Clear every mapping stored inside [bankId] across both memory and DataStore. */
+    fun clearBankMappings(bankId: String) {
+        synchronized(mappingsLock) {
+            mutationEpoch.incrementAndGet()
+            _mappings.value = _mappings.value.filterNot { it.effectiveBankId() == bankId }
+        }
+        releaseHeldMidiButtons(bankId)
+        encoderDeltaTracker.clearModule(bankId)
+        persistScope.launch {
+            mappingStore.clearBankMappings(bankId)
+        }
+    }
+
+    private fun releaseSingleMidiButtonHold(target: MidiTarget.Fm1ButtonTarget) {
+        val wasHeld = synchronized(heldButtonsLock) { heldMidiButtons.remove(target) }
+        if (wasHeld) {
+            fm1ButtonSetter(target.moduleId, target.bit, false)
+        }
+    }
+
+    private fun upsertMappingInMemory(mapping: MidiMapping) {
+        val bank = mapping.effectiveBankId()
+        val target = mapping.effectiveTarget()
+        val normalized = mapping.copy(bankId = bank)
+        val replacedTargets =
+            synchronized(mappingsLock) {
+                mutationEpoch.incrementAndGet()
+                val matching =
+                    _mappings.value.filter {
+                        it.effectiveBankId() == bank &&
+                            (it.ccNumber == normalized.ccNumber || it.effectiveTarget() == target)
+                    }
+                val next = _mappings.value.filterNot { it in matching } + normalized
+                _mappings.value = next
+                matching.map { it.effectiveTarget() }
+            }
+        replacedTargets
+            .filterIsInstance<MidiTarget.Fm1ButtonTarget>()
+            .forEach { oldButton -> releaseSingleMidiButtonHold(oldButton) }
     }
 
     // ── Note routing ───────────────────────────────────────────────────────
@@ -246,9 +436,10 @@ class MidiRouter(
     /**
      * Route a MIDI Control Change.
      *
-     * 1. If learn mode is active, capture the CC and persist the mapping.
-     * 2. Look up an explicit mapping for [ccNumber].
-     * 3. Fall back to built-in default CC behaviour.
+     * 1. If learn mode is active, capture the CC into the target's engine bank and persist.
+     * 2. Look up an explicit mapping for [ccNumber] in [activeEngineBankId].
+     * 3. Fall back to any `"global"` (Mixer/FX) mapping for [ccNumber].
+     * 4. Pass unmapped CCs through when a firmware module is active, or use Subtractive defaults.
      */
     fun processCc(
         ccNumber: Int,
@@ -258,19 +449,32 @@ class MidiRouter(
         // ── Learn capture ──────────────────────────────────────────────
         val capturedTarget = _learnTarget.getAndSet(null)
         if (capturedTarget != null) {
+            val bankId = midiBankForTarget(capturedTarget)
             val mapping =
                 MidiMapping(
                     ccNumber = ccNumber,
                     target = capturedTarget,
                     minValue = 0f,
                     maxValue = 1f,
+                    bankId = bankId,
                 )
-            ioScope.launch {
+            upsertMappingInMemory(mapping)
+            persistScope.launch {
                 mappingStore.addMapping(mapping)
             }
 
-            // Apply the CC value to the target immediately
-            applyValueToTarget(capturedTarget, value)
+            when (capturedTarget) {
+                is MidiTarget.Fm1EncoderTarget -> {
+                    // Prime delta baseline without jumping presets/parameters during capture.
+                    encoderDeltaTracker.prime(capturedTarget.moduleId, capturedTarget.role, ccNumber, value)
+                }
+                is MidiTarget.Fm1ButtonTarget -> {
+                    // Avoid firing momentary hardware actions (SAVE, PLAY, REC) on learn capture.
+                }
+                else -> {
+                    applyValueToTarget(capturedTarget, value, ccNumber)
+                }
+            }
 
             // Notify UI listeners (toast, highlight, …)
             onLearnCaptured?.invoke(ccNumber, capturedTarget, value)
@@ -278,18 +482,30 @@ class MidiRouter(
             return
         }
 
-        // ── Explicit mapping lookup ────────────────────────────────────
+        // ── Banked mapping lookup (active engine bank -> global bank) ───
+        val activeBank = activeEngineBankId()
+        val prevBank = lastDispatchedBank.getAndSet(activeBank)
+        if (prevBank != null && prevBank != activeBank) {
+            releaseHeldMidiButtons(prevBank)
+        }
         val snapshot = _mappings.value
-        val mapping = snapshot.find { it.ccNumber == ccNumber }
-        if (mapping != null) {
-            applyMapping(mapping, value)
+        val engineMapping =
+            snapshot.firstOrNull { it.ccNumber == ccNumber && it.effectiveBankId() == activeBank }
+        if (engineMapping != null) {
+            applyMapping(engineMapping, value)
+            return
+        }
+        val globalMapping =
+            snapshot.firstOrNull { it.ccNumber == ccNumber && it.effectiveBankId() == MIDI_BANK_GLOBAL }
+        if (globalMapping != null) {
+            applyMapping(globalMapping, value)
             return
         }
 
         // ── Active firmware module CC pass-through ─────────────────────
-        val activeTrack = ActiveTrackStore.activeTrack.value
-        if (TrackInstrumentRegistry.sourceForTrack(activeTrack) is TrackSoundSource.FirmwareModule) {
-            if (TrackInstrumentRegistry.sendTrackCc(activeTrack, ccNumber, value.coerceIn(0f, 1f))) {
+        val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+        if (trackSourceProvider(effectiveTrack) is TrackSoundSource.FirmwareModule) {
+            if (trackCcSender(effectiveTrack, ccNumber, value.coerceIn(0f, 1f))) {
                 return
             }
         }
@@ -301,20 +517,20 @@ class MidiRouter(
             // (it affects note-off timing); do not send the sentinel -1
             // parameter to the native engine.
         } else if (default.paramId >= 0) {
-            applyValueToTarget(MidiTarget.SynthParam(default.paramId), value)
+            applyValueToTarget(MidiTarget.SynthParam(default.paramId), value, ccNumber)
         }
     }
 
     // ── Program change ─────────────────────────────────────────────────────
 
-    /** Route a MIDI Program Change (`0..127`) to the active track's firmware module if assigned. */
+    /** Route a MIDI Program Change (`0..127`) to the active/focused firmware module track if assigned. */
     fun processProgramChange(
         program: Int,
         @Suppress("UNUSED_PARAMETER") channel: Int = 0,
     ) {
         val clampedProgram = program.coerceIn(0, 127)
-        val activeTrack = ActiveTrackStore.activeTrack.value
-        TrackInstrumentRegistry.programChange(activeTrack, clampedProgram)
+        val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+        programChangeSender(effectiveTrack, clampedProgram)
     }
 
     // ── Pitch bend ─────────────────────────────────────────────────────────
@@ -325,13 +541,13 @@ class MidiRouter(
         @Suppress("UNUSED_PARAMETER") channel: Int = 0,
     ) {
         val clamped = value.coerceIn(-1f, 1f)
-        val activeTrack = ActiveTrackStore.activeTrack.value
-        if (TrackInstrumentRegistry.sourceForTrack(activeTrack) is TrackSoundSource.FirmwareModule) {
-            TrackInstrumentRegistry.pitchBend(activeTrack, clamped)
+        val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+        if (trackSourceProvider(effectiveTrack) is TrackSoundSource.FirmwareModule) {
+            pitchBendSender(effectiveTrack, clamped)
             return
         }
         SynthEngine.setParam(ParamIds.PITCH_BEND, clamped)
-        TrackSynthSessionStore.updateParam(activeTrack, ParamIds.PITCH_BEND, clamped)
+        TrackSynthSessionStore.updateParam(effectiveTrack, ParamIds.PITCH_BEND, clamped)
     }
 
     // ── Learn control ──────────────────────────────────────────────────────
@@ -355,7 +571,7 @@ class MidiRouter(
     ) {
         val clamped = rawValue.coerceIn(0f, 1f)
         val scaled = mapping.minValue + clamped * (mapping.maxValue - mapping.minValue)
-        applyValueToTarget(mapping.effectiveTarget(), scaled)
+        applyValueToTarget(mapping.effectiveTarget(), scaled, mapping.ccNumber)
     }
 
     /**
@@ -365,6 +581,7 @@ class MidiRouter(
     fun applyValueToTarget(
         target: MidiTarget,
         value: Float,
+        sourceCc: Int = -1,
     ) {
         when (target) {
             is MidiTarget.SynthParam -> {
@@ -447,12 +664,37 @@ class MidiRouter(
             }
 
             is MidiTarget.ModuleCcTarget -> {
-                TrackInstrumentRegistry.sendModuleCc(
-                    moduleId = target.moduleId,
-                    channel = target.channel,
-                    ccNumber = target.ccNumber,
-                    value = value.coerceIn(0f, 1f),
+                moduleCcSender(
+                    target.moduleId,
+                    target.channel,
+                    target.ccNumber,
+                    value.coerceIn(0f, 1f),
                 )
+            }
+
+            is MidiTarget.Fm1EncoderTarget -> {
+                val steps =
+                    encoderDeltaTracker.consumeSteps(
+                        moduleId = target.moduleId,
+                        role = target.role,
+                        ccNumber = sourceCc,
+                        normalizedValue = value,
+                    )
+                if (steps != 0) {
+                    fm1EncoderTurner(target.moduleId, target.role, steps)
+                }
+            }
+
+            is MidiTarget.Fm1ButtonTarget -> {
+                val pressed = value.isFinite() && value >= 0.5f
+                synchronized(heldButtonsLock) {
+                    if (pressed) {
+                        heldMidiButtons.add(target)
+                    } else {
+                        heldMidiButtons.remove(target)
+                    }
+                }
+                fm1ButtonSetter(target.moduleId, target.bit, pressed)
             }
         }
     }

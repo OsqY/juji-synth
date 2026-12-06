@@ -77,6 +77,16 @@ sealed class MidiTarget {
     @SerialName("moduleCc")
     data class ModuleCcTarget(val moduleId: String, val channel: Int, val ccNumber: Int) : MidiTarget()
 
+    /** A MIDI CC mapped to a relative/delta FM-1 hardware rotary encoder (`0..6`). */
+    @Serializable
+    @SerialName("fm1Encoder")
+    data class Fm1EncoderTarget(val moduleId: String, val role: Int) : MidiTarget()
+
+    /** A MIDI CC mapped to an FM-1 hardware panel button bit (`0..13`). */
+    @Serializable
+    @SerialName("fm1Button")
+    data class Fm1ButtonTarget(val moduleId: String, val bit: Int) : MidiTarget()
+
     // ── Helpers ────────────────────────────────────────────────────────
 
     /** Human-readable label for UI display. */
@@ -95,5 +105,38 @@ sealed class MidiTarget {
             is PerformFx -> "FX: $type"
             is FeluccaParamTarget -> "Track ${track + 1} Felucca P$paramId"
             is ModuleCcTarget -> "${moduleId.uppercase()} Ch${channel + 1} CC$ccNumber"
+            is Fm1EncoderTarget -> "${moduleId.uppercase()} ${fm1EncoderRoleLabel(role)}"
+            is Fm1ButtonTarget -> "${moduleId.uppercase()} ${fm1ButtonBitLabel(bit)}"
         }
 }
+
+private fun fm1EncoderRoleLabel(role: Int): String =
+    when (role) {
+        0 -> "SELECT"
+        1 -> "ALGO"
+        2 -> "PRESET"
+        3 -> "K1"
+        4 -> "K2"
+        5 -> "K3"
+        6 -> "K4"
+        else -> "ENC$role"
+    }
+
+private fun fm1ButtonBitLabel(bit: Int): String =
+    when (bit) {
+        0 -> "FX"
+        1 -> "SCL"
+        2 -> "ENV"
+        3 -> "LFO"
+        4 -> "EDIT"
+        5 -> "GLO"
+        6 -> "HOME"
+        7 -> "SAVE"
+        8 -> "ARP"
+        9 -> "SEQ"
+        10 -> "PLAY"
+        11 -> "REC"
+        12 -> "OCT-"
+        13 -> "OCT+"
+        else -> "BTN$bit"
+    }

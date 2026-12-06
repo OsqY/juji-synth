@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,8 +40,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.midi.MidiRouter
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.project.TrackSoundSource
@@ -71,10 +74,13 @@ fun BoxesScreen(
     selectedTrack: Int,
     onSelectTrack: (Int) -> Unit,
     onResampleToArrange: ((trackIndex: Int, wavPath: String, durationTicks: Long) -> Unit)? = null,
+    midiRouter: MidiRouter? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
     val context = LocalContext.current
+    val resolvedRouter =
+        midiRouter ?: remember(context) { (context.applicationContext as? JujiDawApp)?.midiRouter }
     val registeredModules by TrackInstrumentRegistry.registeredModulesFlow.collectAsStateWithLifecycle()
     val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
     val fm1Modules =
@@ -84,6 +90,8 @@ fun BoxesScreen(
 
     var selectedModuleId by rememberSaveable { mutableStateOf("") }
     var surfaceMode by rememberSaveable { mutableStateOf(JiantSurfaceMode.GROOVEBOX) }
+    var midiLearnMode by rememberSaveable { mutableStateOf(false) }
+    var fullscreenMode by rememberSaveable { mutableStateOf(false) }
     var playingMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
 
     val activeTrackModule =
@@ -110,6 +118,49 @@ fun BoxesScreen(
     val currentPair =
         fm1Modules.firstOrNull { it.second.moduleId == selectedModuleId }
             ?: fm1Modules.firstOrNull()
+    val boundEntry =
+        currentPair?.let { (_, selectedConfig) ->
+            val boundForSelectedTrack =
+                (trackSources[selectedTrack] as? TrackSoundSource.FirmwareModule)
+                    ?.takeIf { it.moduleId == selectedConfig.moduleId }
+                    ?.let { selectedTrack to it }
+            boundForSelectedTrack
+                ?: trackSources.entries
+                    .firstOrNull { (_, src) ->
+                        src is TrackSoundSource.FirmwareModule && src.moduleId == selectedConfig.moduleId
+                    }?.let { (t, src) -> t to (src as TrackSoundSource.FirmwareModule) }
+        }
+
+    DisposableEffect(resolvedRouter, boundEntry?.first, boundEntry?.second?.moduleId) {
+        if (resolvedRouter != null) {
+            resolvedRouter.focusedModuleBankId = boundEntry?.second?.moduleId
+            resolvedRouter.focusedTrackIndex = boundEntry?.first
+        }
+        onDispose {
+            if (resolvedRouter != null) {
+                resolvedRouter.focusedModuleBankId = null
+                resolvedRouter.focusedTrackIndex = null
+            }
+        }
+    }
+
+    LaunchedEffect(selectedModuleId) {
+        midiLearnMode = false
+        fullscreenMode = false
+        resolvedRouter?.stopLearn()
+    }
+
+    LaunchedEffect(boundEntry == null, surfaceMode) {
+        if (boundEntry == null) {
+            fullscreenMode = false
+            midiLearnMode = false
+        } else if (surfaceMode != JiantSurfaceMode.GROOVEBOX) {
+            fullscreenMode = false
+        }
+    }
+
+    val showingFullscreen =
+        fullscreenMode && boundEntry != null && surfaceMode == JiantSurfaceMode.GROOVEBOX
 
     Column(
         modifier =
@@ -132,102 +183,94 @@ fun BoxesScreen(
             return
         }
 
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .background(colors.soot1)
-                    .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
-            Row(
+        if (!showingFullscreen) {
+            Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .selectableGroup()
-                        .horizontalScroll(rememberScrollState())
-                        .testTag("boxes-module-selector"),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
+                        .background(colors.soot1)
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
             ) {
-                fm1Modules.forEach { (_, cfg) ->
-                    val isSelected = cfg.moduleId == currentPair.second.moduleId
-                    val isRunning = playingMap[cfg.moduleId] == true
-                    val boundTrack =
-                        trackSources.entries
-                            .firstOrNull { (_, src) ->
-                                src is TrackSoundSource.FirmwareModule && src.moduleId == cfg.moduleId
-                            }?.key
-                    Box(
-                        modifier =
-                            Modifier
-                                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                                .clip(BoxPillShape)
-                                .background(if (isSelected) colors.amberSubtle else colors.soot0)
-                                .border(
-                                    BorderHairline,
-                                    if (isSelected) colors.amber else colors.hairlineSubtle,
-                                    BoxPillShape,
-                                )
-                                .selectable(
-                                    selected = isSelected,
-                                    role = Role.Tab,
-                                    onClick = { selectedModuleId = cfg.moduleId },
-                                )
-                                .semantics { this.selected = isSelected }
-                                .padding(horizontal = Spacing.sm)
-                                .testTag("boxes-tab-${cfg.moduleId}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .selectableGroup()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("boxes-module-selector"),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    fm1Modules.forEach { (_, cfg) ->
+                        val isSelected = cfg.moduleId == currentPair.second.moduleId
+                        val isRunning = playingMap[cfg.moduleId] == true
+                        val boundTrack =
+                            trackSources.entries
+                                .firstOrNull { (_, src) ->
+                                    src is TrackSoundSource.FirmwareModule && src.moduleId == cfg.moduleId
+                                }?.key
+                        Box(
+                            modifier =
+                                Modifier
+                                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                                    .clip(BoxPillShape)
+                                    .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                                    .border(
+                                        BorderHairline,
+                                        if (isSelected) colors.amber else colors.hairlineSubtle,
+                                        BoxPillShape,
+                                    )
+                                    .selectable(
+                                        selected = isSelected,
+                                        role = Role.Tab,
+                                        onClick = { selectedModuleId = cfg.moduleId },
+                                    )
+                                    .semantics { this.selected = isSelected }
+                                    .padding(horizontal = Spacing.sm)
+                                    .testTag("boxes-tab-${cfg.moduleId}"),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            if (isRunning || boundTrack != null) {
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isRunning) colors.statePlay else colors.amber),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            ) {
+                                if (isRunning || boundTrack != null) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isRunning) colors.statePlay else colors.amber),
+                                    )
+                                }
+                                Text(
+                                    text =
+                                        if (boundTrack != null) {
+                                            "${cfg.shortName} · T${boundTrack + 1}"
+                                        } else {
+                                            cfg.shortName
+                                        },
+                                    style = LabelSmall,
+                                    color = if (isSelected) colors.amber else colors.textPrimary,
+                                    maxLines = 1,
                                 )
                             }
-                            Text(
-                                text =
-                                    if (boundTrack != null) {
-                                        "${cfg.shortName} · T${boundTrack + 1}"
-                                    } else {
-                                        cfg.shortName
-                                    },
-                                style = LabelSmall,
-                                color = if (isSelected) colors.amber else colors.textPrimary,
-                                maxLines = 1,
-                            )
                         }
                     }
                 }
             }
+
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(BorderHairline)
+                        .background(colors.hairline),
+            )
         }
 
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(BorderHairline)
-                    .background(colors.hairline),
-        )
-
         val (selectedBackend, selectedConfig) = currentPair
-        val boundForSelectedTrack =
-            (trackSources[selectedTrack] as? TrackSoundSource.FirmwareModule)
-                ?.takeIf { it.moduleId == selectedConfig.moduleId }
-                ?.let { selectedTrack to it }
-        val boundEntry =
-            boundForSelectedTrack
-                ?: trackSources.entries
-                    .firstOrNull { (_, src) ->
-                        src is TrackSoundSource.FirmwareModule && src.moduleId == selectedConfig.moduleId
-                    }?.let { (t, src) -> t to (src as TrackSoundSource.FirmwareModule) }
 
         if (boundEntry == null) {
             Column(
@@ -310,54 +353,65 @@ fun BoxesScreen(
             }
         } else {
             val (boundTrack, boundSource) = boundEntry
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .background(colors.soot1)
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "T${boundTrack + 1}",
-                    style = LabelSmall,
-                    color = colors.amber,
-                )
-                listOf(
-                    JiantSurfaceMode.GROOVEBOX to "Groovebox",
-                    JiantSurfaceMode.QUICK_CCS to "Quick CCs",
-                ).forEach { (candidate, label) ->
-                    val isSelected = candidate == surfaceMode
-                    Box(
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = TouchTargetMin)
-                                .clip(BoxPillShape)
-                                .background(if (isSelected) colors.amberSubtle else colors.soot0)
-                                .border(
-                                    BorderHairline,
-                                    if (isSelected) colors.amber else colors.hairlineSubtle,
-                                    BoxPillShape,
-                                )
-                                .clickable(role = Role.Button) { surfaceMode = candidate }
-                                .padding(horizontal = Spacing.sm)
-                                .testTag(
-                                    if (candidate == JiantSurfaceMode.GROOVEBOX) {
-                                        "boxes-mode-groovebox"
-                                    } else {
-                                        "boxes-mode-ccs"
-                                    },
-                                ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = LabelSmall,
-                            color = if (isSelected) colors.amber else colors.textPrimary,
-                        )
+            if (!showingFullscreen) {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .background(colors.soot1)
+                            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "T${boundTrack + 1}",
+                        style = LabelSmall,
+                        color = colors.amber,
+                    )
+                    listOf(
+                        JiantSurfaceMode.GROOVEBOX to "Groovebox",
+                        JiantSurfaceMode.QUICK_CCS to "Quick CCs",
+                    ).forEach { (candidate, label) ->
+                        val isSelected = candidate == surfaceMode
+                        Box(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = TouchTargetMin)
+                                    .clip(BoxPillShape)
+                                    .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                                    .border(
+                                        BorderHairline,
+                                        if (isSelected) colors.amber else colors.hairlineSubtle,
+                                        BoxPillShape,
+                                    )
+                                    .clickable(role = Role.Button) { surfaceMode = candidate }
+                                    .padding(horizontal = Spacing.sm)
+                                    .testTag(
+                                        if (candidate == JiantSurfaceMode.GROOVEBOX) {
+                                            "boxes-mode-groovebox"
+                                        } else {
+                                            "boxes-mode-ccs"
+                                        },
+                                    ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = LabelSmall,
+                                color = if (isSelected) colors.amber else colors.textPrimary,
+                            )
+                        }
                     }
+                    Fm1BridgeActionButton(
+                        label = "MIDI",
+                        active = midiLearnMode,
+                        activeFill = colors.midiLearn.copy(alpha = 0.22f),
+                        activeBorder = colors.midiLearn,
+                        activeText = colors.midiLearn,
+                        testTag = "boxes-midi-learn-toggle",
+                        onClick = { midiLearnMode = !midiLearnMode },
+                    )
                 }
             }
 
@@ -387,6 +441,11 @@ fun BoxesScreen(
                     assignedChannel = boundSource.channel,
                     onAssignChannel = assignChannel,
                     onResampleToArrange = onResampleToArrange,
+                    midiLearnMode = midiLearnMode,
+                    onMidiLearnModeChange = { midiLearnMode = it },
+                    fullscreenMode = fullscreenMode,
+                    onFullscreenChange = { fullscreenMode = it },
+                    midiRouter = resolvedRouter,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -395,8 +454,9 @@ fun BoxesScreen(
                     moduleId = boundSource.moduleId,
                     assignedChannel = boundSource.channel,
                     onAssignChannel = assignChannel,
-                    midiLearnMode = false,
-                    onMidiLearnModeChange = {},
+                    midiLearnMode = midiLearnMode,
+                    onMidiLearnModeChange = { midiLearnMode = it },
+                    midiRouter = resolvedRouter,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
