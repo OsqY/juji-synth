@@ -17,7 +17,7 @@ AudioEngine::AudioEngine() {
         scopeBuffer_[i] = 0.0f;
     }
     registerSoundModule(&feluccaHost_);
-    registerSoundModule(&jiantHost_);
+    registerFm1Module(&jiantHost_);
 }
 
 bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {
@@ -37,6 +37,31 @@ jujidaw::modules::SoundModuleHost* AudioEngine::findSoundModuleForTrack(int trac
     for (int i = 0; i < count; ++i) {
         auto* host = soundModules_[i];
         if (host != nullptr && host->handlesTrack(trackIndex)) {
+            return host;
+        }
+    }
+    return nullptr;
+}
+
+bool AudioEngine::registerFm1Module(jujidaw::fm1::Fm1ModuleHost* host) {
+    if (host == nullptr) return false;
+    if (!registerSoundModule(host)) return false;
+    const int count = fm1ModuleCount_.load(std::memory_order_acquire);
+    for (int i = 0; i < count; ++i) {
+        if (fm1Modules_[i] == host) return true;
+    }
+    if (count >= MAX_SOUND_MODULES) return false;
+    fm1Modules_[count] = host;
+    fm1ModuleCount_.store(count + 1, std::memory_order_release);
+    return true;
+}
+
+jujidaw::fm1::Fm1ModuleHost* AudioEngine::findFm1Module(const char* moduleId) const noexcept {
+    if (moduleId == nullptr || moduleId[0] == '\0') return nullptr;
+    const int count = std::min(fm1ModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int i = 0; i < count; ++i) {
+        auto* host = fm1Modules_[i];
+        if (host != nullptr && host->moduleId() != nullptr && std::strcmp(host->moduleId(), moduleId) == 0) {
             return host;
         }
     }

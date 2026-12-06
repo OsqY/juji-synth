@@ -21,6 +21,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,8 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
-import com.jujidaw.audio.jiant.JiantModuleBackend
-import com.jujidaw.audio.jiant.JiantNativeBridge
+import com.jujidaw.audio.fm1.Fm1NativeBridge
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiLearnMode
 import com.jujidaw.model.MidiTarget
@@ -70,7 +71,7 @@ import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.create.buildModuleCatalogue
 import com.jujidaw.ui.felucca.FeluccaDeviceStore
 import com.jujidaw.ui.felucca.FeluccaDeviceView
-import com.jujidaw.ui.jiant.JiantGrooveboxView
+import com.jujidaw.ui.fm1.Fm1GrooveboxView
 import com.jujidaw.ui.jiant.JiantSurfaceMode
 import com.jujidaw.ui.modules.ModuleDeviceView
 import com.jujidaw.ui.pads.PadParamIds
@@ -137,15 +138,6 @@ fun SynthScreen(
     val isFelucca = activeSource is TrackSoundSource.Felucca
     val isModule = activeModuleSource != null
     val isSubtractive = !isFelucca && !isModule
-    val isJiantModule = isTrackTarget && activeModuleSource?.moduleId == JiantModuleBackend.MODULE_ID
-    val showingJiantGroovebox = isJiantModule && jiantSurfaceMode == JiantSurfaceMode.GROOVEBOX
-    val resolveJiantPreviewChannel: () -> Int? = {
-        if (showingJiantGroovebox) {
-            JiantNativeBridge.selectedTrack().takeIf { it in 0 until JiantModuleBackend.CHANNEL_COUNT }
-        } else {
-            null
-        }
-    }
     val activeFeluccaState =
         when {
             !isFelucca -> null
@@ -154,6 +146,17 @@ fun SynthScreen(
         }
     val activeModuleBackend =
         activeModuleSource?.let { TrackInstrumentRegistry.moduleBackend(it.moduleId) }
+    val activeFm1Config = if (isTrackTarget) activeModuleBackend?.fm1Config else null
+    val isFm1Module = activeFm1Config != null
+    val showingFm1Groovebox = isFm1Module && jiantSurfaceMode == JiantSurfaceMode.GROOVEBOX
+    val resolveFm1PreviewChannel: () -> Int? = {
+        val cfg = activeFm1Config
+        if (showingFm1Groovebox && cfg != null && cfg.supportsTrackSelect) {
+            Fm1NativeBridge.selectedTrack(cfg.moduleId).takeIf { it in 0 until cfg.channelCount }
+        } else {
+            null
+        }
+    }
     val activeBackendRevision =
         activeModuleBackend?.stateRevision?.collectAsStateWithLifecycle()?.value ?: 0L
     val activeModuleProgram =
@@ -180,17 +183,18 @@ fun SynthScreen(
         moduleLearnMode = false
     }
 
-    LaunchedEffect(showingJiantGroovebox) {
-        if (showingJiantGroovebox) {
+    LaunchedEffect(showingFm1Groovebox) {
+        if (showingFm1Groovebox) {
             moduleLearnMode = false
             miniKeysExpanded = false
         }
     }
 
-    LaunchedEffect(isJiantModule, activeModuleSource?.channel) {
+    LaunchedEffect(activeFm1Config?.moduleId, activeModuleSource?.channel) {
+        val cfg = activeFm1Config
         val ch = activeModuleSource?.channel
-        if (isJiantModule && ch != null) {
-            JiantNativeBridge.selectTrack(ch)
+        if (cfg != null && cfg.supportsTrackSelect && ch != null) {
+            Fm1NativeBridge.selectTrack(cfg.moduleId, ch)
         }
     }
 
@@ -311,7 +315,7 @@ fun SynthScreen(
                                     viewModel.clearMidiLearn()
                                 }
                                 feluccaLearnMode = false
-                                if (showingJiantGroovebox) {
+                                if (showingFm1Groovebox) {
                                     jiantSurfaceMode = JiantSurfaceMode.QUICK_CCS
                                     moduleLearnMode = isTrackTarget
                                 } else {
@@ -361,7 +365,7 @@ fun SynthScreen(
                     )
                 }
 
-                Row(
+    Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
@@ -434,10 +438,10 @@ fun SynthScreen(
                             miniKeysExpanded = !miniKeysExpanded
                         },
                         onNoteOn = { note, vel ->
-                            viewModel.previewNoteOn(note, vel, channelOverride = resolveJiantPreviewChannel())
+                            viewModel.previewNoteOn(note, vel, channelOverride = resolveFm1PreviewChannel())
                         },
                         onNoteOff = { note ->
-                            viewModel.previewNoteOff(note, channelOverride = resolveJiantPreviewChannel())
+                            viewModel.previewNoteOff(note, channelOverride = resolveFm1PreviewChannel())
                         },
                     )
                 }
@@ -447,7 +451,7 @@ fun SynthScreen(
                         activeTab = activeTab,
                         onSelectTab = { activeTab = it },
                     )
-                } else if (isJiantModule) {
+                } else if (isFm1Module) {
                     JiantSurfaceModeStrip(
                         mode = jiantSurfaceMode,
                         onSelectMode = { nextMode ->
@@ -497,13 +501,14 @@ fun SynthScreen(
                                 "Channel CH${nextCh + 1} unavailable",
                                 Toast.LENGTH_SHORT,
                             ).show()
-                        } else if (activeModuleSource.moduleId == JiantModuleBackend.MODULE_ID) {
-                            JiantNativeBridge.selectTrack(nextCh)
+                        } else if (activeFm1Config?.supportsTrackSelect == true) {
+                            Fm1NativeBridge.selectTrack(activeModuleSource.moduleId, nextCh)
                         }
                     }
                 }
-                if (showingJiantGroovebox) {
-                    JiantGrooveboxView(
+                if (showingFm1Groovebox && activeFm1Config != null) {
+                    Fm1GrooveboxView(
+                        config = activeFm1Config,
                         trackIndex = uiState.selectedTrack,
                         assignedChannel = activeModuleSource.channel,
                         onAssignChannel = assignModuleChannel,
@@ -607,10 +612,10 @@ fun SynthScreen(
                             activeModuleProgram,
                         ),
                     onNoteOn = { note, vel ->
-                        viewModel.previewNoteOn(note, vel, channelOverride = resolveJiantPreviewChannel())
+                        viewModel.previewNoteOn(note, vel, channelOverride = resolveFm1PreviewChannel())
                     },
                     onNoteOff = { note ->
-                        viewModel.previewNoteOff(note, channelOverride = resolveJiantPreviewChannel())
+                        viewModel.previewNoteOff(note, channelOverride = resolveFm1PreviewChannel())
                     },
                     onClose = {
                         viewModel.releaseAllPreviewNotes()
@@ -821,6 +826,8 @@ private fun ShapeInstrumentSwitcher(
 ) {
     val colors = SootTheme.colors
     val useCompactTabs = modules.isEmpty()
+    val fm1Modules = modules.filter { it.fm1Config != null }
+    val otherModules = modules.filter { it.fm1Config == null }
     Row(
         modifier =
             Modifier
@@ -880,26 +887,85 @@ private fun ShapeInstrumentSwitcher(
             }
         }
 
-        modules.forEach { backend ->
-            val descriptor = backend.descriptor()
-            val isSelected =
-                activeSource is TrackSoundSource.FirmwareModule &&
-                    activeSource.moduleId == backend.moduleId
-            Box(
-                modifier =
-                    Modifier
-                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                        .clip(SynthControlShape)
-                        .background(if (isSelected) colors.amberSubtle else colors.soot0)
-                        .border(
-                            BorderHairline,
-                            if (isSelected) colors.amber else colors.hairlineSubtle,
-                            SynthControlShape,
-                        )
-                        .selectable(
-                            selected = isSelected,
-                            role = Role.Tab,
+        otherModules.forEach { backend ->
+            ShapeModuleTab(
+                backend = backend,
+                activeSource = activeSource,
+                selectedTrack = selectedTrack,
+                onSelectSource = onSelectSource,
+                onModuleUnavailable = onModuleUnavailable,
+            )
+        }
+
+        if (fm1Modules.size <= 1) {
+            fm1Modules.forEach { backend ->
+                ShapeModuleTab(
+                    backend = backend,
+                    activeSource = activeSource,
+                    selectedTrack = selectedTrack,
+                    onSelectSource = onSelectSource,
+                    onModuleUnavailable = onModuleUnavailable,
+                )
+            }
+        } else {
+            var menuExpanded by remember { mutableStateOf(false) }
+            val activeModule =
+                (activeSource as? TrackSoundSource.FirmwareModule)?.let { fw ->
+                    fm1Modules.firstOrNull { it.moduleId == fw.moduleId }
+                }
+            val isSelected = activeModule != null
+            val chipLabel = activeModule?.descriptor()?.shortName?.let { "$it ▾" } ?: "FM-1 ▾"
+            Box {
+                Box(
+                    modifier =
+                        Modifier
+                            .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                            .clip(SynthControlShape)
+                            .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                            .border(
+                                BorderHairline,
+                                if (isSelected) colors.amber else colors.hairlineSubtle,
+                                SynthControlShape,
+                            )
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.Tab,
+                                onClick = { menuExpanded = true },
+                            )
+                            .semantics { this.selected = isSelected }
+                            .padding(horizontal = Spacing.sm)
+                            .testTag("shape-instrument-fm1-picker"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = chipLabel,
+                        style = LabelSmall,
+                        color = if (isSelected) colors.amber else colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(colors.soot1),
+                ) {
+                    fm1Modules.forEach { backend ->
+                        val descriptor = backend.descriptor()
+                        val itemSelected =
+                            activeSource is TrackSoundSource.FirmwareModule &&
+                                activeSource.moduleId == backend.moduleId
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = descriptor.displayName,
+                                    style = LabelSmall,
+                                    color = if (itemSelected) colors.amber else colors.textPrimary,
+                                )
+                            },
+                            modifier = Modifier.testTag("shape-instrument-module-${backend.moduleId}"),
                             onClick = {
+                                menuExpanded = false
                                 val targetChannel =
                                     if (activeSource is TrackSoundSource.FirmwareModule &&
                                         activeSource.moduleId == backend.moduleId
@@ -920,20 +986,73 @@ private fun ShapeInstrumentSwitcher(
                                 }
                             },
                         )
-                        .semantics { this.selected = isSelected }
-                        .padding(horizontal = Spacing.sm)
-                        .testTag("shape-instrument-module-${backend.moduleId}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = descriptor.shortName,
-                    style = LabelSmall,
-                    color = if (isSelected) colors.amber else colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ShapeModuleTab(
+    backend: SoundModuleBackend,
+    activeSource: TrackSoundSource,
+    selectedTrack: Int,
+    onSelectSource: (TrackSoundSource) -> Unit,
+    onModuleUnavailable: (String) -> Unit,
+) {
+    val colors = SootTheme.colors
+    val descriptor = backend.descriptor()
+    val isSelected =
+        activeSource is TrackSoundSource.FirmwareModule &&
+            activeSource.moduleId == backend.moduleId
+    Box(
+        modifier =
+            Modifier
+                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                .clip(SynthControlShape)
+                .background(if (isSelected) colors.amberSubtle else colors.soot0)
+                .border(
+                    BorderHairline,
+                    if (isSelected) colors.amber else colors.hairlineSubtle,
+                    SynthControlShape,
+                )
+                .selectable(
+                    selected = isSelected,
+                    role = Role.Tab,
+                    onClick = {
+                        val targetChannel =
+                            if (activeSource is TrackSoundSource.FirmwareModule &&
+                                activeSource.moduleId == backend.moduleId
+                            ) {
+                                activeSource.channel
+                            } else {
+                                backend.availableChannel(selectedTrack, excludingTrackIndex = selectedTrack)
+                            }
+                        if (targetChannel != null) {
+                            onSelectSource(
+                                TrackSoundSource.FirmwareModule(
+                                    moduleId = backend.moduleId,
+                                    channel = targetChannel,
+                                ),
+                            )
+                        } else {
+                            onModuleUnavailable(descriptor.displayName)
+                        }
+                    },
+                )
+                .semantics { this.selected = isSelected }
+                .padding(horizontal = Spacing.sm)
+                .testTag("shape-instrument-module-${backend.moduleId}"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = descriptor.shortName,
+            style = LabelSmall,
+            color = if (isSelected) colors.amber else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

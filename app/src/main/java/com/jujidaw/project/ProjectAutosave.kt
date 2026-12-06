@@ -3,6 +3,7 @@ package com.jujidaw.project
 import android.content.Context
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.audio.jiant.JiantNativeBridge
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.engine.LivePatternRecorder
@@ -93,6 +94,10 @@ object ProjectAutosave {
             padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
             moduleChannelStates = TrackInstrumentRegistry.snapshotModuleStates(),
             jiantClockSync = JiantNativeBridge.isClockSyncEnabled(),
+            moduleClockSync =
+                TrackInstrumentRegistry.registeredModules()
+                    .filter { it.fm1Config != null }
+                    .associate { it.moduleId to it.isClockSyncEnabled() },
         )
     }
 
@@ -109,7 +114,11 @@ object ProjectAutosave {
             ) ?: return
         LivePatternRecorder.reset()
         if (SynthEngine.isLoaded) {
-            JiantNativeBridge.setPlay(false)
+            TrackInstrumentRegistry.registeredModules().forEach { backend ->
+                if (backend.fm1Config != null) {
+                    backend.stopPlayback()
+                }
+            }
             tc.arrangement.clips.filterIsInstance<AudioClip>().forEach { oldClip ->
                 SynthEngine.unloadAudioClip(oldClip.id)
             }
@@ -132,13 +141,20 @@ object ProjectAutosave {
             legacyInstruments = project.trackInstruments,
             feluccaStates = project.trackFeluccaStates,
         )
-        // Restore Kotlin UI mirrors & fallback module state first, then overlay the full binary
-        // JIANT firmware snapshot so restoreModuleStates does not overwrite user patterns/patches.
+        // Restore Kotlin UI mirrors & fallback module state first, then overlay each active
+        // FM-1 firmware binary snapshot so restoreModuleStates never overwrites patches/patterns.
         TrackInstrumentRegistry.restoreModuleStates(project.moduleChannelStates)
-        ProjectRepository.readJiantStateFile(projectsBase)?.let { jiantBytes ->
-            JiantNativeBridge.loadBinaryState(jiantBytes)
+        TrackInstrumentRegistry.registeredModules().forEach { backend ->
+            if (backend.fm1Config != null) {
+                ProjectRepository.readModuleStateFile(projectsBase, backend.moduleId)?.let { bytes ->
+                    backend.loadBinaryState(bytes)
+                }
+                val syncEnabled =
+                    project.moduleClockSync[backend.moduleId]
+                        ?: if (backend.moduleId == JiantModuleBackend.MODULE_ID) project.jiantClockSync else false
+                backend.setClockSync(syncEnabled)
+            }
         }
-        JiantNativeBridge.setClockSync(project.jiantClockSync)
         for (clip in project.arrangement.clips) {
             if (clip is AudioClip) {
                 val full = ProjectPathPolicy.audioFile(projectsBase, clip.audioFilePath)
@@ -227,8 +243,12 @@ object ProjectAutosave {
                     TrackSynthSessionStore.clear()
                     MixerSessionStore.set(MixerState())
                     TrackInstrumentRegistry.clear()
-                    JiantNativeBridge.setPlay(false)
-                    JiantNativeBridge.setClockSync(false)
+                    TrackInstrumentRegistry.registeredModules().forEach { backend ->
+                        if (backend.fm1Config != null) {
+                            backend.stopPlayback()
+                            backend.setClockSync(false)
+                        }
+                    }
                     JiantNativeBridge.panicAll()
                     PadFeluccaSessionStore.clear()
                     PadSelectionStore.select(0)

@@ -1,5 +1,6 @@
 package com.jujidaw.project
 
+import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -98,6 +99,21 @@ interface SoundModuleBackend {
         trackIndex: Int,
         channel: Int,
     ): String = "${displayName.uppercase()} CH${channel + 1}"
+
+    val fm1Config: Fm1DeviceConfig?
+        get() = null
+
+    fun saveBinaryState(): ByteArray? = null
+
+    fun loadBinaryState(data: ByteArray): Boolean = false
+
+    fun isClockSyncEnabled(): Boolean = false
+
+    fun setClockSync(enabled: Boolean): Boolean = false
+
+    fun isPlaying(): Boolean = false
+
+    fun stopPlayback() = Unit
 
     fun snapshotChannelStates(): Map<Int, ModuleChannelState> = emptyMap()
 

@@ -1,0 +1,1016 @@
+#include "Fm1ModuleHost.h"
+#include "../SampleBuffer.h"
+#include "../WavWriter.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <thread>
+#include <utility>
+
+namespace jujidaw::fm1 {
+
+Fm1ModuleHost::Fm1ModuleHost(Fm1CoreOps ops, bool eagerBootOnInit) noexcept
+    : ops_(std::move(ops)), eagerBootOnInit_(eagerBootOnInit) {
+    for (auto& ch : trackChannel_) {
+        ch.store(-1, std::memory_order_relaxed);
+    }
+    for (auto& prog : channelPrograms_) {
+        prog.store(-1, std::memory_order_relaxed);
+    }
+    for (auto& pack : pendingProgramPack_) {
+        pack.store(0u, std::memory_order_relaxed);
+    }
+    for (auto& seq : nextProgramSeq_) {
+        seq.store(0u, std::memory_order_relaxed);
+    }
+    lastChannelEng_.fill(-1);
+    lastChannelPreset_.fill(-1);
+}
+
+void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
+    if (ops_.booted != nullptr && ops_.booted() == 0 && ops_.boot != nullptr) {
+        ops_.boot(1u, 1);
+    }
+    if (ops_.configureHost != nullptr) {
+        ops_.configureHost();
+    }
+    const double nativeRate =
+        (std::isfinite(ops_.nativeSampleRate) && ops_.nativeSampleRate > 0.0)
+            ? ops_.nativeSampleRate
+            : 44100.0;
+    const double safeRate =
+        (std::isfinite(hostSampleRate) && hostSampleRate > 0.0) ? hostSampleRate : 48000.0;
+    hostSampleRate_.store(safeRate, std::memory_order_release);
+    rateAdapter_.init(nativeRate, safeRate);
+
+    if (cachedPresets_.empty() && ops_.presetCount != nullptr && ops_.presetInfo != nullptr) {
+        const uint32_t count = ops_.presetCount();
+        cachedPresets_.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            char nameBuf[64]{};
+            char engBuf[32]{};
+            if (ops_.presetInfo(i, nameBuf, sizeof(nameBuf), engBuf, sizeof(engBuf)) != 0) {
+                cachedPresets_.push_back(PresetEntry{nameBuf, engBuf});
+            }
+        }
+    }
+
+    if (cachedGenres_.empty() && ops_.genreCount != nullptr && ops_.genreName != nullptr) {
+        const uint32_t genres = ops_.genreCount();
+        cachedGenres_.reserve(genres);
+        for (uint32_t i = 0; i < genres; ++i) {
+            const char* name = ops_.genreName(i);
+            cachedGenres_.emplace_back(name != nullptr ? name : "");
+        }
+    }
+
+    if (stateBuf_.empty() && ops_.stateMax != nullptr) {
+        const size_t maxBytes = ops_.stateMax();
+        stateBuf_.resize(maxBytes > 0u ? maxBytes : 262144u);
+    }
+
+    midiRing_.drainDiscard();
+    {
+        std::lock_guard<std::mutex> panelLock(panelMutex_);
+        PanelCommand discarded{};
+        while (panelRing_.pop(discarded)) {
+        }
+    }
+    panicPending_.store(false, std::memory_order_release);
+    stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
+    prevTransportPlaying_ = false;
+    prevClockSyncEnabled_ = clockSyncEnabled_.load(std::memory_order_acquire);
+    if (ops_.setClockExternal != nullptr) {
+        ops_.setClockExternal(prevClockSyncEnabled_ ? 1 : 0);
+    }
+    clockPhaseSamples_ = 0.0;
+    for (auto& pack : pendingProgramPack_) {
+        pack.store(0u, std::memory_order_release);
+    }
+    pendingSelectTrackPack_.store(0u, std::memory_order_release);
+    selectedTrack_.store(0, std::memory_order_release);
+    lastChannelEng_.fill(-1);
+    lastChannelPreset_.fill(-1);
+    lastScreenDraws_ = 0;
+    screenGeneration_.store(0, std::memory_order_release);
+    // Snapshot initial OLED/telemetry state BEFORE publishing booted_=true so an already-running
+    // audio thread never races concurrently on screenBuffers_ / telemetry state during lazy boot.
+    publishTelemetryAndScreenLockedOnAudio();
+    booted_.store(true, std::memory_order_release);
+}
+
+void Fm1ModuleHost::init(double hostSampleRate) {
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    std::lock_guard<std::mutex> stateLock(stateOpMutex_);
+    const double nativeRate =
+        (std::isfinite(ops_.nativeSampleRate) && ops_.nativeSampleRate > 0.0)
+            ? ops_.nativeSampleRate
+            : 44100.0;
+    const double safeRate =
+        (std::isfinite(hostSampleRate) && hostSampleRate > 0.0) ? hostSampleRate : 48000.0;
+    hostSampleRate_.store(safeRate, std::memory_order_release);
+    rateAdapter_.init(nativeRate, safeRate);
+
+    if (eagerBootOnInit_ || booted_.load(std::memory_order_acquire)) {
+        bootCoreLocked(safeRate);
+    }
+}
+
+bool Fm1ModuleHost::ensureBooted() {
+    if (booted_.load(std::memory_order_acquire)) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    std::lock_guard<std::mutex> stateLock(stateOpMutex_);
+    if (!booted_.load(std::memory_order_acquire)) {
+        bootCoreLocked(hostSampleRate_.load(std::memory_order_acquire));
+    }
+    return booted_.load(std::memory_order_acquire);
+}
+
+bool Fm1ModuleHost::servicePendingStateRequestOnAudio() noexcept {
+    int saveReq = static_cast<int>(StateReq::SavePending);
+    if (stateReq_.compare_exchange_strong(
+            saveReq, static_cast<int>(StateReq::InFlight), std::memory_order_acq_rel)) {
+        const size_t n =
+            (ops_.stateSave != nullptr && !stateBuf_.empty())
+                ? ops_.stateSave(stateBuf_.data(), stateBuf_.size())
+                : 0u;
+        stateLen_.store(n, std::memory_order_release);
+        stateResult_.store((n > 0u && n <= stateBuf_.size()) ? 0 : -1, std::memory_order_release);
+        stateReq_.store(static_cast<int>(StateReq::Done), std::memory_order_release);
+        return false;
+    }
+    int loadReq = static_cast<int>(StateReq::LoadPending);
+    if (stateReq_.compare_exchange_strong(
+            loadReq, static_cast<int>(StateReq::InFlight), std::memory_order_acq_rel)) {
+        const size_t len = stateLen_.load(std::memory_order_acquire);
+        const int rc =
+            (ops_.stateLoad != nullptr && len > 0u && len <= stateBuf_.size())
+                ? ops_.stateLoad(stateBuf_.data(), len)
+                : -1;
+        if (rc == 0) {
+            if (ops_.configureHost != nullptr) {
+                ops_.configureHost();
+            }
+            if (ops_.setClockExternal != nullptr) {
+                ops_.setClockExternal(clockSyncEnabled_.load(std::memory_order_acquire) ? 1 : 0);
+            }
+        }
+        stateResult_.store(rc, std::memory_order_release);
+        stateReq_.store(static_cast<int>(StateReq::Done), std::memory_order_release);
+        return rc == 0;
+    }
+    return false;
+}
+
+void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
+    if (ops_.ledButtons != nullptr) {
+        ledButtons_.store(ops_.ledButtons(), std::memory_order_release);
+    }
+    if (ops_.ledKeys != nullptr) {
+        ledKeys_.store(ops_.ledKeys(), std::memory_order_release);
+    }
+    if (ops_.isPlaying != nullptr) {
+        playing_.store(ops_.isPlaying() != 0, std::memory_order_release);
+    }
+    if (ops_.bpm != nullptr) {
+        bpm_.store(ops_.bpm(), std::memory_order_release);
+    }
+    if (ops_.voicesSounding != nullptr) {
+        voicesSounding_.store(ops_.voicesSounding(), std::memory_order_release);
+    }
+    if (ops_.selectedTrack != nullptr) {
+        selectedTrack_.store(ops_.selectedTrack(), std::memory_order_release);
+    }
+    const int chCount = channelCount();
+    if (ops_.channelEngPreset != nullptr && ops_.channelProgram != nullptr) {
+        for (int ch = 0; ch < chCount; ++ch) {
+            int eng = -1;
+            int pr = -1;
+            if (ops_.channelEngPreset(static_cast<uint32_t>(ch), &eng, &pr) != 0 &&
+                (eng != lastChannelEng_[static_cast<size_t>(ch)] ||
+                 pr != lastChannelPreset_[static_cast<size_t>(ch)])) {
+                lastChannelEng_[static_cast<size_t>(ch)] = eng;
+                lastChannelPreset_[static_cast<size_t>(ch)] = pr;
+                channelPrograms_[static_cast<size_t>(ch)].store(
+                    ops_.channelProgram(static_cast<uint32_t>(ch)),
+                    std::memory_order_release);
+            }
+        }
+    }
+
+    if (screenActive_.load(std::memory_order_acquire) &&
+        ops_.screenDraws != nullptr && ops_.screen != nullptr) {
+        const uint32_t draws = ops_.screenDraws();
+        const uint32_t curGen = screenGeneration_.load(std::memory_order_relaxed);
+        if (draws != lastScreenDraws_ || curGen == 0u) {
+            const uint16_t* src = ops_.screen();
+            if (src != nullptr) {
+                const int readSlot = screenReadSlot_.load(std::memory_order_relaxed);
+                const int writeSlot = (readSlot + 1) % 3;
+                std::memcpy(
+                    screenBuffers_[static_cast<size_t>(writeSlot)].data(),
+                    src,
+                    static_cast<size_t>(kScreenPixels) * sizeof(uint16_t));
+                lastScreenDraws_ = draws;
+                screenReadSlot_.store(writeSlot, std::memory_order_release);
+                screenGeneration_.fetch_add(1u, std::memory_order_release);
+            }
+        }
+    }
+}
+
+void Fm1ModuleHost::prepareForBlock() noexcept {
+    if (!booted_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const int chCount = channelCount();
+    std::array<uint64_t, kMaxChannelsCap> snapPacks{};
+    for (int ch = 0; ch < chCount; ++ch) {
+        snapPacks[static_cast<size_t>(ch)] =
+            pendingProgramPack_[static_cast<size_t>(ch)].load(std::memory_order_acquire);
+    }
+    const uint64_t snapSelPack = pendingSelectTrackPack_.load(std::memory_order_acquire);
+
+    PanelCommand cmd{};
+    while (panelRing_.pop(cmd)) {
+        switch (cmd.type) {
+            case PanelCommand::Type::SetButtons:
+                if (ops_.setButtons != nullptr) {
+                    ops_.setButtons(cmd.u0);
+                }
+                break;
+            case PanelCommand::Type::SetKeys:
+                if (ops_.setKeys != nullptr) {
+                    ops_.setKeys(cmd.u0);
+                }
+                break;
+            case PanelCommand::Type::TurnEncoder:
+                if (ops_.turnEncoder != nullptr && cmd.i0 >= 0 && cmd.i0 < ops_.encoderCount) {
+                    ops_.turnEncoder(cmd.i0, cmd.i1);
+                }
+                break;
+            case PanelCommand::Type::SetMaster:
+                if (ops_.setMaster != nullptr) {
+                    ops_.setMaster(static_cast<uint32_t>(std::clamp(cmd.i0, 0, 1023)));
+                }
+                break;
+            case PanelCommand::Type::SetPlay:
+                if (ops_.setPlay != nullptr) {
+                    ops_.setPlay(cmd.i0 != 0 ? 1 : 0);
+                }
+                break;
+            case PanelCommand::Type::SetClockExternal:
+                if (ops_.setClockExternal != nullptr) {
+                    ops_.setClockExternal(cmd.i0 != 0 ? 1 : 0);
+                }
+                break;
+            case PanelCommand::Type::Generate:
+                if (ops_.generate != nullptr) {
+                    ops_.generate(
+                        static_cast<uint32_t>(std::max(0, cmd.i0)),
+                        static_cast<uint32_t>(std::clamp(cmd.i1, 0, 9999)),
+                        static_cast<uint32_t>(std::clamp(cmd.i2, 0, 100)),
+                        static_cast<uint32_t>(std::clamp(cmd.i3, 0, 2)));
+                }
+                break;
+            case PanelCommand::Type::SelectSong:
+                if (ops_.selectSong != nullptr) {
+                    ops_.selectSong(static_cast<uint32_t>(std::max(0, cmd.i0)));
+                }
+                break;
+            case PanelCommand::Type::SelectTrack:
+                if (ops_.selectTrack != nullptr) {
+                    ops_.selectTrack(static_cast<uint32_t>(std::max(0, cmd.i0)));
+                }
+                break;
+            case PanelCommand::Type::ResetChannelDefault:
+                if (ops_.resetChannelDefault != nullptr) {
+                    ops_.resetChannelDefault(static_cast<uint32_t>(std::max(0, cmd.i0)));
+                }
+                break;
+        }
+    }
+
+    jujidaw::modules::MidiPacket pkt{};
+    while (midiRing_.pop(pkt)) {
+        if (ops_.dispatchMidiNow != nullptr) {
+            ops_.dispatchMidiNow(pkt.status, pkt.d1, pkt.d2);
+        }
+    }
+    if (panicPending_.exchange(false, std::memory_order_acq_rel)) {
+        if (ops_.allNotesOff != nullptr) {
+            ops_.allNotesOff();
+        }
+    }
+
+    // Service SavePending / LoadPending AFTER draining panelRing_ and midiRing_ so
+    // pre-load commands cannot overwrite a restored binary snapshot, and pre-save
+    // commands are captured cleanly.
+    const bool loadedBinary = servicePendingStateRequestOnAudio();
+
+    publishTelemetryAndScreenLockedOnAudio();
+
+    for (int ch = 0; ch < chCount; ++ch) {
+        if (loadedBinary) {
+            pendingProgramPack_[static_cast<size_t>(ch)].store(0u, std::memory_order_release);
+        } else {
+            uint64_t expected = snapPacks[static_cast<size_t>(ch)];
+            if (expected != 0u) {
+                pendingProgramPack_[static_cast<size_t>(ch)].compare_exchange_strong(
+                    expected, 0u, std::memory_order_acq_rel);
+            }
+        }
+    }
+    if (loadedBinary) {
+        pendingSelectTrackPack_.store(0u, std::memory_order_release);
+    } else if (snapSelPack != 0u) {
+        uint64_t expectedSel = snapSelPack;
+        pendingSelectTrackPack_.compare_exchange_strong(
+            expectedSel, 0u, std::memory_order_acq_rel);
+    }
+}
+
+void Fm1ModuleHost::onTransportClock(
+    bool playing, float bpm, int numFrames, double sampleRate) noexcept {
+    if (!booted_.load(std::memory_order_acquire) || ops_.enqueueClockMidi == nullptr) {
+        return;
+    }
+    const bool syncEnabled = clockSyncEnabled_.load(std::memory_order_acquire);
+    if (!syncEnabled || attachedCount_.load(std::memory_order_acquire) <= 0) {
+        if (prevTransportPlaying_) {
+            ops_.enqueueClockMidi(0xFCu, 0u, 0u);
+            prevTransportPlaying_ = false;
+            clockPhaseSamples_ = 0.0;
+        }
+        prevClockSyncEnabled_ = false;
+        return;
+    }
+
+    if (!prevClockSyncEnabled_) {
+        prevClockSyncEnabled_ = true;
+        if (!playing) {
+            ops_.enqueueClockMidi(0xFCu, 0u, 0u);
+            if (ops_.isPlaying != nullptr && ops_.isPlaying() != 0 && ops_.setPlay != nullptr) {
+                ops_.setPlay(0);
+            }
+            prevTransportPlaying_ = false;
+            clockPhaseSamples_ = 0.0;
+            return;
+        }
+    }
+
+    if (playing && !prevTransportPlaying_) {
+        ops_.enqueueClockMidi(0xFAu, 0u, 0u);  // MIDI Clock Start
+        ops_.enqueueClockMidi(0xF8u, 0u, 0u);  // Downbeat clock pulse
+        clockPhaseSamples_ = 0.0;
+        prevTransportPlaying_ = true;
+    }
+
+    if (playing && numFrames > 0) {
+        const double safeRate =
+            (std::isfinite(sampleRate) && sampleRate > 0.0) ? sampleRate : 48000.0;
+        const double safeBpm =
+            (std::isfinite(bpm) && bpm > 0.0f) ? std::clamp(static_cast<double>(bpm), 20.0, 300.0) : 120.0;
+        const double samplesPerPulse = (safeRate * 60.0) / (safeBpm * 24.0);
+        clockPhaseSamples_ += static_cast<double>(numFrames);
+        int pulses = 0;
+        while (clockPhaseSamples_ >= samplesPerPulse && pulses < 16) {
+            clockPhaseSamples_ -= samplesPerPulse;
+            ops_.enqueueClockMidi(0xF8u, 0u, 0u);
+            ++pulses;
+        }
+    } else if (!playing && prevTransportPlaying_) {
+        ops_.enqueueClockMidi(0xFCu, 0u, 0u);  // MIDI Clock Stop
+        prevTransportPlaying_ = false;
+        clockPhaseSamples_ = 0.0;
+    }
+}
+
+bool Fm1ModuleHost::needsProcessing() const noexcept {
+    return booted_.load(std::memory_order_acquire) &&
+           attachedCount_.load(std::memory_order_acquire) > 0;
+}
+
+bool Fm1ModuleHost::handlesTrack(int trackIndex) const noexcept {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks) {
+        return false;
+    }
+    return trackChannel_[trackIndex].load(std::memory_order_acquire) >= 0;
+}
+
+void Fm1ModuleHost::onMidiFromAudioThread(
+    int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept {
+    if (!booted_.load(std::memory_order_acquire) || ops_.dispatchMidiNow == nullptr) {
+        return;
+    }
+    if (trackIndex < 0 || trackIndex >= kMaxTracks) {
+        return;
+    }
+    const int ch = trackChannel_[trackIndex].load(std::memory_order_acquire);
+    if (ch < 0 || ch >= channelCount()) {
+        return;
+    }
+    const uint8_t msgType = static_cast<uint8_t>(status & 0xF0u);
+    if (msgType < 0x80u || msgType > 0xE0u) {
+        return;
+    }
+    const uint8_t routedStatus = static_cast<uint8_t>(msgType | static_cast<uint8_t>(ch & 0x0Fu));
+    ops_.dispatchMidiNow(
+        routedStatus,
+        static_cast<uint8_t>(d1 & 0x7Fu),
+        static_cast<uint8_t>(d2 & 0x7Fu));
+}
+
+void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
+    if (!outputs || trackCount <= 0 || !booted_.load(std::memory_order_acquire) ||
+        ops_.render == nullptr) {
+        return;
+    }
+    const int limit = std::min(trackCount, kMaxTracks);
+    int primaryTrack = -1;
+    for (int t = 0; t < limit; ++t) {
+        if (trackChannel_[t].load(std::memory_order_acquire) >= 0) {
+            primaryTrack = t;
+            break;
+        }
+    }
+    if (primaryTrack < 0) {
+        return;
+    }
+
+    const float sample = rateAdapter_.nextSample([this](float* dst, int frames) {
+        ops_.render(renderL_.data(), renderR_.data(), static_cast<uint32_t>(frames));
+        for (int i = 0; i < frames; ++i) {
+            const float mono = kOutputGain * (renderL_[i] + renderR_[i]);
+            dst[i] = std::isfinite(mono) ? mono : 0.0f;
+        }
+        publishTelemetryAndScreenLockedOnAudio();
+    });
+    outputs[primaryTrack] += sample;
+
+    if (resampleActive_.load(std::memory_order_seq_cst)) {
+        audioInResample_.store(true, std::memory_order_seq_cst);
+        if (resampleActive_.load(std::memory_order_seq_cst)) {
+            const int w = resampleWrittenFrames_.load(std::memory_order_relaxed);
+            const int cap = resampleTargetFrames_.load(std::memory_order_relaxed);
+            if (w < cap && w < static_cast<int>(resampleBuf_.size())) {
+                resampleBuf_[static_cast<size_t>(w)] = sample;
+                const int next = w + 1;
+                resampleWrittenFrames_.store(next, std::memory_order_release);
+                if (next >= cap) {
+                    resampleActive_.store(false, std::memory_order_seq_cst);
+                }
+            } else {
+                resampleActive_.store(false, std::memory_order_seq_cst);
+            }
+        }
+        audioInResample_.store(false, std::memory_order_seq_cst);
+    }
+}
+
+void Fm1ModuleHost::requestPanic() noexcept {
+    panicPending_.store(true, std::memory_order_release);
+}
+
+bool Fm1ModuleHost::attachTrack(int trackIndex, int channel) {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks || channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    if (!ensureBooted()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t != trackIndex && trackChannel_[t].load(std::memory_order_relaxed) == channel) {
+            return false;
+        }
+    }
+    const int prevCh = trackChannel_[trackIndex].load(std::memory_order_relaxed);
+    if (prevCh == channel) {
+        return true;
+    }
+    if (prevCh >= 0 && prevCh < channelCount()) {
+        midiRing_.push(jujidaw::modules::MidiPacket::cc(prevCh, 123, 0, trackIndex));
+    }
+    trackChannel_[trackIndex].store(channel, std::memory_order_release);
+
+    int active = 0;
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (trackChannel_[t].load(std::memory_order_relaxed) >= 0) {
+            ++active;
+        }
+    }
+    attachedCount_.store(active, std::memory_order_release);
+    return true;
+}
+
+void Fm1ModuleHost::detachTrack(int trackIndex) {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks) {
+        return;
+    }
+    bool lastDetached = false;
+    {
+        std::lock_guard<std::mutex> lock(producerMutex_);
+        const int prevCh = trackChannel_[trackIndex].load(std::memory_order_relaxed);
+        if (prevCh < 0) {
+            return;
+        }
+        if (prevCh < channelCount()) {
+            midiRing_.push(jujidaw::modules::MidiPacket::cc(prevCh, 123, 0, trackIndex));
+        }
+        trackChannel_[trackIndex].store(-1, std::memory_order_release);
+
+        int active = 0;
+        for (int t = 0; t < kMaxTracks; ++t) {
+            if (trackChannel_[t].load(std::memory_order_relaxed) >= 0) {
+                ++active;
+            }
+        }
+        attachedCount_.store(active, std::memory_order_release);
+        lastDetached = (active == 0);
+    }
+    if (lastDetached && booted_.load(std::memory_order_acquire)) {
+        enqueuePlay(false);
+    }
+}
+
+int Fm1ModuleHost::channelForTrack(int trackIndex) const noexcept {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks) {
+        return -1;
+    }
+    return trackChannel_[trackIndex].load(std::memory_order_acquire);
+}
+
+bool Fm1ModuleHost::isChannelOccupied(int channel, int excludingTrackIndex) const noexcept {
+    if (channel < 0 || channel >= channelCount()) {
+        return true;
+    }
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (t != excludingTrackIndex && trackChannel_[t].load(std::memory_order_acquire) == channel) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Fm1ModuleHost::enqueueMidi(uint8_t status, uint8_t d1, uint8_t d2) {
+    const uint8_t msgType = static_cast<uint8_t>(status & 0xF0u);
+    const int ch = static_cast<int>(status & 0x0Fu);
+    if (msgType < 0x80u || msgType > 0xE0u || ch < 0 || ch >= kMaxChannelsCap) {
+        return false;
+    }
+    return midiRing_.push(jujidaw::modules::MidiPacket{
+        status,
+        static_cast<uint8_t>(d1 & 0x7Fu),
+        static_cast<uint8_t>(d2 & 0x7Fu),
+        -1,
+    });
+}
+
+bool Fm1ModuleHost::enqueueNoteOn(int channel, int note, int velocity) {
+    if (channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    return midiRing_.push(jujidaw::modules::MidiPacket::noteOn(channel, note, velocity));
+}
+
+bool Fm1ModuleHost::enqueueNoteOff(int channel, int note) {
+    if (channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    return midiRing_.push(jujidaw::modules::MidiPacket::noteOff(channel, note));
+}
+
+bool Fm1ModuleHost::enqueueControlChange(int channel, int ccNumber, int value7Bit) {
+    if (channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    return midiRing_.push(jujidaw::modules::MidiPacket::cc(channel, ccNumber, value7Bit));
+}
+
+bool Fm1ModuleHost::enqueuePitchBend(int channel, float valueMinus1To1) {
+    if (channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    const float clamped = std::clamp(valueMinus1To1, -1.0f, 1.0f);
+    const float scale = (clamped >= 0.0f) ? 8191.0f : 8192.0f;
+    const int bend14 = std::clamp(8192 + static_cast<int>(std::lround(clamped * scale)), 0, 16383);
+    return midiRing_.push(jujidaw::modules::MidiPacket::pitchBend(channel, bend14));
+}
+
+bool Fm1ModuleHost::enqueueProgramChange(int channel, int program) {
+    if (channel < 0 || channel >= channelCount() || program < 0 || program > 127) {
+        return false;
+    }
+    const bool pushed = midiRing_.push(jujidaw::modules::MidiPacket::programChange(channel, program));
+    if (pushed) {
+        const uint32_t seq =
+            nextProgramSeq_[static_cast<size_t>(channel)].fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        const uint32_t nonZeroSeq = (seq == 0u) ? 1u : seq;
+        const uint64_t pack =
+            (static_cast<uint64_t>(nonZeroSeq) << 32) | static_cast<uint32_t>(program & 0x7F);
+        pendingProgramPack_[static_cast<size_t>(channel)].store(pack, std::memory_order_release);
+    }
+    return pushed;
+}
+
+bool Fm1ModuleHost::enqueueChannelAllNotesOff(int channel) {
+    if (channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    const bool s0 = midiRing_.push(jujidaw::modules::MidiPacket::allSoundOff(channel));
+    const bool s1 = midiRing_.push(jujidaw::modules::MidiPacket::cc(channel, 123, 0));
+    return s0 && s1;
+}
+
+bool Fm1ModuleHost::enqueueButtons(uint32_t heldMask) {
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SetButtons;
+    cmd.u0 = heldMask;
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueKeys(uint32_t heldMask) {
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SetKeys;
+    const int keys = std::clamp(ops_.keyCount, 1, 31);
+    cmd.u0 = heldMask & ((1u << keys) - 1u);
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueEncoder(int role, int steps) {
+    if (role < 0 || role >= ops_.encoderCount) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::TurnEncoder;
+    cmd.i0 = role;
+    cmd.i1 = std::clamp(steps, -16, 16);
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueMaster(int level) {
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SetMaster;
+    cmd.i0 = std::clamp(level, 0, 1023);
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueuePlay(bool on) {
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SetPlay;
+    cmd.i0 = on ? 1 : 0;
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueClockExternal(bool on) {
+    clockSyncEnabled_.store(on, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SetClockExternal;
+    cmd.i0 = on ? 1 : 0;
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueGenerate(int genre, int seed, int energy, int form) {
+    if (ops_.generate == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::Generate;
+    cmd.i0 = std::max(0, genre);
+    cmd.i1 = std::clamp(seed, 0, 9999);
+    cmd.i2 = std::clamp(energy, 0, 100);
+    cmd.i3 = std::clamp(form, 0, 2);
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueSelectSong(int songIndex) {
+    if (songIndex < 0 || ops_.selectSong == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SelectSong;
+    cmd.i0 = songIndex;
+    return panelRing_.push(cmd);
+}
+
+bool Fm1ModuleHost::enqueueSelectTrack(int channel) {
+    if (channel < 0 || channel >= channelCount()) {
+        return false;
+    }
+    if (ops_.selectTrack == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::SelectTrack;
+    cmd.i0 = channel;
+    const bool pushed = panelRing_.push(cmd);
+    if (pushed) {
+        const uint32_t seq =
+            nextSelectTrackSeq_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+        const uint32_t nonZeroSeq = (seq == 0u) ? 1u : seq;
+        const uint64_t pack =
+            (static_cast<uint64_t>(nonZeroSeq) << 32) | static_cast<uint32_t>(channel & 0xFF);
+        pendingSelectTrackPack_.store(pack, std::memory_order_release);
+    }
+    return pushed;
+}
+
+bool Fm1ModuleHost::enqueueResetChannelDefault(int channel) {
+    if (channel < 0 || channel >= channelCount() || ops_.resetChannelDefault == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(panelMutex_);
+    PanelCommand cmd{};
+    cmd.type = PanelCommand::Type::ResetChannelDefault;
+    cmd.i0 = channel;
+    const bool pushed = panelRing_.push(cmd);
+    if (pushed) {
+        pendingProgramPack_[static_cast<size_t>(channel)].store(0u, std::memory_order_release);
+    }
+    return pushed;
+}
+
+int Fm1ModuleHost::channelProgram(int channel) const noexcept {
+    if (channel < 0 || channel >= channelCount()) {
+        return -1;
+    }
+    const uint64_t pending =
+        pendingProgramPack_[static_cast<size_t>(channel)].load(std::memory_order_acquire);
+    if (pending != 0u) {
+        return static_cast<int>(pending & 0x7Fu);
+    }
+    return channelPrograms_[static_cast<size_t>(channel)].load(std::memory_order_acquire);
+}
+
+int Fm1ModuleHost::selectedTrack() const noexcept {
+    const uint64_t pending = pendingSelectTrackPack_.load(std::memory_order_acquire);
+    if (pending != 0u) {
+        return static_cast<int>(pending & 0xFFu);
+    }
+    return selectedTrack_.load(std::memory_order_acquire);
+}
+
+void Fm1ModuleHost::setScreenActive(bool active) noexcept {
+    screenActive_.store(active, std::memory_order_release);
+}
+
+uint32_t Fm1ModuleHost::copyScreenArgb(
+    uint32_t* outArgb, int maxPixels, uint32_t lastGeneration) const noexcept {
+    if (!outArgb || maxPixels < kScreenPixels || !booted_.load(std::memory_order_acquire)) {
+        return 0u;
+    }
+    const bool bigEndian = ops_.rgb565BigEndian;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t gen1 = screenGeneration_.load(std::memory_order_acquire);
+        if (gen1 == 0u || gen1 == lastGeneration) {
+            return 0u;
+        }
+        const int slot = screenReadSlot_.load(std::memory_order_acquire);
+        if (slot < 0 || slot >= 3) {
+            return 0u;
+        }
+        const auto& frame = screenBuffers_[static_cast<size_t>(slot)];
+        for (int i = 0; i < kScreenPixels; ++i) {
+            const uint16_t raw = frame[static_cast<size_t>(i)];
+            const uint16_t rgb565 =
+                bigEndian ? static_cast<uint16_t>((raw >> 8) | (raw << 8)) : raw;
+            const uint32_t r5 = (rgb565 >> 11) & 0x1Fu;
+            const uint32_t g6 = (rgb565 >> 5) & 0x3Fu;
+            const uint32_t b5 = rgb565 & 0x1Fu;
+            const uint32_t r = (r5 << 3) | (r5 >> 2);
+            const uint32_t g = (g6 << 2) | (g6 >> 4);
+            const uint32_t b = (b5 << 3) | (b5 >> 2);
+            outArgb[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
+        const uint32_t gen2 = screenGeneration_.load(std::memory_order_acquire);
+        if (gen2 == gen1) {
+            return gen1;
+        }
+    }
+    return 0u;
+}
+
+bool Fm1ModuleHost::saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback) {
+    if (!ensureBooted()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(stateOpMutex_);
+    if (stateBuf_.empty() || ops_.stateSave == nullptr) {
+        return false;
+    }
+
+    if (allowDirectFallback) {
+        const size_t n = ops_.stateSave(stateBuf_.data(), stateBuf_.size());
+        if (n == 0u || n > stateBuf_.size()) {
+            return false;
+        }
+        out.assign(stateBuf_.begin(), stateBuf_.begin() + static_cast<std::ptrdiff_t>(n));
+        return true;
+    }
+
+    stateLen_.store(0, std::memory_order_release);
+    stateResult_.store(-1, std::memory_order_release);
+    stateReq_.store(static_cast<int>(StateReq::SavePending), std::memory_order_release);
+
+    for (int i = 0; i < 125; ++i) {
+        if (stateReq_.load(std::memory_order_acquire) == static_cast<int>(StateReq::Done)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    int expected = static_cast<int>(StateReq::SavePending);
+    if (stateReq_.compare_exchange_strong(
+            expected, static_cast<int>(StateReq::Idle), std::memory_order_acq_rel)) {
+        return false;
+    }
+    while (stateReq_.load(std::memory_order_acquire) != static_cast<int>(StateReq::Done)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    const int rc = stateResult_.load(std::memory_order_acquire);
+    const size_t len = stateLen_.load(std::memory_order_acquire);
+    bool ok = (rc == 0 && len > 0u && len <= stateBuf_.size());
+    if (ok) {
+        out.assign(stateBuf_.begin(), stateBuf_.begin() + static_cast<std::ptrdiff_t>(len));
+    }
+    stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
+    return ok;
+}
+
+bool Fm1ModuleHost::loadBinaryState(
+    const uint8_t* data, size_t len, bool allowDirectFallback) {
+    if (data == nullptr || len == 0u || !ensureBooted()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(stateOpMutex_);
+    if (len > stateBuf_.size() || ops_.stateLoad == nullptr) {
+        return false;
+    }
+
+    std::memcpy(stateBuf_.data(), data, len);
+
+    if (allowDirectFallback) {
+        {
+            std::lock_guard<std::mutex> panelLock(panelMutex_);
+            PanelCommand stalePanel{};
+            while (panelRing_.pop(stalePanel)) {}
+        }
+        jujidaw::modules::MidiPacket staleMidi{};
+        while (midiRing_.pop(staleMidi)) {}
+
+        const int rc = ops_.stateLoad(stateBuf_.data(), len);
+        if (rc == 0) {
+            for (auto& pack : pendingProgramPack_) {
+                pack.store(0u, std::memory_order_release);
+            }
+            pendingSelectTrackPack_.store(0u, std::memory_order_release);
+            if (ops_.configureHost != nullptr) {
+                ops_.configureHost();
+            }
+            if (ops_.setClockExternal != nullptr) {
+                ops_.setClockExternal(clockSyncEnabled_.load(std::memory_order_acquire) ? 1 : 0);
+            }
+            publishTelemetryAndScreenLockedOnAudio();
+        }
+        return rc == 0;
+    }
+
+    stateLen_.store(len, std::memory_order_release);
+    stateResult_.store(-1, std::memory_order_release);
+    stateReq_.store(static_cast<int>(StateReq::LoadPending), std::memory_order_release);
+
+    for (int i = 0; i < 125; ++i) {
+        if (stateReq_.load(std::memory_order_acquire) == static_cast<int>(StateReq::Done)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    int expected = static_cast<int>(StateReq::LoadPending);
+    if (stateReq_.compare_exchange_strong(
+            expected, static_cast<int>(StateReq::Idle), std::memory_order_acq_rel)) {
+        return false;
+    }
+    while (stateReq_.load(std::memory_order_acquire) != static_cast<int>(StateReq::Done)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    const int rc = stateResult_.load(std::memory_order_acquire);
+    stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
+    return rc == 0;
+}
+
+bool Fm1ModuleHost::waitResampleQuiescent() const noexcept {
+    for (int i = 0; i < 2000; ++i) {
+        if (!audioInResample_.load(std::memory_order_seq_cst)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    return !audioInResample_.load(std::memory_order_seq_cst);
+}
+
+bool Fm1ModuleHost::startResample(int targetFrames) {
+    std::lock_guard<std::mutex> lock(resampleMutex_);
+    if (!booted_.load(std::memory_order_acquire) || targetFrames <= 0) {
+        return false;
+    }
+    resampleActive_.store(false, std::memory_order_seq_cst);
+    if (!waitResampleQuiescent()) {
+        return false;
+    }
+
+    const int rate = std::max(8000, static_cast<int>(std::lround(hostSampleRate_.load(std::memory_order_acquire))));
+    const int maxFrames = rate * kMaxResampleSeconds;
+    const int clampedFrames = std::clamp(targetFrames, 1, maxFrames);
+    resampleBuf_.assign(static_cast<size_t>(clampedFrames), 0.0f);
+    resampleWrittenFrames_.store(0, std::memory_order_release);
+    resampleTargetFrames_.store(clampedFrames, std::memory_order_release);
+    resampleActive_.store(true, std::memory_order_seq_cst);
+    return true;
+}
+
+void Fm1ModuleHost::stopResample() {
+    resampleActive_.store(false, std::memory_order_seq_cst);
+}
+
+bool Fm1ModuleHost::finishResampleToWav(const std::string& wavPath) {
+    std::lock_guard<std::mutex> lock(resampleMutex_);
+    resampleActive_.store(false, std::memory_order_seq_cst);
+    if (!waitResampleQuiescent()) {
+        return false;
+    }
+
+    const int written =
+        std::min(resampleWrittenFrames_.load(std::memory_order_acquire), static_cast<int>(resampleBuf_.size()));
+    if (written <= 0 || wavPath.empty()) {
+        return false;
+    }
+    const int rate = std::max(8000, static_cast<int>(std::lround(hostSampleRate_.load(std::memory_order_acquire))));
+    std::vector<float> pcm(
+        resampleBuf_.begin(),
+        resampleBuf_.begin() + static_cast<std::ptrdiff_t>(written));
+    SampleBuffer buffer(std::move(pcm), rate, 1);
+    return WavWriter::write(buffer, wavPath.c_str());
+}
+
+const char* Fm1ModuleHost::firmwareVersion() const noexcept {
+    return ops_.version != nullptr ? ops_.version() : ops_.moduleId;
+}
+
+int Fm1ModuleHost::presetCount() {
+    if (!ensureBooted()) return 0;
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    return static_cast<int>(cachedPresets_.size());
+}
+
+std::string Fm1ModuleHost::presetName(int index) {
+    if (!ensureBooted()) return {};
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    if (index < 0 || index >= static_cast<int>(cachedPresets_.size())) {
+        return {};
+    }
+    return cachedPresets_[static_cast<size_t>(index)].name;
+}
+
+std::string Fm1ModuleHost::presetEngineName(int index) {
+    if (!ensureBooted()) return {};
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    if (index < 0 || index >= static_cast<int>(cachedPresets_.size())) {
+        return {};
+    }
+    return cachedPresets_[static_cast<size_t>(index)].engine;
+}
+
+int Fm1ModuleHost::genreCount() {
+    if (!ensureBooted()) return 0;
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    return static_cast<int>(cachedGenres_.size());
+}
+
+std::string Fm1ModuleHost::genreName(int index) {
+    if (!ensureBooted()) return {};
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    if (index < 0 || index >= static_cast<int>(cachedGenres_.size())) {
+        return {};
+    }
+    return cachedGenres_[static_cast<size_t>(index)];
+}
+
+}  // namespace jujidaw::fm1

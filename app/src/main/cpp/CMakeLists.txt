@@ -80,6 +80,8 @@ set(SOURCES
     JniBridge.cpp
     felucca/FeluccaSynthHost.cpp
     felucca/FeluccaJni.cpp
+    fm1/Fm1ModuleHost.cpp
+    fm1/Fm1Jni.cpp
     jiant/JiantModuleHost.cpp
     jiant/JiantJni.cpp
 )
@@ -118,6 +120,8 @@ set(HEADERS
     felucca/SpscRing.h
     felucca/FeluccaSynthHost.h
     felucca/felucca_bank.h
+    fm1/Fm1CoreOps.h
+    fm1/Fm1ModuleHost.h
     jiant/JiantModuleHost.h
     jiant/jiant_bridge.h
     modules/MidiEventRing.h

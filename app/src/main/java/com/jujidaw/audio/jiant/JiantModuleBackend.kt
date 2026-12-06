@@ -1,5 +1,7 @@
 package com.jujidaw.audio.jiant
 
+import com.jujidaw.audio.fm1.Fm1DeviceConfig
+import com.jujidaw.audio.fm1.JIANT_FM1_CONFIG
 import com.jujidaw.model.PresetCategory
 import com.jujidaw.project.ModuleChannelState
 import com.jujidaw.project.ModulePageDescriptor
@@ -25,6 +27,21 @@ object JiantModuleBackend : SoundModuleBackend {
 
     override val moduleId: String = MODULE_ID
     override val displayName: String = "JIANT FM"
+    override val fm1Config: Fm1DeviceConfig = JIANT_FM1_CONFIG
+
+    override fun saveBinaryState(): ByteArray? = JiantNativeBridge.saveBinaryState()
+
+    override fun loadBinaryState(data: ByteArray): Boolean = JiantNativeBridge.loadBinaryState(data)
+
+    override fun isClockSyncEnabled(): Boolean = JiantNativeBridge.isClockSyncEnabled()
+
+    override fun setClockSync(enabled: Boolean): Boolean = JiantNativeBridge.setClockSync(enabled)
+
+    override fun isPlaying(): Boolean = JiantNativeBridge.pollTelemetry()?.playing ?: false
+
+    override fun stopPlayback() {
+        JiantNativeBridge.setPlay(false)
+    }
 
     private val lock = Any()
     private val attachedChannelsByTrack = linkedMapOf<Int, Int>()

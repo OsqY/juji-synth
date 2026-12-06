@@ -14,7 +14,7 @@ class StudioShellStateTest {
             StudioWorkspace.entries.map { it.label },
         )
         assertEquals(
-            listOf("Perform", "Shape", "Sequence"),
+            listOf("Perform", "Shape", "Sequence", "Boxes"),
             CreateSubMode.entries.map { it.label },
         )
         assertEquals(

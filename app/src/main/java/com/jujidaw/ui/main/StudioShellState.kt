@@ -22,6 +22,7 @@ enum class CreateSubMode(val label: String) {
     PERFORM("Perform"),
     SHAPE("Shape"),
     SEQUENCE("Sequence"),
+    BOXES("Boxes"),
 }
 
 enum class PerformMode(val label: String) {

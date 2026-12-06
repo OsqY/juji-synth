@@ -83,6 +83,10 @@ class MainScreenLayoutTest {
         assertTrue("sequencer extends past screen: $seqBounds", seqBounds.right <= screenWidth)
         composeRule.onAllNodesWithContentDescription("Play").assertCountEquals(1)
 
+        composeRule.onNode(hasText("Boxes") and hasAnyAncestor(hasTestTag("create-submode-selector"))).performClick()
+        val boxesBounds = composeRule.onNodeWithTag("boxes-root").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("boxes extends past screen: $boxesBounds", boxesBounds.right <= screenWidth)
+
         // 3. Mix -> Mixer
         composeRule.onNodeWithTag("studio-workspace-mix").performClick().assertIsSelected()
         val mixerBounds = composeRule.onNodeWithTag("mixer-root").assertIsDisplayed().fetchSemanticsNode().boundsInRoot

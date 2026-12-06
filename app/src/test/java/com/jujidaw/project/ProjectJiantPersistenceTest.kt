@@ -133,4 +133,80 @@ class ProjectJiantPersistenceTest {
         assertTrue(ProjectRepository.hasJiantTrack(withJiant))
         assertEquals("jiant_state.bin", ProjectRepository.JIANT_STATE_FILE)
     }
+
+    @Test
+    fun projectJsonRoundTripsModuleClockSyncAndLegacyDefaultsEmpty() {
+        val synced =
+            Project(
+                name = "MultiBoxSync",
+                moduleClockSync = mapOf("jiant" to true, "x0x" to false, "hortator" to true),
+            )
+        val encoded = json.encodeToString(synced)
+        val decoded = json.decodeFromString<Project>(encoded)
+        assertEquals(
+            mapOf("jiant" to true, "x0x" to false, "hortator" to true),
+            decoded.moduleClockSync,
+        )
+
+        val legacyDecoded = json.decodeFromString<Project>("""{"name":"Legacy","bpm":120.0}""")
+        assertTrue(legacyDecoded.moduleClockSync.isEmpty())
+    }
+
+    @Test
+    fun syncModuleStateFiles_writesPerModuleReadsLegacyFallbackAndCleansStale() {
+        val projectDir = tempFolder.newFolder("projMultiMod")
+        val legacyJiant = byteArrayOf(0x4A, 1, 2, 3)
+        File(projectDir, ProjectRepository.JIANT_STATE_FILE).writeBytes(legacyJiant)
+
+        // Legacy fallback when modules/jiant/state.bin is absent
+        assertArrayEquals(legacyJiant, ProjectRepository.readModuleStateFile(projectDir, "jiant"))
+        assertNull(ProjectRepository.readModuleStateFile(projectDir, "fimba"))
+
+        val fimbaBytes = byteArrayOf(0x46, 0x4D, 0x31, 9, 8)
+        val x0xBytes = byteArrayOf(0x58, 0x30, 0x58, 7, 6)
+        val project =
+            Project(
+                name = "projMultiMod",
+                trackSoundSources =
+                    mapOf(
+                        0 to TrackSoundSource.FirmwareModule("fimba", 0),
+                        1 to TrackSoundSource.FirmwareModule("x0x", 2),
+                    ),
+            )
+
+        ProjectRepository.syncModuleStateFiles(
+            project = project,
+            sourceDir = projectDir,
+            projectDir = projectDir,
+            moduleIds = listOf("jiant", "fimba", "x0x"),
+            explicitStates = mapOf("fimba" to fimbaBytes, "x0x" to x0xBytes),
+        )
+
+        // New per-module state.bin files written cleanly
+        assertArrayEquals(fimbaBytes, ProjectRepository.readModuleStateFile(projectDir, "fimba"))
+        assertArrayEquals(x0xBytes, ProjectRepository.readModuleStateFile(projectDir, "x0x"))
+        val fimbaFile = ProjectRepository.moduleStateFile(projectDir, "fimba")!!
+        assertTrue(fimbaFile.isFile)
+        assertTrue(fimbaFile.path.contains("${File.separator}modules${File.separator}fimba${File.separator}state.bin"))
+
+        // Legacy jiant_state.bin cleaned up because jiant has no active track now
+        assertFalse(File(projectDir, ProjectRepository.JIANT_STATE_FILE).exists())
+        assertNull(ProjectRepository.readModuleStateFile(projectDir, "jiant"))
+
+        // Remove x0x from tracks and re-sync -> x0x state.bin deleted while fimba remains
+        val reducedProject =
+            Project(
+                name = "projMultiMod",
+                trackSoundSources = mapOf(0 to TrackSoundSource.FirmwareModule("fimba", 0)),
+            )
+        ProjectRepository.syncModuleStateFiles(
+            project = reducedProject,
+            sourceDir = projectDir,
+            projectDir = projectDir,
+            moduleIds = listOf("jiant", "fimba", "x0x"),
+        )
+        assertArrayEquals(fimbaBytes, ProjectRepository.readModuleStateFile(projectDir, "fimba"))
+        assertNull(ProjectRepository.readModuleStateFile(projectDir, "x0x"))
+        assertFalse(ProjectRepository.moduleStateFile(projectDir, "x0x")!!.exists())
+    }
 }

@@ -86,6 +86,7 @@ import com.jujidaw.ui.create.SootSavePresetDialog
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.create.buildModuleCatalogue
+import com.jujidaw.ui.fm1.BoxesScreen
 import com.jujidaw.ui.help.HelpScreen
 import com.jujidaw.ui.keyboard.KeyboardScreen
 import com.jujidaw.ui.mixer.MixerScreen
@@ -324,9 +325,9 @@ fun MainScreen(modifier: Modifier = Modifier) {
                                     val afterCount = timelineViewModel.arrangement.value.clips.size
                                     val message =
                                         if (afterCount > beforeCount) {
-                                            "Placed JIANT clip on Track ${trackIndex + 1}"
+                                            "Placed audio clip on Track ${trackIndex + 1}"
                                         } else {
-                                            "Could not add JIANT clip to Arrange"
+                                            "Could not add audio clip to Arrange"
                                         }
                                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                 }
@@ -761,7 +762,7 @@ private fun CreateWorkspaceHost(
                                 .weight(1f)
                                 .testTag("create-submode-selector"),
                     )
-                    if (subMode == CreateSubMode.PERFORM) {
+                    if (wideHeader && subMode == CreateSubMode.PERFORM) {
                         SootSegmentedControl(
                             options = performLabels,
                             selectedIndex = performMode.ordinal,
@@ -789,15 +790,32 @@ private fun CreateWorkspaceHost(
                                 .height(BorderHairline)
                                 .background(colors.hairlineSubtle),
                     )
-                    CreateSoundPill(
-                        targetChip = targetChip,
-                        soundName = activeSoundName,
-                        onClick = onOpenSoundCatalogue,
+                    Row(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        CreateSoundPill(
+                            targetChip = targetChip,
+                            soundName = activeSoundName,
+                            onClick = onOpenSoundCatalogue,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (subMode == CreateSubMode.PERFORM) {
+                            SootSegmentedControl(
+                                options = performLabels,
+                                selectedIndex = performMode.ordinal,
+                                onSelect = { onSelectPerformMode(PerformMode.entries[it]) },
+                                modifier =
+                                    Modifier
+                                        .width(112.dp)
+                                        .testTag("create-perform-selector"),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -833,6 +851,12 @@ private fun CreateWorkspaceHost(
                 CreateSubMode.SEQUENCE ->
                     SequencerScreen(
                         onPlacePatternOnTimeline = onPlacePatternOnTimeline,
+                    )
+                CreateSubMode.BOXES ->
+                    BoxesScreen(
+                        selectedTrack = synthUiState.selectedTrack,
+                        onSelectTrack = { trackIndex -> synthViewModel.selectTrack(trackIndex) },
+                        onResampleToArrange = onResampleToArrange,
                     )
             }
         }

@@ -17,6 +17,7 @@
 #include "AudioClipPlayer.h"
 #include "Filter.h"
 #include "felucca/FeluccaSynthHost.h"
+#include "fm1/Fm1ModuleHost.h"
 #include "jiant/JiantModuleHost.h"
 #include "modules/SoundModuleHost.h"
 #include <array>
@@ -157,6 +158,8 @@ public:
     static constexpr int MAX_SOUND_MODULES = 8;
     bool registerSoundModule(jujidaw::modules::SoundModuleHost* host);
     jujidaw::modules::SoundModuleHost* findSoundModuleForTrack(int trackIndex) const noexcept;
+    bool registerFm1Module(jujidaw::fm1::Fm1ModuleHost* host);
+    jujidaw::fm1::Fm1ModuleHost* findFm1Module(const char* moduleId) const noexcept;
     float getMasterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
     AudioRecorder& getRecorder() { return recorder_; }
     TimeStretchWorker& getTimeStretchWorker() { return timeStretchWorker_; }
@@ -212,6 +215,8 @@ private:
     jujidaw::jiant::JiantModuleHost jiantHost_;
     std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
     std::atomic<int> soundModuleCount_{0};
+    std::array<jujidaw::fm1::Fm1ModuleHost*, MAX_SOUND_MODULES> fm1Modules_{};
+    std::atomic<int> fm1ModuleCount_{0};
     // Per-pad synth pool: lazily created SynthInstrument instances,
     // one per sampler pad (0..31). Pads in SYNTH mode route noteOn to these
     // instead of the shared channel-0 synth.

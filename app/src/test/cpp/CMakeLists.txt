@@ -130,11 +130,12 @@ endif()
 
 add_executable(jiant_module_host_test
     JiantModuleHostTest.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
     ../../main/cpp/jiant/JiantModuleHost.cpp
     ../../main/cpp/SampleBuffer.cpp
     ../../main/cpp/WavWriter.cpp
 )
-target_include_directories(jiant_module_host_test PRIVATE ../../main/cpp ../../main/cpp/jiant)
+target_include_directories(jiant_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1 ../../main/cpp/jiant)
 target_link_libraries(jiant_module_host_test PRIVATE jiant_core soundtouch_host Threads::Threads)
 set_target_properties(jiant_module_host_test PROPERTIES
     CXX_STANDARD 20
@@ -146,5 +147,24 @@ if(FELUCCA_SANITIZE)
     target_link_options(jiant_module_host_test PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME jiant_module_host COMMAND jiant_module_host_test)
+
+add_executable(fm1_module_host_test
+    Fm1ModuleHostTest.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+)
+target_include_directories(fm1_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1)
+target_link_libraries(fm1_module_host_test PRIVATE soundtouch_host Threads::Threads)
+set_target_properties(fm1_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(fm1_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(fm1_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(fm1_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME fm1_module_host COMMAND fm1_module_host_test)
 add_test(NAME jiant_symbol_hygiene
     COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_jiant_symbols.sh $<TARGET_FILE:jiant_core>)

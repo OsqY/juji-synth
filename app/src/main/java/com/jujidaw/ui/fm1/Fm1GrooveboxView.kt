@@ -1,0 +1,1838 @@
+package com.jujidaw.ui.fm1
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jujidaw.JujiDawApp
+import com.jujidaw.audio.SynthEngine
+import com.jujidaw.audio.fm1.Fm1ButtonSpec
+import com.jujidaw.audio.fm1.Fm1DeviceConfig
+import com.jujidaw.audio.fm1.Fm1EncoderSpec
+import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.audio.fm1.Fm1Telemetry
+import com.jujidaw.model.PPQ
+import com.jujidaw.model.TICKS_PER_STEP
+import com.jujidaw.project.PadFeluccaSessionStore
+import com.jujidaw.project.PadSelectionStore
+import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.PadSettings
+import com.jujidaw.project.ProjectAutosave
+import com.jujidaw.project.ProjectPathPolicy
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.ui.components.SootSectionCard
+import com.jujidaw.ui.pads.PadParamIds
+import com.jujidaw.ui.theme.BodyMedium
+import com.jujidaw.ui.theme.BorderHairline
+import com.jujidaw.ui.theme.CaptionSmall
+import com.jujidaw.ui.theme.KeyBlack
+import com.jujidaw.ui.theme.KeyWhite
+import com.jujidaw.ui.theme.LabelSmall
+import com.jujidaw.ui.theme.MonoMedium
+import com.jujidaw.ui.theme.RadiusSm
+import com.jujidaw.ui.theme.SootTheme
+import com.jujidaw.ui.theme.Spacing
+import com.jujidaw.ui.theme.TitleSmall
+import com.jujidaw.ui.theme.TouchTargetMin
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import kotlin.math.sin
+import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Resample export destination inside Juji DAW for any FM-1 firmware box. */
+internal enum class Fm1ResampleDestination { ACTIVE_PAD, ARRANGE }
+
+/** Physical mini-keybed descriptor on the FM-1 panel (`F3..G5`, 27 keys). */
+internal data class Fm1MiniKeySpec(
+    val index: Int,
+    val midiNote: Int,
+    val label: String,
+    val isBlack: Boolean,
+    val whiteSlot: Int,
+)
+
+private val NOTE_NAMES = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+internal val FM1_MINI_KEYS: List<Fm1MiniKeySpec> =
+    buildList(Fm1NativeBridge.KEY_COUNT) {
+        var whiteIdx = -1
+        for (index in 0 until Fm1NativeBridge.KEY_COUNT) {
+            val midiNote = 53 + index // 53 = F3, 79 = G5
+            val semitone = midiNote % 12
+            val octave = (midiNote / 12) - 1
+            val name = NOTE_NAMES[semitone]
+            val isBlack = name.contains('#')
+            if (!isBlack) {
+                whiteIdx++
+            }
+            add(
+                Fm1MiniKeySpec(
+                    index = index,
+                    midiNote = midiNote,
+                    label = "$name$octave",
+                    isBlack = isBlack,
+                    whiteSlot = whiteIdx.coerceAtLeast(0),
+                ),
+            )
+        }
+    }
+
+/**
+ * Compute desired native capture length in PCM frames from musical bars, BPM, beats/bar,
+ * and host sample rate. Returns `0` for `bars <= 0` (Free capture sentinel).
+ */
+internal fun computeFm1ResampleTargetFrames(
+    bars: Int,
+    bpm: Float,
+    beatsPerBar: Int,
+    sampleRate: Int,
+): Int {
+    if (bars <= 0) return 0
+    val safeBpm = bpm.coerceIn(30f, 300f).toDouble()
+    val safeBeats = beatsPerBar.coerceIn(1, 16).toDouble()
+    val safeRate = sampleRate.coerceIn(8000, 192000)
+    val seconds = bars.toDouble() * safeBeats * 60.0 / safeBpm
+    return (seconds * safeRate.toDouble()).roundToInt().coerceIn(1, safeRate * 60)
+}
+
+/**
+ * Convert captured PCM frames back into musical PPQ ticks for Arrange clip placement.
+ */
+internal fun computeFm1ResampleDurationTicks(
+    frames: Int,
+    bpm: Float,
+    sampleRate: Int,
+): Long {
+    if (frames <= 0) return TICKS_PER_STEP.toLong()
+    val safeBpm = bpm.coerceIn(30f, 300f).toDouble()
+    val safeRate = sampleRate.coerceIn(8000, 192000).toDouble()
+    val beats = (frames.toDouble() / safeRate) * (safeBpm / 60.0)
+    return (beats * PPQ.toDouble()).roundToLong().coerceAtLeast(TICKS_PER_STEP.toLong())
+}
+
+private val ControlShape = RoundedCornerShape(RadiusSm)
+
+private fun formatPadLabel(globalIndex: Int): String {
+    val safe = globalIndex.coerceIn(0, 31)
+    val bank = if (safe < 16) "A" else "B"
+    return "Pad $bank${safe % 16 + 1}"
+}
+
+/**
+ * Scroll-safe press-and-hold pointer modifier for hardware buttons and mini-keys.
+ * Waits up to 32 ms inside `touchSlop` before asserting hold so parent vertical or
+ * horizontal scrolls win cleanly without triggering spurious firmware presses; fast
+ * taps (< 32 ms) still emit a clean ~28 ms pulse.
+ */
+private fun Modifier.fm1HoldTouch(
+    itemId: Int,
+    pulseScope: CoroutineScope,
+    onPressChange: (id: Int, down: Boolean) -> Unit,
+): Modifier =
+    this.pointerInput(itemId, onPressChange) {
+        val touchSlop = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var aborted = false
+            var releasedEarly = false
+            withTimeoutOrNull(32L) {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change =
+                        event.changes.firstOrNull { it.id == down.id }
+                            ?: event.changes.firstOrNull()
+                    if (change == null ||
+                        change.isConsumed ||
+                        (change.position - down.position).getDistance() > touchSlop
+                    ) {
+                        aborted = true
+                        break
+                    }
+                    if (!change.pressed) {
+                        releasedEarly = true
+                        break
+                    }
+                }
+            }
+            if (aborted) return@awaitEachGesture
+            if (releasedEarly) {
+                pulseScope.launch {
+                    onPressChange(itemId, true)
+                    try {
+                        delay(28L)
+                    } finally {
+                        withContext(NonCancellable) {
+                            onPressChange(itemId, false)
+                        }
+                    }
+                }
+                return@awaitEachGesture
+            }
+            onPressChange(itemId, true)
+            try {
+                do {
+                    val event = awaitPointerEvent()
+                } while (
+                    event.changes.any {
+                        it.id == down.id && it.pressed && !it.isConsumed
+                    }
+                )
+            } finally {
+                onPressChange(itemId, false)
+            }
+        }
+    }
+
+/**
+ * Parameterized Groovebox hardware rack surface shared across all M-VAVE FM-1
+ * firmware modules (`JIANT`, `FiMba-1`, `X0X`, `Hortator`, `sloopDX`).
+ * Hosts the live 240×240 OLED display, 7 rotary encoders, 14 LED panel buttons,
+ * 27-key illuminated mini-keybed, DAW Clock Sync, Resample-to-Pad/Arrange export,
+ * and optional box-specific actions (`GENE`, custom loaders).
+ */
+@Composable
+fun Fm1GrooveboxView(
+    config: Fm1DeviceConfig,
+    trackIndex: Int,
+    assignedChannel: Int,
+    onAssignChannel: (Int) -> Unit,
+    onResampleToArrange: ((trackIndex: Int, wavPath: String, durationTicks: Long) -> Unit)? = null,
+    onCustomAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? JujiDawApp }
+    val appContext = remember(context) { context.applicationContext }
+    val uiScope = rememberCoroutineScope()
+    val persistScope = remember(app, uiScope) { app?.applicationScope ?: uiScope }
+
+    val selectedPad by PadSelectionStore.selectedPad.collectAsStateWithLifecycle()
+    val maxChannels = config.channelCount.coerceAtLeast(1)
+    val safeChannel = assignedChannel.coerceIn(0, maxChannels - 1)
+    val tagPrefix = config.testTagPrefix
+
+    val pixelBuf = remember(config.moduleId) { IntArray(Fm1NativeBridge.SCREEN_PIXELS) }
+    val oledBitmap = remember(config.moduleId) {
+        Bitmap.createBitmap(
+            Fm1NativeBridge.SCREEN_WIDTH,
+            Fm1NativeBridge.SCREEN_HEIGHT,
+            Bitmap.Config.ARGB_8888,
+        )
+    }
+    val telemetryScratch = remember(config.moduleId) { IntArray(6) }
+
+    val frameTickState = remember(config.moduleId) { mutableLongStateOf(0L) }
+    var telemetry by remember(config.moduleId) { mutableStateOf(Fm1Telemetry()) }
+    var clockSyncEnabled by remember(config.moduleId) {
+        mutableStateOf(Fm1NativeBridge.isClockSyncEnabled(config.moduleId))
+    }
+
+    val heldButtonsMask = remember(config.moduleId) { AtomicInteger(0) }
+    val heldKeysMask = remember(config.moduleId) { AtomicInteger(0) }
+    var uiHeldButtons by remember(config.moduleId) { mutableIntStateOf(0) }
+    var uiHeldKeys by remember(config.moduleId) { mutableIntStateOf(0) }
+    var keysExpanded by rememberSaveable(config.moduleId) { mutableStateOf(true) }
+    var pinOledTop by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+
+    var showGeneDialog by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+    var showResampleDialog by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+
+    var isResampling by remember(config.moduleId) { mutableStateOf(false) }
+    var resampleProgress by remember(config.moduleId) { mutableIntStateOf(0) }
+    var resampleTarget by remember(config.moduleId) { mutableIntStateOf(0) }
+    var pendingDestination by remember(config.moduleId) { mutableStateOf<Fm1ResampleDestination?>(null) }
+    var isSavingResample by remember(config.moduleId) { mutableStateOf(false) }
+    var captureBpm by remember(config.moduleId) { mutableFloatStateOf(120f) }
+    var captureSampleRate by remember(config.moduleId) { mutableIntStateOf(48000) }
+    var captureTrackIndex by remember(config.moduleId) { mutableIntStateOf(trackIndex) }
+    var capturePadIndex by remember(config.moduleId) { mutableIntStateOf(selectedPad) }
+    var autoStartedTransport by remember(config.moduleId) { mutableStateOf(false) }
+    var autoStartedBoxPlay by remember(config.moduleId) { mutableStateOf(false) }
+
+    val latestOnResampleToArrange by rememberUpdatedState(onResampleToArrange)
+    val latestSafeChannel by rememberUpdatedState(safeChannel)
+    val latestOnAssignChannel by rememberUpdatedState(onAssignChannel)
+    val latestTrackIndex by rememberUpdatedState(trackIndex)
+    val backend = remember(config.moduleId) { TrackInstrumentRegistry.moduleBackend(config.moduleId) }
+
+    LaunchedEffect(config.moduleId, safeChannel) {
+        Fm1NativeBridge.ensureBooted(config.moduleId)
+        if (config.supportsTrackSelect) {
+            Fm1NativeBridge.selectTrack(config.moduleId, safeChannel)
+        }
+    }
+
+    fun resetKeys() {
+        heldKeysMask.set(0)
+        uiHeldKeys = 0
+        Fm1NativeBridge.setKeys(config.moduleId, 0)
+    }
+
+    fun resetButtons() {
+        heldButtonsMask.set(0)
+        uiHeldButtons = 0
+        Fm1NativeBridge.setButtons(config.moduleId, 0)
+    }
+
+    fun launchFinalizeResample(
+        dest: Fm1ResampleDestination,
+        framesFallback: Int,
+    ) {
+        if (isSavingResample) return
+        isSavingResample = true
+        pendingDestination = null
+        val targetTrackSnapshot = captureTrackIndex
+        val targetPadSnapshot = capturePadIndex
+        val bpmSnapshot = captureBpm
+        val sampleRateSnapshot = captureSampleRate
+        val arrangeCallbackSnapshot = latestOnResampleToArrange
+        val stopTransportAfter = autoStartedTransport
+        val stopBoxAfter = autoStartedBoxPlay
+        autoStartedTransport = false
+        autoStartedBoxPlay = false
+        val modId = config.moduleId
+
+        // Run finalization in app-lifetime scope so leaving Shape/Boxes mid-save never drops an Arrange clip.
+        persistScope.launch(Dispatchers.Main) {
+            try {
+                if (stopTransportAfter) {
+                    app?.transportController?.stop()
+                }
+                if (stopBoxAfter) {
+                    Fm1NativeBridge.setPlay(modId, false)
+                }
+                Fm1NativeBridge.stopResample(modId)
+                val actualFrames =
+                    Fm1NativeBridge.resampleProgressFrames(modId).takeIf { it > 0 } ?: framesFallback
+                val saved =
+                    persistFm1ResampledClip(
+                        context = appContext,
+                        app = app,
+                        moduleId = modId,
+                        destination = dest,
+                        padIndex = targetPadSnapshot,
+                    )
+                if (!saved.ok) {
+                    Toast.makeText(
+                        appContext,
+                        saved.errorMessage ?: "Resample capture failed",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return@launch
+                }
+                when (dest) {
+                    Fm1ResampleDestination.ACTIVE_PAD -> {
+                        val padLabel = formatPadLabel(saved.padIndex)
+                        Toast.makeText(
+                            appContext,
+                            "Resampled to $padLabel",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    Fm1ResampleDestination.ARRANGE -> {
+                        val durationTicks =
+                            computeFm1ResampleDurationTicks(
+                                frames = actualFrames,
+                                bpm = bpmSnapshot,
+                                sampleRate = sampleRateSnapshot,
+                            )
+                        arrangeCallbackSnapshot?.invoke(
+                            targetTrackSnapshot,
+                            saved.wavAbsolutePath,
+                            durationTicks,
+                        )
+                    }
+                }
+            } finally {
+                isSavingResample = false
+            }
+        }
+    }
+
+    DisposableEffect(config.moduleId) {
+        Fm1NativeBridge.setScreenActive(config.moduleId, true)
+        onDispose {
+            resetButtons()
+            resetKeys()
+            if (Fm1NativeBridge.isResampling(config.moduleId) || pendingDestination != null) {
+                pendingDestination = null
+                if (autoStartedTransport) {
+                    app?.transportController?.stop()
+                    autoStartedTransport = false
+                }
+                if (autoStartedBoxPlay) {
+                    Fm1NativeBridge.setPlay(config.moduleId, false)
+                    autoStartedBoxPlay = false
+                }
+                if (Fm1NativeBridge.isResampling(config.moduleId)) {
+                    Fm1NativeBridge.stopResample(config.moduleId)
+                }
+            }
+            Fm1NativeBridge.setScreenActive(config.moduleId, false)
+        }
+    }
+
+    LaunchedEffect(config.moduleId) {
+        var lastGen = 0L
+        var lastObservedSelectedTrack = -1
+        var lastObservedProgram = -2
+        while (true) {
+            val nextGen = Fm1NativeBridge.copyScreenArgb(config.moduleId, pixelBuf, lastGen)
+            if (nextGen != 0L) {
+                lastGen = nextGen
+                oledBitmap.setPixels(
+                    pixelBuf,
+                    0,
+                    Fm1NativeBridge.SCREEN_WIDTH,
+                    0,
+                    0,
+                    Fm1NativeBridge.SCREEN_WIDTH,
+                    Fm1NativeBridge.SCREEN_HEIGHT,
+                )
+                frameTickState.longValue++
+            }
+            Fm1NativeBridge.pollTelemetry(config.moduleId, telemetryScratch)?.let { next ->
+                telemetry = next
+                if (SynthEngine.isLoaded) {
+                    if (config.supportsTrackSelect &&
+                        lastObservedSelectedTrack != -1 &&
+                        next.selectedTrack != lastObservedSelectedTrack &&
+                        next.selectedTrack in 0 until maxChannels
+                    ) {
+                        val occupied =
+                            backend?.isChannelOccupied(
+                                next.selectedTrack,
+                                excludingTrackIndex = latestTrackIndex,
+                            ) ?: false
+                        if (next.selectedTrack != latestSafeChannel && !occupied) {
+                            latestOnAssignChannel(next.selectedTrack)
+                        }
+                    }
+                    lastObservedSelectedTrack = next.selectedTrack
+
+                    if (config.supportsProgramChange) {
+                        val liveProg = Fm1NativeBridge.channelProgram(config.moduleId, latestSafeChannel)
+                        if (lastObservedProgram != -2 && liveProg != lastObservedProgram) {
+                            TrackInstrumentRegistry.notifyModuleStateChanged()
+                        }
+                        lastObservedProgram = liveProg
+                    }
+                }
+            }
+            if (SynthEngine.isLoaded) {
+                clockSyncEnabled = Fm1NativeBridge.isClockSyncEnabled(config.moduleId)
+            }
+            val active = Fm1NativeBridge.isResampling(config.moduleId)
+            val prog = Fm1NativeBridge.resampleProgressFrames(config.moduleId)
+            val target = Fm1NativeBridge.resampleTargetFrames(config.moduleId)
+            isResampling = active
+            resampleProgress = prog
+            resampleTarget = target
+
+            val readyToSave = pendingDestination
+            if (!active && prog > 0 && readyToSave != null && !isSavingResample) {
+                launchFinalizeResample(readyToSave, prog)
+            }
+            delay(33L)
+        }
+    }
+
+    val updateButtonMask: (Int, Boolean) -> Unit = remember(config.moduleId) {
+        { bit, down ->
+            val bitMask = 1 shl bit
+            val next =
+                heldButtonsMask.updateAndGet { cur ->
+                    if (down) cur or bitMask else cur and bitMask.inv()
+                }
+            uiHeldButtons = next
+            Fm1NativeBridge.setButtons(config.moduleId, next)
+        }
+    }
+
+    val updateKeyMask: (Int, Boolean) -> Unit = remember(config.moduleId) {
+        { keyIndex, down ->
+            val bitMask = 1 shl keyIndex
+            val next =
+                heldKeysMask.updateAndGet { cur ->
+                    if (down) cur or bitMask else cur and bitMask.inv()
+                }
+            uiHeldKeys = next
+            Fm1NativeBridge.setKeys(config.moduleId, next)
+        }
+    }
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(colors.soot0)
+                .testTag("$tagPrefix-groovebox-root"),
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val wideRack = maxWidth >= 620.dp
+            val oledSide = if (maxWidth < 380.dp) 216.dp else 240.dp
+            val pinnedPortraitOled = !wideRack && pinOledTop
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (pinnedPortraitOled) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .background(colors.soot1)
+                                .border(BorderHairline, colors.hairline)
+                                .padding(Spacing.xs),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        Fm1OledFrame(
+                            config = config,
+                            bitmap = oledBitmap,
+                            frameTickState = frameTickState,
+                            oledSide = 180.dp,
+                            showPinButton = true,
+                            pinned = true,
+                            onTogglePin = { pinOledTop = false },
+                        )
+                    }
+                }
+
+                Column(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Fm1DawBridgeBar(
+                        config = config,
+                        trackIndex = trackIndex,
+                        assignedChannel = safeChannel,
+                        backendIsChannelOccupied = { ch ->
+                            backend?.isChannelOccupied(ch, excludingTrackIndex = trackIndex) ?: false
+                        },
+                        telemetry = telemetry,
+                        clockSyncEnabled = clockSyncEnabled,
+                        isResampling = isResampling,
+                        isSavingResample = isSavingResample,
+                        resampleProgress = resampleProgress,
+                        resampleTarget = resampleTarget,
+                        onAssignChannel = onAssignChannel,
+                        onToggleClockSync = {
+                            val next = !clockSyncEnabled
+                            if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
+                                clockSyncEnabled = next
+                            } else {
+                                Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onOpenGene = { showGeneDialog = true },
+                        onCustomAction = onCustomAction,
+                        onResampleClick = {
+                            val activeDest = pendingDestination
+                            if (isResampling && activeDest != null) {
+                                launchFinalizeResample(activeDest, resampleProgress)
+                            } else {
+                                showResampleDialog = true
+                            }
+                        },
+                    )
+
+                    if (wideRack) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Fm1OledDisplay(
+                                config = config,
+                                bitmap = oledBitmap,
+                                frameTickState = frameTickState,
+                                size = oledSide,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                            ) {
+                                Fm1EncoderRack(
+                                    config = config,
+                                    onTurnEncoder = { role, steps ->
+                                        Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            if (!pinnedPortraitOled) {
+                                Fm1OledFrame(
+                                    config = config,
+                                    bitmap = oledBitmap,
+                                    frameTickState = frameTickState,
+                                    oledSide = oledSide,
+                                    showPinButton = true,
+                                    pinned = false,
+                                    onTogglePin = { pinOledTop = true },
+                                )
+                            }
+                            Fm1EncoderRack(
+                                config = config,
+                                onTurnEncoder = { role, steps ->
+                                    Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                },
+                            )
+                        }
+                    }
+
+                    Fm1PanelButtonGrid(
+                        config = config,
+                        ledButtons = telemetry.ledButtons,
+                        heldButtons = uiHeldButtons,
+                        playing = telemetry.playing,
+                        pulseScope = uiScope,
+                        onPressChange = updateButtonMask,
+                    )
+
+                    Fm1MiniKeyboard(
+                        config = config,
+                        expanded = keysExpanded,
+                        onToggleExpanded = {
+                            if (keysExpanded) {
+                                resetKeys()
+                            }
+                            keysExpanded = !keysExpanded
+                        },
+                        ledKeys = telemetry.ledKeys,
+                        heldKeys = uiHeldKeys,
+                        pulseScope = uiScope,
+                        onKeyPressChange = updateKeyMask,
+                    )
+                }
+            }
+        }
+    }
+
+    if (config.supportsGene && showGeneDialog) {
+        Fm1GeneDialog(
+            config = config,
+            onDismiss = { showGeneDialog = false },
+            onConfirm = { genre, seed, energy, form ->
+                val ok = Fm1NativeBridge.generate(config.moduleId, genre, seed, energy, form)
+                showGeneDialog = false
+                val msg =
+                    if (ok || !SynthEngine.isLoaded) {
+                        "Generated ${config.shortName} pattern"
+                    } else {
+                        "${config.shortName} core not booted"
+                    }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    if (config.supportsResample && showResampleDialog) {
+        Fm1ResampleDialog(
+            config = config,
+            padLabel = formatPadLabel(selectedPad),
+            trackLabel = "Track ${trackIndex + 1}",
+            arrangeAvailable = onResampleToArrange != null,
+            onDismiss = { showResampleDialog = false },
+            onStartCapture = { bars, dest, autoPlay ->
+                val transport = app?.transportController?.transportState
+                val bpm = transport?.tempoBpm ?: 120f
+                val beatsPerBar = transport?.timeSignature?.numerator ?: 4
+                val sampleRate =
+                    if (SynthEngine.isLoaded) {
+                        SynthEngine.getNativeSampleRate().takeIf { it > 0 } ?: 48000
+                    } else {
+                        48000
+                    }
+                val computedFrames = computeFm1ResampleTargetFrames(bars, bpm, beatsPerBar, sampleRate)
+                val nativeTarget =
+                    if (computedFrames > 0) computedFrames else sampleRate * 60
+                captureBpm = bpm
+                captureSampleRate = sampleRate
+                captureTrackIndex = trackIndex
+                capturePadIndex = selectedPad.coerceIn(0, 31)
+                autoStartedTransport = false
+                autoStartedBoxPlay = false
+                pendingDestination = dest
+                val started = Fm1NativeBridge.startResample(config.moduleId, nativeTarget)
+                showResampleDialog = false
+                if (!started) {
+                    pendingDestination = null
+                    Toast.makeText(
+                        context,
+                        "Audio engine must be running to resample",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else if (autoPlay) {
+                    if (clockSyncEnabled && app != null) {
+                        if (!app.transportController.transportState.playing) {
+                            app.transportController.play()
+                            autoStartedTransport = true
+                        }
+                    } else if (!telemetry.playing) {
+                        Fm1NativeBridge.setPlay(config.moduleId, true)
+                        autoStartedBoxPlay = true
+                    }
+                }
+            },
+        )
+    }
+}
+
+private data class Fm1ResamplePersistResult(
+    val ok: Boolean,
+    val wavAbsolutePath: String = "",
+    val padIndex: Int = 0,
+    val errorMessage: String? = null,
+)
+
+private suspend fun persistFm1ResampledClip(
+    context: Context,
+    app: JujiDawApp?,
+    moduleId: String,
+    destination: Fm1ResampleDestination,
+    padIndex: Int,
+): Fm1ResamplePersistResult =
+    withContext(Dispatchers.IO) {
+        val projectName = app?.currentProjectName ?: ProjectAutosave.AUTOSAVE_NAME
+        if (destination == Fm1ResampleDestination.ARRANGE && app != null && app.currentProjectName == null) {
+            app.currentProjectName = projectName
+        }
+        val appFilesDir = context.getExternalFilesDir(null) ?: context.filesDir
+        val projectsRoot = appFilesDir.resolve("projects").apply { mkdirs() }
+        val projectDir =
+            ProjectPathPolicy.projectDirectory(projectsRoot, projectName)
+                ?: return@withContext Fm1ResamplePersistResult(
+                    ok = false,
+                    errorMessage = "Invalid project directory",
+                )
+        val samplesDir = projectDir.resolve("samples").apply { mkdirs() }
+        val wavFile = File(samplesDir, "${moduleId}_resample_${System.currentTimeMillis()}.wav")
+
+        if (!Fm1NativeBridge.finishResampleToWav(moduleId, wavFile.absolutePath)) {
+            return@withContext Fm1ResamplePersistResult(
+                ok = false,
+                errorMessage = "Failed to export ${moduleId.uppercase()} WAV",
+            )
+        }
+
+        if (destination == Fm1ResampleDestination.ACTIVE_PAD) {
+            val safePad = padIndex.coerceIn(0, 31)
+            if (SynthEngine.isLoaded) {
+                SynthEngine.releasePad(safePad)
+                val loaded = SynthEngine.loadSampleToPad(wavFile.absolutePath, safePad)
+                if (!loaded) {
+                    return@withContext Fm1ResamplePersistResult(
+                        ok = false,
+                        errorMessage = "Failed to load resampled WAV into pad",
+                    )
+                }
+                SynthEngine.setPadSynthEnabled(safePad, false)
+                SynthEngine.setPadParam(safePad, PadParamIds.SYNTH_MODE, 0f)
+            }
+            PadFeluccaSessionStore.clearPad(safePad)
+            PadSelectionStore.notifySynthDisabled(safePad)
+
+            val existing = PadSessionStore.snapshot().getOrNull(safePad) ?: PadSettings()
+            PadSessionStore.setPad(
+                safePad,
+                existing.copy(
+                    samplePath = wavFile.absolutePath,
+                    name = wavFile.nameWithoutExtension,
+                    synthPresetName = "",
+                    params = existing.params.copy(synthMode = false),
+                ),
+            )
+            if (app != null) {
+                ProjectAutosave.scheduleAutoSave(context, app.transportController, projectName)
+            }
+            return@withContext Fm1ResamplePersistResult(
+                ok = true,
+                wavAbsolutePath = wavFile.absolutePath,
+                padIndex = safePad,
+            )
+        }
+
+        Fm1ResamplePersistResult(
+            ok = true,
+            wavAbsolutePath = wavFile.absolutePath,
+        )
+    }
+
+@Composable
+private fun Fm1DawBridgeBar(
+    config: Fm1DeviceConfig,
+    trackIndex: Int,
+    assignedChannel: Int,
+    backendIsChannelOccupied: (Int) -> Boolean,
+    telemetry: Fm1Telemetry,
+    clockSyncEnabled: Boolean,
+    isResampling: Boolean,
+    isSavingResample: Boolean,
+    resampleProgress: Int,
+    resampleTarget: Int,
+    onAssignChannel: (Int) -> Unit,
+    onToggleClockSync: () -> Unit,
+    onOpenGene: () -> Unit,
+    onCustomAction: (() -> Unit)?,
+    onResampleClick: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    val maxChannels = config.channelCount.coerceAtLeast(1)
+    val chBadge = config.channelBadgeLabel(assignedChannel)
+    val title =
+        if (config.supportsTrackSelect &&
+            SynthEngine.isLoaded &&
+            telemetry.selectedTrack in 0 until maxChannels &&
+            telemetry.selectedTrack != assignedChannel
+        ) {
+            "${config.displayName} · $chBadge (OLED T${telemetry.selectedTrack + 1})"
+        } else {
+            "${config.displayName} · $chBadge"
+        }
+    SootSectionCard(
+        title = title,
+        modifier = Modifier.testTag("$p-daw-bridge"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            Row(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                for (ch in 0 until maxChannels) {
+                    val selected = ch == assignedChannel
+                    val occupied = backendIsChannelOccupied(ch)
+                    val baseLabel = config.channelBadgeLabel(ch)
+                    Box(
+                        modifier =
+                            Modifier
+                                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                                .clip(ControlShape)
+                                .background(
+                                    when {
+                                        selected -> colors.amber
+                                        occupied -> colors.soot0
+                                        else -> colors.soot2
+                                    },
+                                )
+                                .border(
+                                    BorderHairline,
+                                    if (selected) colors.amber else colors.hairline,
+                                    ControlShape,
+                                )
+                                .clickable(enabled = !occupied && !selected, role = Role.Button) {
+                                    onAssignChannel(ch)
+                                }
+                                .padding(horizontal = Spacing.sm)
+                                .testTag("$p-ch-${ch + 1}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (occupied && !selected) "$baseLabel*" else baseLabel,
+                            style = LabelSmall,
+                            color =
+                                when {
+                                    selected -> colors.onAmber
+                                    occupied -> colors.textDisabled
+                                    else -> colors.textPrimary
+                                },
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "${telemetry.bpm} BPM · ${telemetry.voicesSounding}v",
+                style = MonoMedium,
+                color = colors.textSecondary,
+                maxLines = 1,
+                modifier = Modifier.testTag("$p-telemetry"),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            if (config.supportsClockSync) {
+                Fm1BridgeActionButton(
+                    label = if (clockSyncEnabled) "SYNC ON" else "SYNC",
+                    active = clockSyncEnabled,
+                    activeFill = colors.signalTeal.copy(alpha = 0.22f),
+                    activeBorder = colors.signalTeal,
+                    activeText = colors.signalTeal,
+                    testTag = "$p-clock-sync-toggle",
+                    onClick = onToggleClockSync,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (config.supportsGene) {
+                Fm1BridgeActionButton(
+                    label = "GENE",
+                    active = false,
+                    activeFill = colors.amberSubtle,
+                    activeBorder = colors.amber,
+                    activeText = colors.amber,
+                    testTag = "$p-gene-button",
+                    onClick = onOpenGene,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val customLabel = config.customActionLabel
+            if (customLabel != null && onCustomAction != null) {
+                Fm1BridgeActionButton(
+                    label = customLabel,
+                    active = false,
+                    activeFill = colors.amberSubtle,
+                    activeBorder = colors.amber,
+                    activeText = colors.amber,
+                    testTag = "$p-custom-button",
+                    onClick = onCustomAction,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (config.supportsResample) {
+                val resampleLabel =
+                    when {
+                        isSavingResample -> "SAVING"
+                        isResampling -> {
+                            val pct =
+                                if (resampleTarget > 0) {
+                                    ((resampleProgress * 100L) / resampleTarget).coerceIn(0, 100)
+                                } else {
+                                    0
+                                }
+                            "STOP $pct%"
+                        }
+                        else -> "RESAMPLE"
+                    }
+                Fm1BridgeActionButton(
+                    label = resampleLabel,
+                    active = isResampling,
+                    activeFill = colors.stateRecord.copy(alpha = 0.24f),
+                    activeBorder = colors.stateRecord,
+                    activeText = colors.stateRecord,
+                    testTag = if (isResampling) "$p-resample-stop" else "$p-resample-button",
+                    enabled = !isSavingResample,
+                    onClick = onResampleClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Fm1BridgeActionButton(
+    label: String,
+    active: Boolean,
+    activeFill: Color,
+    activeBorder: Color,
+    activeText: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = SootTheme.colors
+    Box(
+        modifier =
+            modifier
+                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                .clip(ControlShape)
+                .background(if (active) activeFill else colors.soot2)
+                .border(
+                    BorderHairline,
+                    if (active) activeBorder else colors.hairline,
+                    ControlShape,
+                )
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = Spacing.sm)
+                .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = LabelSmall,
+            color = if (active) activeText else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun Fm1OledFrame(
+    config: Fm1DeviceConfig,
+    bitmap: Bitmap,
+    frameTickState: LongState,
+    oledSide: Dp,
+    showPinButton: Boolean,
+    pinned: Boolean,
+    onTogglePin: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    Box(contentAlignment = Alignment.TopEnd) {
+        Fm1OledDisplay(
+            config = config,
+            bitmap = bitmap,
+            frameTickState = frameTickState,
+            size = oledSide,
+        )
+        if (showPinButton) {
+            Box(
+                modifier =
+                    Modifier
+                        .padding(6.dp)
+                        .clip(ControlShape)
+                        .background(if (pinned) colors.amber else colors.soot1.copy(alpha = 0.86f))
+                        .border(BorderHairline, if (pinned) colors.amber else colors.hairline, ControlShape)
+                        .clickable(role = Role.Button, onClick = onTogglePin)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .testTag("${config.testTagPrefix}-oled-pin"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (pinned) "UNPIN" else "PIN",
+                    style = CaptionSmall,
+                    color = if (pinned) colors.onAmber else colors.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Fm1OledDisplay(
+    config: Fm1DeviceConfig,
+    bitmap: Bitmap,
+    frameTickState: LongState,
+    size: Dp,
+) {
+    val colors = SootTheme.colors
+    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+    val hasFrames = frameTickState.longValue > 0L
+    Box(
+        modifier =
+            Modifier
+                .size(size)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.soot0)
+                .border(BorderHairline, colors.hairline, RoundedCornerShape(6.dp))
+                .padding(4.dp)
+                .testTag("${config.testTagPrefix}-oled-display"),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (hasFrames) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                @Suppress("UNUSED_EXPRESSION")
+                frameTickState.longValue
+                drawImage(
+                    image = imageBitmap,
+                    dstSize =
+                        IntSize(
+                            this.size.width.roundToInt().coerceAtLeast(1),
+                            this.size.height.roundToInt().coerceAtLeast(1),
+                        ),
+                    filterQuality = FilterQuality.None,
+                )
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                Text(
+                    text = config.displayName,
+                    style = TitleSmall,
+                    color = colors.amber,
+                )
+                Text(
+                    text = "240×240 OLED",
+                    style = MonoMedium,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Fm1EncoderRack(
+    config: Fm1DeviceConfig,
+    onTurnEncoder: (role: Int, steps: Int) -> Boolean,
+) {
+    val colors = SootTheme.colors
+    SootSectionCard(title = "ENCODERS") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            config.topEncoders.forEach { spec ->
+                Fm1EncoderControl(
+                    moduleId = config.moduleId,
+                    spec = spec,
+                    ringColor = colors.amber,
+                    onStep = { steps -> onTurnEncoder(spec.role, steps) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(Spacing.xs))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            config.perfEncoders.forEach { spec ->
+                Fm1EncoderControl(
+                    moduleId = config.moduleId,
+                    spec = spec,
+                    ringColor = colors.signalTeal,
+                    onStep = { steps -> onTurnEncoder(spec.role, steps) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Fm1EncoderControl(
+    moduleId: String,
+    spec: Fm1EncoderSpec,
+    ringColor: Color,
+    onStep: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    val density = LocalDensity.current
+    val stepPx = with(density) { 14.dp.toPx() }.coerceAtLeast(12f)
+    var dialAngleDeg by remember(moduleId, spec.role) { mutableFloatStateOf(-90f) }
+
+    Column(
+        modifier =
+            modifier
+                .defaultMinSize(minWidth = TouchTargetMin, minHeight = 56.dp)
+                .clip(ControlShape)
+                .pointerInput(spec.role, stepPx) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var prevY = down.position.y
+                        var accumY = 0f
+                        var movedPastSlop = false
+                        var consumedByOther = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change =
+                                event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                            if (change == null) {
+                                consumedByOther = true
+                                break
+                            }
+                            if (change.isConsumed) {
+                                consumedByOther = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                if (!movedPastSlop && !consumedByOther) {
+                                    val delta = if (down.position.x < size.width / 2f) -1 else 1
+                                    dialAngleDeg += delta * 18f
+                                    onStep(delta)
+                                }
+                                break
+                            }
+                            val dxTotal = abs(change.position.x - down.position.x)
+                            val dyTotal = abs(change.position.y - down.position.y)
+                            if (dxTotal > slop || dyTotal > slop) {
+                                movedPastSlop = true
+                            }
+                            if (movedPastSlop && dyTotal >= dxTotal) {
+                                change.consume()
+                                val dy = prevY - change.position.y
+                                accumY += dy
+                                val steps = (accumY / stepPx).toInt()
+                                if (steps != 0) {
+                                    accumY -= steps * stepPx
+                                    dialAngleDeg += steps * 18f
+                                    onStep(steps)
+                                }
+                            }
+                            prevY = change.position.y
+                        }
+                    }
+                }
+                .padding(vertical = 4.dp)
+                .testTag(spec.testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Canvas(modifier = Modifier.size(34.dp)) {
+            val radius = size.minDimension / 2f - 2.dp.toPx()
+            val center = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(
+                color = colors.soot0,
+                radius = radius,
+                center = center,
+            )
+            drawCircle(
+                color = ringColor.copy(alpha = 0.65f),
+                radius = radius,
+                center = center,
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+            val rad = (dialAngleDeg * PI / 180.0).toFloat()
+            val end =
+                Offset(
+                    x = center.x + cos(rad) * (radius - 2.dp.toPx()),
+                    y = center.y + sin(rad) * (radius - 2.dp.toPx()),
+                )
+            drawLine(
+                color = ringColor,
+                start = center,
+                end = end,
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
+        Text(
+            text = spec.label,
+            style = CaptionSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun Fm1PanelButtonGrid(
+    config: Fm1DeviceConfig,
+    ledButtons: Int,
+    heldButtons: Int,
+    playing: Boolean,
+    pulseScope: CoroutineScope,
+    onPressChange: (bit: Int, down: Boolean) -> Unit,
+) {
+    SootSectionCard(title = "PANEL") {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val perRow = if (maxWidth >= 336.dp) 7 else 5
+            val rows = remember(config.buttons, perRow) { config.buttons.chunked(perRow) }
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                rows.forEach { rowSpecs ->
+                    Fm1PanelButtonRow(
+                        specs = rowSpecs,
+                        ledButtons = ledButtons,
+                        heldButtons = heldButtons,
+                        playing = playing,
+                        pulseScope = pulseScope,
+                        onPressChange = onPressChange,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Fm1PanelButtonRow(
+    specs: List<Fm1ButtonSpec>,
+    ledButtons: Int,
+    heldButtons: Int,
+    playing: Boolean,
+    pulseScope: CoroutineScope,
+    onPressChange: (bit: Int, down: Boolean) -> Unit,
+) {
+    val colors = SootTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        specs.forEach { spec ->
+            val bitMask = 1 shl spec.bit
+            val isHeld = (heldButtons and bitMask) != 0
+            val isLedLit =
+                (ledButtons and bitMask) != 0 ||
+                    (spec.bit == Fm1NativeBridge.BTN_PLAY && playing)
+            val lit = isHeld || isLedLit
+            val ledColor =
+                when {
+                    !lit -> colors.soot3
+                    spec.bit == Fm1NativeBridge.BTN_PLAY -> colors.statePlay
+                    spec.bit == Fm1NativeBridge.BTN_REC -> colors.stateRecord
+                    else -> colors.amber
+                }
+            Column(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                        .clip(ControlShape)
+                        .background(if (isHeld) colors.soot3 else colors.soot2)
+                        .border(
+                            BorderHairline,
+                            if (lit) ledColor else colors.hairline,
+                            ControlShape,
+                        )
+                        .semantics { role = Role.Button }
+                        .fm1HoldTouch(spec.bit, pulseScope, onPressChange)
+                        .padding(horizontal = 2.dp, vertical = 6.dp)
+                        .testTag(spec.testTag),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth(0.6f)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(ledColor),
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = spec.label,
+                    style = CaptionSmall,
+                    color = if (lit) colors.textPrimary else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Fm1MiniKeyboard(
+    config: Fm1DeviceConfig,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    ledKeys: Int,
+    heldKeys: Int,
+    pulseScope: CoroutineScope,
+    onKeyPressChange: (keyIndex: Int, down: Boolean) -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    val whiteKeys = remember { FM1_MINI_KEYS.filter { !it.isBlack } }
+    val blackKeys = remember { FM1_MINI_KEYS.filter { it.isBlack } }
+    val keyScrollState = remember(config.moduleId) { ScrollState(0) }
+    val density = LocalDensity.current
+    val whiteKeyWidth = 48.dp
+    val blackTouchWidth = 44.dp
+    val blackCapWidth = 30.dp
+    val totalWidth = whiteKeyWidth * whiteKeys.size
+    val panStepPx = with(density) { (whiteKeyWidth * 4).toPx() }.roundToInt()
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(ControlShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairline, ControlShape)
+                .padding(Spacing.sm)
+                .testTag("$p-mini-keyboard"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            Text(
+                text = "KEYS · F3–G5",
+                style = TitleSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            if (expanded) {
+                Fm1BridgeActionButton(
+                    label = "<",
+                    active = false,
+                    activeFill = colors.amberSubtle,
+                    activeBorder = colors.amber,
+                    activeText = colors.amber,
+                    testTag = "$p-keys-scroll-left",
+                    onClick = {
+                        pulseScope.launch {
+                            keyScrollState.animateScrollTo((keyScrollState.value - panStepPx).coerceAtLeast(0))
+                        }
+                    },
+                )
+                Fm1BridgeActionButton(
+                    label = ">",
+                    active = false,
+                    activeFill = colors.amberSubtle,
+                    activeBorder = colors.amber,
+                    activeText = colors.amber,
+                    testTag = "$p-keys-scroll-right",
+                    onClick = {
+                        pulseScope.launch {
+                            keyScrollState.animateScrollTo(
+                                (keyScrollState.value + panStepPx).coerceAtMost(keyScrollState.maxValue),
+                            )
+                        }
+                    },
+                )
+            }
+            Box(
+                modifier =
+                    Modifier
+                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                        .clip(ControlShape)
+                        .background(colors.soot2)
+                        .border(BorderHairline, colors.hairline, ControlShape)
+                        .clickable(role = Role.Button, onClick = onToggleExpanded)
+                        .padding(horizontal = Spacing.sm)
+                        .testTag("$p-keys-toggle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (expanded) "HIDE" else "SHOW",
+                    style = LabelSmall,
+                    color = colors.textPrimary,
+                )
+            }
+        }
+
+        if (expanded) {
+            Spacer(modifier = Modifier.height(Spacing.xs))
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(keyScrollState),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .width(totalWidth)
+                            .height(98.dp),
+                ) {
+                    whiteKeys.forEach { spec ->
+                        val bit = 1 shl spec.index
+                        val held = (heldKeys and bit) != 0
+                        val ledLit = (ledKeys and bit) != 0 || held
+                        Box(
+                            modifier =
+                                Modifier
+                                    .offset(x = whiteKeyWidth * spec.whiteSlot, y = 0.dp)
+                                    .width(whiteKeyWidth - 2.dp)
+                                    .height(98.dp)
+                                    .clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
+                                    .background(if (held) colors.amber.copy(alpha = 0.85f) else KeyWhite)
+                                    .border(
+                                        BorderHairline,
+                                        if (ledLit) colors.amber else colors.soot0,
+                                        RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp),
+                                    )
+                                    .fm1HoldTouch(spec.index, pulseScope, onKeyPressChange)
+                                    .padding(bottom = 4.dp)
+                                    .testTag("$p-key-${spec.index}"),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = 14.dp)
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (ledLit) colors.amber else colors.soot3.copy(alpha = 0.25f)),
+                            )
+                            Text(
+                                text = spec.label,
+                                style = CaptionSmall,
+                                color = colors.soot0,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
+
+                    blackKeys.forEach { spec ->
+                        val bit = 1 shl spec.index
+                        val held = (heldKeys and bit) != 0
+                        val ledLit = (ledKeys and bit) != 0 || held
+                        val xOffset = whiteKeyWidth * (spec.whiteSlot + 1) - (blackTouchWidth / 2)
+                        Box(
+                            modifier =
+                                Modifier
+                                    .offset(x = xOffset, y = 0.dp)
+                                    .width(blackTouchWidth)
+                                    .height(58.dp)
+                                    .fm1HoldTouch(spec.index, pulseScope, onKeyPressChange)
+                                    .testTag("$p-key-${spec.index}"),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .width(blackCapWidth)
+                                        .height(56.dp)
+                                        .clip(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+                                        .background(if (held) colors.amber else KeyBlack)
+                                        .border(
+                                            BorderHairline,
+                                            if (ledLit) colors.amber else colors.hairline,
+                                            RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp),
+                                        ),
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 6.dp)
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (ledLit) colors.signalTeal else colors.soot3),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Fm1GeneDialog(
+    config: Fm1DeviceConfig,
+    onDismiss: () -> Unit,
+    onConfirm: (genre: Int, seed: Int, energy: Int, form: Int) -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    val genres = remember(config.moduleId) { Fm1NativeBridge.loadGenres(config.moduleId) }
+    var selectedGenre by remember { mutableIntStateOf(0) }
+    var energy by remember { mutableIntStateOf(60) }
+    var selectedForm by remember { mutableIntStateOf(0) }
+    var seed by remember { mutableIntStateOf(0) }
+
+    val formOptions = listOf("LOOP", "PARTS", "SONG")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.soot1,
+        modifier = Modifier.testTag("$p-gene-dialog"),
+        title = {
+            Text(
+                text = "QUICK GENE",
+                style = TitleSmall,
+                color = colors.amber,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Text(text = "GENRE", style = LabelSmall, color = colors.textSecondary)
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    genres.forEachIndexed { idx, name ->
+                        val selected = idx == selectedGenre
+                        Fm1BridgeActionButton(
+                            label = name,
+                            active = selected,
+                            activeFill = colors.amberSubtle,
+                            activeBorder = colors.amber,
+                            activeText = colors.amber,
+                            testTag = "$p-gene-genre-$idx",
+                            onClick = { selectedGenre = idx },
+                        )
+                    }
+                }
+
+                Text(
+                    text = "ENERGY: $energy%",
+                    style = LabelSmall,
+                    color = colors.textSecondary,
+                )
+                Slider(
+                    value = energy.toFloat(),
+                    onValueChange = { energy = it.roundToInt().coerceIn(0, 100) },
+                    valueRange = 0f..100f,
+                    colors =
+                        SliderDefaults.colors(
+                            thumbColor = colors.amber,
+                            activeTrackColor = colors.amber,
+                            inactiveTrackColor = colors.soot3,
+                        ),
+                    modifier = Modifier.testTag("$p-gene-energy"),
+                )
+
+                Text(text = "FORM", style = LabelSmall, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    formOptions.forEachIndexed { idx, label ->
+                        Fm1BridgeActionButton(
+                            label = label,
+                            active = selectedForm == idx,
+                            activeFill = colors.amberSubtle,
+                            activeBorder = colors.amber,
+                            activeText = colors.amber,
+                            testTag = "$p-gene-form-$idx",
+                            onClick = { selectedForm = idx },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Text(
+                        text = if (seed == 0) "SEED: AUTO" else "SEED: $seed",
+                        style = BodyMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Fm1BridgeActionButton(
+                        label = "AUTO",
+                        active = seed == 0,
+                        activeFill = colors.soot3,
+                        activeBorder = colors.amber,
+                        activeText = colors.amber,
+                        testTag = "$p-gene-seed-auto",
+                        onClick = { seed = 0 },
+                    )
+                    Fm1BridgeActionButton(
+                        label = "ROLL",
+                        active = seed != 0,
+                        activeFill = colors.soot3,
+                        activeBorder = colors.signalTeal,
+                        activeText = colors.signalTeal,
+                        testTag = "$p-gene-seed-roll",
+                        onClick = { seed = Random.nextInt(1, 10000) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(selectedGenre, seed, energy, selectedForm) },
+                modifier = Modifier.testTag("$p-gene-confirm"),
+            ) {
+                Text("Generate", color = colors.amber, style = LabelSmall)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary, style = LabelSmall)
+            }
+        },
+    )
+}
+
+@Composable
+private fun Fm1ResampleDialog(
+    config: Fm1DeviceConfig,
+    padLabel: String,
+    trackLabel: String,
+    arrangeAvailable: Boolean,
+    onDismiss: () -> Unit,
+    onStartCapture: (bars: Int, destination: Fm1ResampleDestination, autoPlay: Boolean) -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    var selectedBars by remember { mutableIntStateOf(2) }
+    var destination by remember { mutableStateOf(Fm1ResampleDestination.ACTIVE_PAD) }
+    var autoPlay by remember { mutableStateOf(true) }
+
+    val lengths =
+        listOf(
+            1 to "1 Bar",
+            2 to "2 Bars",
+            4 to "4 Bars",
+            0 to "Free",
+        )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.soot1,
+        modifier = Modifier.testTag("$p-resample-dialog"),
+        title = {
+            Text(
+                text = "RESAMPLE ${config.shortName} AUDIO",
+                style = TitleSmall,
+                color = colors.amber,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Text(text = "LENGTH", style = LabelSmall, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    lengths.forEach { (bars, label) ->
+                        Fm1BridgeActionButton(
+                            label = label,
+                            active = selectedBars == bars,
+                            activeFill = colors.amberSubtle,
+                            activeBorder = colors.amber,
+                            activeText = colors.amber,
+                            testTag = "$p-resample-len-$bars",
+                            onClick = { selectedBars = bars },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Text(text = "DESTINATION", style = LabelSmall, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Fm1BridgeActionButton(
+                        label = padLabel,
+                        active = destination == Fm1ResampleDestination.ACTIVE_PAD,
+                        activeFill = colors.signalTeal.copy(alpha = 0.22f),
+                        activeBorder = colors.signalTeal,
+                        activeText = colors.signalTeal,
+                        testTag = "$p-resample-dest-pad",
+                        onClick = { destination = Fm1ResampleDestination.ACTIVE_PAD },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Fm1BridgeActionButton(
+                        label = trackLabel,
+                        active = destination == Fm1ResampleDestination.ARRANGE,
+                        activeFill = colors.signalTeal.copy(alpha = 0.22f),
+                        activeBorder = colors.signalTeal,
+                        activeText = colors.signalTeal,
+                        testTag = "$p-resample-dest-arrange",
+                        enabled = arrangeAvailable,
+                        onClick = { destination = Fm1ResampleDestination.ARRANGE },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Fm1BridgeActionButton(
+                    label = if (autoPlay) "AUTO-START PLAY: ON" else "AUTO-START PLAY: OFF",
+                    active = autoPlay,
+                    activeFill = colors.amberSubtle,
+                    activeBorder = colors.amber,
+                    activeText = colors.amber,
+                    testTag = "$p-resample-autoplay",
+                    onClick = { autoPlay = !autoPlay },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onStartCapture(selectedBars, destination, autoPlay) },
+                modifier = Modifier.testTag("$p-resample-start"),
+            ) {
+                Text("Start Capture", color = colors.amber, style = LabelSmall)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary, style = LabelSmall)
+            }
+        },
+    )
+}

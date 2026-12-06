@@ -134,13 +134,28 @@ class ProjectRepository(private val context: Context) {
 
             val jsonString = json.encodeToString(normalizedProject)
             File(projectDir, "project.json").writeText(jsonString)
-            syncJiantStateFile(
+            val registeredIds =
+                TrackInstrumentRegistry.registeredModules()
+                    .filter { it.fm1Config != null }
+                    .map { it.moduleId }
+            val explicitStates =
+                buildMap {
+                    if (jiantBinaryState != null) {
+                        put(JiantModuleBackend.MODULE_ID, jiantBinaryState)
+                    }
+                }
+            syncModuleStateFiles(
                 project = normalizedProject,
                 sourceDir = sourceDir,
                 projectDir = projectDir,
-                explicitBytes = jiantBinaryState,
-                captureLiveState = {
-                    if (captureLiveJiantState) JiantNativeBridge.saveBinaryState() else null
+                moduleIds = registeredIds,
+                explicitStates = explicitStates,
+                captureLiveState = { id ->
+                    if (!captureLiveJiantState) {
+                        null
+                    } else {
+                        TrackInstrumentRegistry.moduleBackend(id)?.saveBinaryState()
+                    }
                 },
             )
             Result.success(Unit)
@@ -539,16 +554,98 @@ class ProjectRepository(private val context: Context) {
 
     companion object {
         const val JIANT_STATE_FILE = "jiant_state.bin"
+        const val MODULES_STATE_DIR = "modules"
+        const val MODULE_STATE_FILE = "state.bin"
+        private val SAFE_MODULE_ID_REGEX = Regex("^[a-z0-9_-]+$")
+
+        internal fun hasModuleTrack(
+            project: Project,
+            moduleId: String,
+        ): Boolean =
+            project.trackSoundSources.values.any {
+                it is TrackSoundSource.FirmwareModule && it.moduleId == moduleId
+            }
 
         internal fun hasJiantTrack(project: Project): Boolean =
-            project.trackSoundSources.values.any {
-                it is TrackSoundSource.FirmwareModule && it.moduleId == JiantModuleBackend.MODULE_ID
+            hasModuleTrack(project, JiantModuleBackend.MODULE_ID)
+
+        internal fun moduleStateFile(
+            projectDir: File,
+            moduleId: String,
+        ): File? {
+            if (!SAFE_MODULE_ID_REGEX.matches(moduleId)) return null
+            return File(File(File(projectDir, MODULES_STATE_DIR), moduleId), MODULE_STATE_FILE)
+        }
+
+        internal fun readModuleStateFile(
+            projectDir: File,
+            moduleId: String,
+        ): ByteArray? {
+            moduleStateFile(projectDir, moduleId)
+                ?.takeIf { it.isFile && it.length() > 0L }
+                ?.let { return it.readBytes() }
+            if (moduleId == JiantModuleBackend.MODULE_ID) {
+                return readJiantStateFile(projectDir)
             }
+            return null
+        }
 
         internal fun readJiantStateFile(projectDir: File): ByteArray? =
             File(projectDir, JIANT_STATE_FILE)
                 .takeIf { it.isFile && it.length() > 0L }
                 ?.readBytes()
+
+        internal fun syncModuleStateFiles(
+            project: Project,
+            sourceDir: File,
+            projectDir: File,
+            moduleIds: Collection<String> = emptyList(),
+            explicitStates: Map<String, ByteArray> = emptyMap(),
+            captureLiveState: (String) -> ByteArray? = { null },
+        ) {
+            val activeIds =
+                project.trackSoundSources.values
+                    .filterIsInstance<TrackSoundSource.FirmwareModule>()
+                    .map { it.moduleId }
+            val allIds = (moduleIds + activeIds + explicitStates.keys).distinct()
+            allIds.forEach { moduleId ->
+                val targetFile = moduleStateFile(projectDir, moduleId) ?: return@forEach
+                val active = hasModuleTrack(project, moduleId)
+                val explicit = explicitStates[moduleId]
+                if (!active && explicit == null) {
+                    if (targetFile.exists()) {
+                        targetFile.delete()
+                        targetFile.parentFile?.takeIf { it.isDirectory && it.list()?.isEmpty() == true }?.delete()
+                    }
+                    if (moduleId == JiantModuleBackend.MODULE_ID) {
+                        val legacyFile = File(projectDir, JIANT_STATE_FILE)
+                        if (legacyFile.exists()) legacyFile.delete()
+                    }
+                    return@forEach
+                }
+                val bytes = explicit ?: captureLiveState(moduleId)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    targetFile.parentFile?.mkdirs()
+                    writeFileAtomically(targetFile) { tmpFile ->
+                        tmpFile.writeBytes(bytes)
+                    }
+                } else if (active && sourceDir.canonicalFile != projectDir.canonicalFile) {
+                    val srcFile =
+                        moduleStateFile(sourceDir, moduleId)?.takeIf { it.isFile && it.length() > 0L }
+                            ?: if (moduleId == JiantModuleBackend.MODULE_ID) {
+                                File(sourceDir, JIANT_STATE_FILE).takeIf { it.isFile && it.length() > 0L }
+                            } else {
+                                null
+                            }
+                    if (srcFile != null) {
+                        targetFile.parentFile?.mkdirs()
+                        writeFileAtomically(targetFile) { tmpFile ->
+                            srcFile.copyTo(tmpFile, overwrite = true)
+                        }
+                    }
+                }
+            }
+        }
 
         internal fun syncJiantStateFile(
             project: Project,
@@ -567,24 +664,24 @@ class ProjectRepository(private val context: Context) {
             }
             val bytes = explicitBytes ?: captureLiveState()
             if (bytes != null && bytes.isNotEmpty()) {
-                writeJiantStateAtomically(targetFile) { tmpFile ->
+                writeFileAtomically(targetFile) { tmpFile ->
                     tmpFile.writeBytes(bytes)
                 }
             } else if (hasJiant && sourceDir.canonicalFile != projectDir.canonicalFile) {
                 val srcFile = File(sourceDir, JIANT_STATE_FILE)
                 if (srcFile.isFile && srcFile.length() > 0L) {
-                    writeJiantStateAtomically(targetFile) { tmpFile ->
+                    writeFileAtomically(targetFile) { tmpFile ->
                         srcFile.copyTo(tmpFile, overwrite = true)
                     }
                 }
             }
         }
 
-        private inline fun writeJiantStateAtomically(
+        private inline fun writeFileAtomically(
             targetFile: File,
             writeToTmp: (File) -> Unit,
         ) {
-            val tmpFile = File(targetFile.parentFile, "$JIANT_STATE_FILE.tmp")
+            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
             try {
                 writeToTmp(tmpFile)
                 if (!tmpFile.renameTo(targetFile)) {
