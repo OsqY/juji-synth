@@ -75,4 +75,56 @@ class MidiMessageParserTest {
         val tail = framer.feed(byteArrayOf(90), 0, 1)
         assertEquals(listOf(ParsedMidiMessage.NoteOn(2, 67, 90)), tail)
     }
+
+    @Test
+    fun streamFramerExtractsMmcSysExAndRealtimeTransportButtonsPreservingRunningStatus() {
+        val framer = MidiByteStreamFramer()
+
+        // Running-status NoteOn continues seamlessly across interleaved 0xFA/0xFB/0xFC & 0xF8 real-time bytes
+        val runningAndRealtime =
+            byteArrayOf(
+                0x90.toByte(), 60, 100, // NoteOn C4
+                0xFA.toByte(),          // RT Start (preserves runningStatus = 0x90)
+                62, 110,                // Running-status NoteOn D4
+                0xF8.toByte(),          // RT Clock (ignored, preserves runningStatus)
+                0xFB.toByte(),          // RT Continue
+                0xFC.toByte(),          // RT Stop
+                64, 120,                // Running-status NoteOn E4
+            )
+        assertEquals(
+            listOf(
+                ParsedMidiMessage.NoteOn(0, 60, 100),
+                ParsedMidiMessage.SystemTransport(0xFA),
+                ParsedMidiMessage.NoteOn(0, 62, 110),
+                ParsedMidiMessage.SystemTransport(0xFB),
+                ParsedMidiMessage.SystemTransport(0xFC),
+                ParsedMidiMessage.NoteOn(0, 64, 120),
+            ),
+            framer.feed(runningAndRealtime, 0, runningAndRealtime.size),
+        )
+
+        // MMC SysEx across split USB packets + interleaved 0xF8 clock inside SysEx
+        assertTrue(framer.feed(byteArrayOf(0xF0.toByte(), 0x7F, 0x7F), 0, 3).isEmpty())
+        val mmcTail =
+            framer.feed(
+                byteArrayOf(
+                    0xF8.toByte(), // real-time clock inside SysEx must not corrupt sysExBuf
+                    0x06,
+                    0x02,
+                    0xF7.toByte(), // MMC Play
+                    0xF0.toByte(), 0x7F, 0x00, 0x06, 0x01, 0xF7.toByte(), // MMC Stop (devId=0)
+                    0xF0.toByte(), 0x7F, 0x7F, 0x06, 0x06, 0xF7.toByte(), // MMC Rec
+                ),
+                0,
+                16,
+            )
+        assertEquals(
+            listOf(
+                ParsedMidiMessage.MmcCommand(0x02),
+                ParsedMidiMessage.MmcCommand(0x01),
+                ParsedMidiMessage.MmcCommand(0x06),
+            ),
+            mmcTail,
+        )
+    }
 }

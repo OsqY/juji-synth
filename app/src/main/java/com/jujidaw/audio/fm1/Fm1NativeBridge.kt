@@ -1,6 +1,9 @@
 package com.jujidaw.audio.fm1
 
 import com.jujidaw.audio.SynthEngine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Raw factory preset tuple read from any native FM-1 firmware module. */
 data class Fm1NativePreset(
@@ -59,6 +62,13 @@ object Fm1NativeBridge {
     private val buttonMaskLock = Any()
     private val touchButtonMasks = HashMap<String, Int>()
     private val midiButtonMasks = HashMap<String, Int>()
+    private val _midiHeldButtonsFlow = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val midiHeldButtonsFlow: StateFlow<Map<String, Int>> = _midiHeldButtonsFlow.asStateFlow()
+
+    private val encoderVisualLock = Any()
+    private val encoderVisualAngles = HashMap<Pair<String, Int>, Float>()
+    private val _encoderAnglesFlow = MutableStateFlow<Map<Pair<String, Int>, Float>>(emptyMap())
+    val encoderAnglesFlow: StateFlow<Map<Pair<String, Int>, Float>> = _encoderAnglesFlow.asStateFlow()
 
     private val ready: Boolean
         get() = SynthEngine.isLoaded
@@ -158,6 +168,7 @@ object Fm1NativeBridge {
         synchronized(buttonMaskLock) {
             touchButtonMasks.remove(moduleId)
             midiButtonMasks.remove(moduleId)
+            _midiHeldButtonsFlow.value = midiButtonMasks.toMap()
         }
         if (ready && moduleId.isNotBlank()) nativePanicAll(moduleId)
     }
@@ -191,7 +202,14 @@ object Fm1NativeBridge {
         synchronized(buttonMaskLock) {
             val curMidi = midiButtonMasks[moduleId] ?: 0
             val nextMidi = if (pressed) curMidi or bitMask else curMidi and bitMask.inv()
-            midiButtonMasks[moduleId] = nextMidi
+            if (nextMidi != curMidi) {
+                if (nextMidi == 0) {
+                    midiButtonMasks.remove(moduleId)
+                } else {
+                    midiButtonMasks[moduleId] = nextMidi
+                }
+                _midiHeldButtonsFlow.value = midiButtonMasks.toMap()
+            }
             val combined = (touchButtonMasks[moduleId] ?: 0) or nextMidi
             return setButtons(moduleId, combined)
         }
@@ -202,12 +220,17 @@ object Fm1NativeBridge {
         synchronized(buttonMaskLock) {
             if (moduleId != null) {
                 if (midiButtonMasks.remove(moduleId) != null) {
+                    _midiHeldButtonsFlow.value = midiButtonMasks.toMap()
                     setButtons(moduleId, touchButtonMasks[moduleId] ?: 0)
                 }
             } else {
-                midiButtonMasks.keys.toList().forEach { id ->
+                val keys = midiButtonMasks.keys.toList()
+                keys.forEach { id ->
                     midiButtonMasks.remove(id)
                     setButtons(id, touchButtonMasks[id] ?: 0)
+                }
+                if (keys.isNotEmpty()) {
+                    _midiHeldButtonsFlow.value = emptyMap()
                 }
             }
         }
@@ -222,7 +245,17 @@ object Fm1NativeBridge {
         moduleId: String,
         role: Int,
         steps: Int,
-    ): Boolean = ready && moduleId.isNotBlank() && nativeTurnEncoder(moduleId, role, steps)
+    ): Boolean {
+        if (moduleId.isNotBlank() && role >= 0 && steps != 0) {
+            synchronized(encoderVisualLock) {
+                val key = moduleId to role
+                val next = (encoderVisualAngles[key] ?: -90f) + steps * 18f
+                encoderVisualAngles[key] = next
+                _encoderAnglesFlow.value = encoderVisualAngles.toMap()
+            }
+        }
+        return ready && moduleId.isNotBlank() && nativeTurnEncoder(moduleId, role, steps)
+    }
 
     fun setMaster(
         moduleId: String,

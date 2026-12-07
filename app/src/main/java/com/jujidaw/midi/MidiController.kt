@@ -47,11 +47,22 @@ internal sealed interface ParsedMidiMessage {
         override val channel: Int,
         val normalized: Float,
     ) : ParsedMidiMessage
+
+    data class MmcCommand(
+        val command: Int,
+        override val channel: Int = 0,
+    ) : ParsedMidiMessage
+
+    data class SystemTransport(
+        val status: Int,
+        override val channel: Int = 0,
+    ) : ParsedMidiMessage
 }
 
 /**
  * Pure MIDI 1.0 byte-stream framer supporting multi-message USB packets, running status,
- * interleaved system real-time bytes (`0xF8..0xFF`), and SysEx (`0xF0..0xF7`) skipping.
+ * interleaved system real-time bytes (`0xF8..0xFF`), MMC SysEx transport commands
+ * (`F0 7F <dev> 06 <cmd> F7`), and general SysEx skipping.
  */
 internal class MidiByteStreamFramer {
     private var runningStatus: Int = 0
@@ -60,6 +71,8 @@ internal class MidiByteStreamFramer {
     private var collectedCount: Int = 0
     private var data0: Int = 0
     private var inSysEx: Boolean = false
+    private val sysExBuf = IntArray(8)
+    private var sysExLen: Int = 0
     private var skipCommonBytes: Int = 0
 
     fun feed(
@@ -75,10 +88,14 @@ internal class MidiByteStreamFramer {
             val b = msg[i].toInt() and 0xFF
             if (b >= 0xF8) {
                 // Single-byte system real-time message; leave running status & partial state intact.
+                if (b == 0xFA || b == 0xFB || b == 0xFC) {
+                    out.add(ParsedMidiMessage.SystemTransport(b))
+                }
                 continue
             }
             if (b == 0xF0) {
                 inSysEx = true
+                sysExLen = 0
                 runningStatus = 0
                 activeStatus = 0
                 expectedDataBytes = 0
@@ -87,7 +104,11 @@ internal class MidiByteStreamFramer {
                 continue
             }
             if (b == 0xF7) {
+                if (inSysEx && sysExLen >= 4 && sysExBuf[0] == 0x7F && sysExBuf[2] == 0x06) {
+                    out.add(ParsedMidiMessage.MmcCommand(sysExBuf[3] and 0x7F))
+                }
                 inSysEx = false
+                sysExLen = 0
                 runningStatus = 0
                 activeStatus = 0
                 expectedDataBytes = 0
@@ -97,6 +118,7 @@ internal class MidiByteStreamFramer {
             }
             if (b >= 0x80) {
                 inSysEx = false
+                sysExLen = 0
                 activeStatus = 0
                 expectedDataBytes = 0
                 collectedCount = 0
@@ -118,7 +140,12 @@ internal class MidiByteStreamFramer {
             }
 
             // Data byte (< 0x80)
-            if (inSysEx) continue
+            if (inSysEx) {
+                if (sysExLen < sysExBuf.size) {
+                    sysExBuf[sysExLen++] = b
+                }
+                continue
+            }
             if (skipCommonBytes > 0) {
                 skipCommonBytes--
                 continue
@@ -158,6 +185,7 @@ internal class MidiByteStreamFramer {
         collectedCount = 0
         data0 = 0
         inSysEx = false
+        sysExLen = 0
         skipCommonBytes = 0
     }
 
@@ -560,6 +588,12 @@ class MidiController(context: Context, val router: MidiRouter) {
             }
             is ParsedMidiMessage.PitchBend -> {
                 router.processPitchBend(parsed.normalized, parsed.channel)
+            }
+            is ParsedMidiMessage.MmcCommand -> {
+                router.processMmc(parsed.command)
+            }
+            is ParsedMidiMessage.SystemTransport -> {
+                router.processSystemTransport(parsed.status)
             }
         }
     }

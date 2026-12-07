@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -583,47 +584,49 @@ private fun ModuleParameterGrid(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 rowParams.forEach { param ->
-                    val rawValue = (ccValues[param.cc] ?: param.defaultValue).coerceIn(param.minValue, param.maxValue)
-                    val span = (param.maxValue - param.minValue).coerceAtLeast(1)
-                    val norm = ((rawValue - param.minValue).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                    val defaultNorm =
-                        ((param.defaultValue - param.minValue).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                    val isLearningThis = midiLearnMode && armedLearnCc == param.cc
-                    val mappedSourceBadge = mappedBadgeByParam[param.cc]
-                    val accentColor = accentForRole(param.accentRole, colors.amber, colors.amber.copy(alpha = 0.82f), colors.signalTeal)
+                    key(param.cc) {
+                        val rawValue = (ccValues[param.cc] ?: param.defaultValue).coerceIn(param.minValue, param.maxValue)
+                        val span = (param.maxValue - param.minValue).coerceAtLeast(1)
+                        val norm = ((rawValue - param.minValue).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                        val defaultNorm =
+                            ((param.defaultValue - param.minValue).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                        val isLearningThis = midiLearnMode && armedLearnCc == param.cc
+                        val mappedSourceBadge = mappedBadgeByParam[param.cc]
+                        val accentColor = accentForRole(param.accentRole, colors.amber, colors.amber.copy(alpha = 0.82f), colors.signalTeal)
 
-                    Box(
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .then(
-                                    if (midiLearnMode) {
-                                        Modifier
-                                            .clip(ModuleControlShape)
-                                            .clickable(role = Role.Button) { onSelectLearnTarget(param) }
+                        Box(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (midiLearnMode) {
+                                            Modifier
+                                                .clip(ModuleControlShape)
+                                                .clickable(role = Role.Button) { onSelectLearnTarget(param) }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SootDial(
+                                value = norm,
+                                onValueChange = { nextNorm -> onSetParam(param, nextNorm) },
+                                label = param.shortLabel,
+                                valueText =
+                                    if (midiLearnMode && mappedSourceBadge != null) {
+                                        mappedSourceBadge
                                     } else {
-                                        Modifier
+                                        rawValue.toString()
                                     },
-                                ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SootDial(
-                            value = norm,
-                            onValueChange = { nextNorm -> onSetParam(param, nextNorm) },
-                            label = param.shortLabel,
-                            valueText =
-                                if (midiLearnMode && mappedSourceBadge != null) {
-                                    mappedSourceBadge
-                                } else {
-                                    rawValue.toString()
-                                },
-                            defaultValue = defaultNorm,
-                            size = knobSize,
-                            accentColor = accentColor,
-                            enabled = !midiLearnMode,
-                            isMidiLearning = isLearningThis,
-                            modifier = Modifier.testTag("module-device-cc-${param.cc}"),
-                        )
+                                defaultValue = defaultNorm,
+                                size = knobSize,
+                                accentColor = accentColor,
+                                enabled = !midiLearnMode,
+                                isMidiLearning = isLearningThis,
+                                modifier = Modifier.testTag("module-device-cc-${param.cc}"),
+                            )
+                        }
                     }
                 }
                 repeat((columns - rowParams.size).coerceAtLeast(0)) {

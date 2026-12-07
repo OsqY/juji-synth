@@ -24,12 +24,33 @@ const val MIDI_BANK_FELUCCA = "felucca"
 /** Virtual CC index used when MIDI Learn captures the hardware Pitch Bend ribbon/wheel (`0xE0`). */
 const val PITCH_BEND_VIRTUAL_CC = 128
 
-/** Compact UI badge formatting a learned CC, Pitch Bend ribbon (`PB`), or Pad Note (`N36`). */
+/** Compact UI badge formatting a learned CC, Pitch Bend (`PB`), Note (`N36`), MMC (`MMC PL`), Realtime (`RT ST`), or Program Change (`PC4`). */
 fun formatMidiInputBadge(
     ccNumber: Int,
     triggerNote: Int? = null,
+    triggerMmc: Int? = null,
+    triggerRealtime: Int? = null,
+    triggerProgram: Int? = null,
 ): String =
     when {
+        triggerMmc != null ->
+            when (triggerMmc) {
+                1 -> "MMC ST"
+                2, 3 -> "MMC PL"
+                4 -> "MMC FF"
+                5 -> "MMC RW"
+                6, 7 -> "MMC RC"
+                9 -> "MMC PA"
+                else -> "MMC$triggerMmc"
+            }
+        triggerRealtime != null ->
+            when (triggerRealtime) {
+                0xFA -> "RT ST"
+                0xFB -> "RT CN"
+                0xFC -> "RT SP"
+                else -> "RT$triggerRealtime"
+            }
+        triggerProgram != null && triggerProgram in 0..127 -> "PC$triggerProgram"
         triggerNote != null && triggerNote in 0..127 -> "N$triggerNote"
         ccNumber == PITCH_BEND_VIRTUAL_CC -> "PB"
         ccNumber >= 0 -> "CC$ccNumber"
@@ -73,6 +94,10 @@ data class MidiMapping(
     val bankId: String? = null,
     val triggerNote: Int? = null,
     val triggerChannel: Int? = null,
+    val triggerMmc: Int? = null,
+    val triggerRealtime: Int? = null,
+    val triggerProgram: Int? = null,
+    val pulseOnAnyCcEdge: Boolean = false,
 ) {
     /** Resolve the effective target, migrating legacy [paramId] values. */
     fun effectiveTarget(): MidiTarget = target
@@ -83,18 +108,35 @@ data class MidiMapping(
     fun effectiveBankId(): String =
         bankId?.takeIf { it.isNotBlank() } ?: midiBankForTarget(effectiveTarget())
 
-    /** Compact label describing the hardware control assigned to this mapping (`CC21`, `PB`, or `N36`). */
-    fun inputBadge(): String = formatMidiInputBadge(ccNumber, triggerNote)
+    /** Compact label describing the hardware control assigned to this mapping. */
+    fun inputBadge(): String =
+        formatMidiInputBadge(
+            ccNumber = ccNumber,
+            triggerNote = triggerNote,
+            triggerMmc = triggerMmc,
+            triggerRealtime = triggerRealtime,
+            triggerProgram = triggerProgram,
+        )
 
     /** True when [candidate] should replace this mapping inside the same engine bank. */
     fun conflictsInSameBankWith(candidate: MidiMapping): Boolean {
         if (effectiveBankId() != candidate.effectiveBankId()) return false
         if (effectiveTarget() == candidate.effectiveTarget()) return true
+        val candMmc = candidate.triggerMmc
+        if (candMmc != null) return triggerMmc == candMmc
+        val candRt = candidate.triggerRealtime
+        if (candRt != null) return triggerRealtime == candRt
+        val candProg = candidate.triggerProgram
+        if (candProg != null) return triggerProgram == candProg && triggerChannel == candidate.triggerChannel
         val candNote = candidate.triggerNote
         if (candNote != null) {
             return triggerNote == candNote && triggerChannel == candidate.triggerChannel
         }
-        return triggerNote == null && ccNumber == candidate.ccNumber
+        return triggerNote == null &&
+            triggerMmc == null &&
+            triggerRealtime == null &&
+            triggerProgram == null &&
+            ccNumber == candidate.ccNumber
     }
 }
 
@@ -215,7 +257,12 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
         mutex.withLock {
             val current = readMappingsLocked().toMutableList()
             current.removeAll {
-                it.triggerNote == null && it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+                it.triggerNote == null &&
+                    it.triggerMmc == null &&
+                    it.triggerRealtime == null &&
+                    it.triggerProgram == null &&
+                    it.ccNumber == ccNumber &&
+                    (bankId == null || it.effectiveBankId() == bankId)
             }
             writeMappingsLocked(current)
         }
@@ -227,7 +274,12 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
         bankId: String?,
     ): MidiMapping? {
         return loadMappings().find {
-            it.triggerNote == null && it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+            it.triggerNote == null &&
+                it.triggerMmc == null &&
+                it.triggerRealtime == null &&
+                it.triggerProgram == null &&
+                it.ccNumber == ccNumber &&
+                (bankId == null || it.effectiveBankId() == bankId)
         }
     }
 

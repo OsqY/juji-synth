@@ -39,6 +39,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -122,6 +123,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class Fm1LearnFeedback(
+    val seq: Long,
+    val message: String,
+    val target: MidiTarget,
+)
 
 /** Resample export destination inside Juji DAW for any FM-1 firmware box. */
 internal enum class Fm1ResampleDestination { ACTIVE_PAD, ARRANGE }
@@ -341,6 +348,8 @@ fun Fm1GrooveboxView(
             }
         }
     var armedLearnTarget by remember(config.moduleId) { mutableStateOf<MidiTarget?>(null) }
+    val encoderAngles by Fm1NativeBridge.encoderAnglesFlow.collectAsStateWithLifecycle()
+    val midiHeldButtonMasks by Fm1NativeBridge.midiHeldButtonsFlow.collectAsStateWithLifecycle()
 
     val pixelBuf = remember(config.moduleId) { IntArray(Fm1NativeBridge.SCREEN_PIXELS) }
     val oledBitmap = remember(config.moduleId) {
@@ -361,6 +370,7 @@ fun Fm1GrooveboxView(
     val heldButtonsMask = remember(config.moduleId) { AtomicInteger(0) }
     val heldKeysMask = remember(config.moduleId) { AtomicInteger(0) }
     var uiHeldButtons by remember(config.moduleId) { mutableIntStateOf(0) }
+    val combinedHeldButtons = uiHeldButtons or (midiHeldButtonMasks[config.moduleId] ?: 0)
     var uiHeldKeys by remember(config.moduleId) { mutableIntStateOf(0) }
     var keysExpanded by rememberSaveable(config.moduleId) { mutableStateOf(true) }
     var pinOledTop by rememberSaveable(config.moduleId) { mutableStateOf(false) }
@@ -423,16 +433,18 @@ fun Fm1GrooveboxView(
     }
 
     val learnFeedbackSeq = remember(config.moduleId) { AtomicLong(0L) }
-    val learnFeedbackFlow = remember(config.moduleId) { MutableStateFlow<Pair<Long, String>?>(null) }
+    val learnFeedbackFlow = remember(config.moduleId) { MutableStateFlow<Fm1LearnFeedback?>(null) }
 
     LaunchedEffect(learnFeedbackFlow) {
         learnFeedbackFlow.collectLatest { event ->
             if (event != null) {
-                armedLearnTarget = null
+                if (resolvedRouter?.learnTarget == null && armedLearnTarget == event.target) {
+                    armedLearnTarget = null
+                }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
-                        event.second,
+                        event.message,
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -456,24 +468,22 @@ fun Fm1GrooveboxView(
     DisposableEffect(resolvedRouter, config.moduleId) {
         val router = resolvedRouter
         if (router != null) {
-            val listener: (Int, MidiTarget, Float) -> Unit = { ccNumber, target, _ ->
+            val listener: (String, MidiTarget) -> Unit = { badge, target ->
                 val matchesModule =
                     (target is MidiTarget.Fm1EncoderTarget && target.moduleId == config.moduleId) ||
                         (target is MidiTarget.Fm1ButtonTarget && target.moduleId == config.moduleId)
                 if (matchesModule) {
-                    val inputDesc =
-                        if (ccNumber < 0) {
-                            formatMidiInputBadge(ccNumber = -1, triggerNote = -(ccNumber + 1))
-                        } else {
-                            formatMidiInputBadge(ccNumber = ccNumber, triggerNote = null)
-                        }
                     learnFeedbackFlow.value =
-                        learnFeedbackSeq.incrementAndGet() to "Mapped $inputDesc -> ${target.displayLabel}"
+                        Fm1LearnFeedback(
+                            seq = learnFeedbackSeq.incrementAndGet(),
+                            message = "Mapped $badge -> ${target.displayLabel}",
+                            target = target,
+                        )
                 }
             }
-            router.addLearnCapturedListener(listener)
+            router.addLearnBadgeListener(listener)
             onDispose {
-                router.removeLearnCapturedListener(listener)
+                router.removeLearnBadgeListener(listener)
                 val active = router.learnTarget
                 val ownsActive =
                     (active is MidiTarget.Fm1EncoderTarget && active.moduleId == config.moduleId) ||
@@ -682,12 +692,20 @@ fun Fm1GrooveboxView(
     }
     val armedLearnRole = (armedLearnTarget as? MidiTarget.Fm1EncoderTarget)?.takeIf { it.moduleId == config.moduleId }?.role
     val armedLearnBit = (armedLearnTarget as? MidiTarget.Fm1ButtonTarget)?.takeIf { it.moduleId == config.moduleId }?.bit
+    val armedMapping = armedLearnTarget?.let { armed -> bankMappings.firstOrNull { it.effectiveTarget() == armed } }
     val armedMappedBadge =
         when (val armed = armedLearnTarget) {
             is MidiTarget.Fm1EncoderTarget -> encoderBadgeByRole[armed.role]
             is MidiTarget.Fm1ButtonTarget -> buttonBadgeByBit[armed.bit]
-            else -> null
+            else -> armedMapping?.inputBadge()
         }
+    val canTogglePulseOnArmed =
+        armedLearnTarget is MidiTarget.Fm1ButtonTarget &&
+            armedMapping != null &&
+            armedMapping.triggerNote == null &&
+            armedMapping.triggerMmc == null &&
+            armedMapping.triggerRealtime == null &&
+            armedMapping.triggerProgram == null
 
     Column(
         modifier =
@@ -704,16 +722,22 @@ fun Fm1GrooveboxView(
                     telemetry = telemetry,
                     bitmap = oledBitmap,
                     frameTickState = frameTickState,
-                    uiHeldButtons = uiHeldButtons,
+                    uiHeldButtons = combinedHeldButtons,
                     midiLearnMode = effectiveLearnMode,
                     armedLearnTarget = armedLearnTarget,
                     armedMappedBadge = armedMappedBadge,
+                    armedButtonPulseMode = armedMapping?.pulseOnAnyCcEdge ?: false,
+                    canTogglePulse = canTogglePulseOnArmed,
                     armedLearnBit = armedLearnBit,
                     buttonBadgeByBit = buttonBadgeByBit,
                     mappedCount = bankMappings.size,
                     pulseScope = uiScope,
                     onToggleMidiLearn = { setLearnMode(!effectiveLearnMode) },
                     onExitFullscreen = { setFullscreen(false) },
+                    onTogglePulse = {
+                        val btn = armedLearnTarget as? MidiTarget.Fm1ButtonTarget
+                        if (btn != null) resolvedRouter?.toggleButtonPulseMode(btn)
+                    },
                     onUnmapTarget = { target ->
                         resolvedRouter?.removeMappingForTarget(target)
                         resolvedRouter?.stopLearn()
@@ -807,7 +831,13 @@ fun Fm1GrooveboxView(
                                 config = config,
                                 armedLearnTarget = armedLearnTarget,
                                 armedMappedBadge = armedMappedBadge,
+                                armedButtonPulseMode = armedMapping?.pulseOnAnyCcEdge ?: false,
+                                canTogglePulse = canTogglePulseOnArmed,
                                 mappedCount = bankMappings.size,
+                                onTogglePulse = {
+                                    val btn = armedLearnTarget as? MidiTarget.Fm1ButtonTarget
+                                    if (btn != null) resolvedRouter?.toggleButtonPulseMode(btn)
+                                },
                                 onUnmapArmed = {
                                     armedLearnTarget?.let { target ->
                                         resolvedRouter?.removeMappingForTarget(target)
@@ -844,6 +874,7 @@ fun Fm1GrooveboxView(
                                         midiLearnMode = effectiveLearnMode,
                                         armedLearnRole = armedLearnRole,
                                         encoderBadgeByRole = encoderBadgeByRole,
+                                        encoderAngles = encoderAngles,
                                         onTurnEncoder = { role, steps ->
                                             Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
                                         },
@@ -875,6 +906,7 @@ fun Fm1GrooveboxView(
                                     midiLearnMode = effectiveLearnMode,
                                     armedLearnRole = armedLearnRole,
                                     encoderBadgeByRole = encoderBadgeByRole,
+                                    encoderAngles = encoderAngles,
                                     onTurnEncoder = { role, steps ->
                                         Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
                                     },
@@ -888,7 +920,7 @@ fun Fm1GrooveboxView(
                         Fm1PanelButtonGrid(
                             config = config,
                             ledButtons = telemetry.ledButtons,
-                            heldButtons = uiHeldButtons,
+                            heldButtons = combinedHeldButtons,
                             playing = telemetry.playing,
                             midiLearnMode = effectiveLearnMode,
                             armedLearnBit = armedLearnBit,
@@ -1255,7 +1287,10 @@ private fun Fm1MidiLearnBanner(
     config: Fm1DeviceConfig,
     armedLearnTarget: MidiTarget?,
     armedMappedBadge: String?,
+    armedButtonPulseMode: Boolean,
+    canTogglePulse: Boolean,
     mappedCount: Int,
+    onTogglePulse: () -> Unit,
     onUnmapArmed: () -> Unit,
     onClearBank: () -> Unit,
 ) {
@@ -1266,13 +1301,13 @@ private fun Fm1MidiLearnBanner(
             val existingSuffix = if (armedMappedBadge != null) " (currently $armedMappedBadge)" else ""
             val hint =
                 if (armedLearnTarget is MidiTarget.Fm1ButtonTarget) {
-                    "move a CC, Pitch Bend, or hit a Pad"
+                    "move knob, press transport/button, or hit pad"
                 } else {
-                    "move a CC or Pitch Bend"
+                    "move a knob, CC, or Pitch Bend strip"
                 }
             "ARMED: ${armedLearnTarget.displayLabel}$existingSuffix — $hint"
         } else {
-            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then move knob or hit pad"
+            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then turn knob or press button/pad"
         }
     Row(
         modifier =
@@ -1294,6 +1329,17 @@ private fun Fm1MidiLearnBanner(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        if (canTogglePulse) {
+            Fm1BridgeActionButton(
+                label = if (armedButtonPulseMode) "PULSE" else "HOLD",
+                active = armedButtonPulseMode,
+                activeFill = colors.signalTeal.copy(alpha = 0.22f),
+                activeBorder = colors.signalTeal,
+                activeText = colors.signalTeal,
+                testTag = "$p-midi-learn-pulse-toggle",
+                onClick = onTogglePulse,
+            )
+        }
         if (armedLearnTarget != null && armedMappedBadge != null) {
             Fm1BridgeActionButton(
                 label = "UNMAP",
@@ -1330,12 +1376,15 @@ private fun Fm1FullscreenSurface(
     midiLearnMode: Boolean,
     armedLearnTarget: MidiTarget?,
     armedMappedBadge: String?,
+    armedButtonPulseMode: Boolean,
+    canTogglePulse: Boolean,
     armedLearnBit: Int?,
     buttonBadgeByBit: Map<Int, String>,
     mappedCount: Int,
     pulseScope: CoroutineScope,
     onToggleMidiLearn: () -> Unit,
     onExitFullscreen: () -> Unit,
+    onTogglePulse: () -> Unit,
     onUnmapTarget: (MidiTarget) -> Unit,
     onClearBank: () -> Unit,
     onPressChange: (bit: Int, down: Boolean) -> Unit,
@@ -1404,7 +1453,10 @@ private fun Fm1FullscreenSurface(
                 config = config,
                 armedLearnTarget = armedLearnTarget,
                 armedMappedBadge = armedMappedBadge,
+                armedButtonPulseMode = armedButtonPulseMode,
+                canTogglePulse = canTogglePulse,
                 mappedCount = mappedCount,
+                onTogglePulse = onTogglePulse,
                 onUnmapArmed = {
                     armedLearnTarget?.let(onUnmapTarget)
                 },
@@ -1629,6 +1681,7 @@ private fun Fm1EncoderRack(
     midiLearnMode: Boolean,
     armedLearnRole: Int?,
     encoderBadgeByRole: Map<Int, String>,
+    encoderAngles: Map<Pair<String, Int>, Float>,
     onTurnEncoder: (role: Int, steps: Int) -> Boolean,
     onSelectLearnEncoder: (Fm1EncoderSpec) -> Unit,
 ) {
@@ -1639,17 +1692,20 @@ private fun Fm1EncoderRack(
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             config.topEncoders.forEach { spec ->
-                Fm1EncoderControl(
-                    moduleId = config.moduleId,
-                    spec = spec,
-                    ringColor = colors.amber,
-                    midiLearnMode = midiLearnMode,
-                    isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
-                    mappedBadge = encoderBadgeByRole[spec.role],
-                    onStep = { steps -> onTurnEncoder(spec.role, steps) },
-                    onSelectLearn = { onSelectLearnEncoder(spec) },
-                    modifier = Modifier.weight(1f),
-                )
+                key(config.moduleId, spec.role) {
+                    Fm1EncoderControl(
+                        moduleId = config.moduleId,
+                        spec = spec,
+                        ringColor = colors.amber,
+                        midiLearnMode = midiLearnMode,
+                        isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
+                        mappedBadge = encoderBadgeByRole[spec.role],
+                        dialAngleDeg = encoderAngles[config.moduleId to spec.role] ?: -90f,
+                        onStep = { steps -> onTurnEncoder(spec.role, steps) },
+                        onSelectLearn = { onSelectLearnEncoder(spec) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(Spacing.xs))
@@ -1658,17 +1714,20 @@ private fun Fm1EncoderRack(
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             config.perfEncoders.forEach { spec ->
-                Fm1EncoderControl(
-                    moduleId = config.moduleId,
-                    spec = spec,
-                    ringColor = colors.signalTeal,
-                    midiLearnMode = midiLearnMode,
-                    isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
-                    mappedBadge = encoderBadgeByRole[spec.role],
-                    onStep = { steps -> onTurnEncoder(spec.role, steps) },
-                    onSelectLearn = { onSelectLearnEncoder(spec) },
-                    modifier = Modifier.weight(1f),
-                )
+                key(config.moduleId, spec.role) {
+                    Fm1EncoderControl(
+                        moduleId = config.moduleId,
+                        spec = spec,
+                        ringColor = colors.signalTeal,
+                        midiLearnMode = midiLearnMode,
+                        isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
+                        mappedBadge = encoderBadgeByRole[spec.role],
+                        dialAngleDeg = encoderAngles[config.moduleId to spec.role] ?: -90f,
+                        onStep = { steps -> onTurnEncoder(spec.role, steps) },
+                        onSelectLearn = { onSelectLearnEncoder(spec) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -1682,6 +1741,7 @@ private fun Fm1EncoderControl(
     midiLearnMode: Boolean,
     isArmedLearn: Boolean,
     mappedBadge: String?,
+    dialAngleDeg: Float,
     onStep: (Int) -> Unit,
     onSelectLearn: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1689,7 +1749,8 @@ private fun Fm1EncoderControl(
     val colors = SootTheme.colors
     val density = LocalDensity.current
     val stepPx = with(density) { 14.dp.toPx() }.coerceAtLeast(12f)
-    var dialAngleDeg by remember(moduleId, spec.role) { mutableFloatStateOf(-90f) }
+    val latestOnSelectLearn by rememberUpdatedState(onSelectLearn)
+    val latestOnStep by rememberUpdatedState(onStep)
     val activeRingColor =
         when {
             isArmedLearn -> colors.midiLearn
@@ -1715,9 +1776,9 @@ private fun Fm1EncoderControl(
                 )
                 .then(
                     if (midiLearnMode) {
-                        Modifier.clickable(role = Role.Button, onClick = onSelectLearn)
+                        Modifier.clickable(role = Role.Button) { latestOnSelectLearn() }
                     } else {
-                        Modifier.pointerInput(spec.role, stepPx) {
+                        Modifier.pointerInput(moduleId, spec.role, stepPx) {
                             val slop = viewConfiguration.touchSlop
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1741,8 +1802,7 @@ private fun Fm1EncoderControl(
                                     if (!change.pressed) {
                                         if (!movedPastSlop && !consumedByOther) {
                                             val delta = if (down.position.x < size.width / 2f) -1 else 1
-                                            dialAngleDeg += delta * 18f
-                                            onStep(delta)
+                                            latestOnStep(delta)
                                         }
                                         break
                                     }
@@ -1758,8 +1818,7 @@ private fun Fm1EncoderControl(
                                         val steps = (accumY / stepPx).toInt()
                                         if (steps != 0) {
                                             accumY -= steps * stepPx
-                                            dialAngleDeg += steps * 18f
-                                            onStep(steps)
+                                            latestOnStep(steps)
                                         }
                                     }
                                     prevY = change.position.y
@@ -1867,83 +1926,85 @@ private fun Fm1PanelButtonRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         specs.forEach { spec ->
-            val bitMask = 1 shl spec.bit
-            val isHeld = (heldButtons and bitMask) != 0
-            val isLedLit =
-                (ledButtons and bitMask) != 0 ||
-                    (spec.bit == Fm1NativeBridge.BTN_PLAY && playing)
-            val isArmed = midiLearnMode && armedLearnBit == spec.bit
-            val mappedBadge = buttonBadgeByBit[spec.bit]
-            val lit = isHeld || isLedLit
-            val ledColor =
-                when {
-                    isArmed -> colors.midiLearn
-                    midiLearnMode && mappedBadge != null -> colors.signalTeal
-                    !lit -> colors.soot3
-                    spec.bit == Fm1NativeBridge.BTN_PLAY -> colors.statePlay
-                    spec.bit == Fm1NativeBridge.BTN_REC -> colors.stateRecord
-                    else -> colors.amber
-                }
-            val borderColor =
-                when {
-                    isArmed -> colors.midiLearn
-                    midiLearnMode && mappedBadge != null -> colors.signalTeal
-                    lit -> ledColor
-                    else -> colors.hairline
-                }
-            Column(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
-                        .clip(ControlShape)
-                        .background(
-                            when {
-                                isArmed -> colors.midiLearn.copy(alpha = 0.16f)
-                                isHeld -> colors.soot3
-                                else -> colors.soot2
-                            },
-                        )
-                        .border(
-                            BorderHairline,
-                            borderColor,
-                            ControlShape,
-                        )
-                        .semantics { role = Role.Button }
-                        .then(
-                            if (midiLearnMode) {
-                                Modifier.clickable(role = Role.Button) { onSelectLearnButton(spec) }
-                            } else {
-                                Modifier.fm1HoldTouch(spec.bit, pulseScope, onPressChange)
-                            },
-                        )
-                        .padding(horizontal = 2.dp, vertical = 6.dp)
-                        .testTag(spec.testTag),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Box(
+            key(spec.bit) {
+                val bitMask = 1 shl spec.bit
+                val isHeld = (heldButtons and bitMask) != 0
+                val isLedLit =
+                    (ledButtons and bitMask) != 0 ||
+                        (spec.bit == Fm1NativeBridge.BTN_PLAY && playing)
+                val isArmed = midiLearnMode && armedLearnBit == spec.bit
+                val mappedBadge = buttonBadgeByBit[spec.bit]
+                val lit = isHeld || isLedLit
+                val ledColor =
+                    when {
+                        isArmed -> colors.midiLearn
+                        midiLearnMode && mappedBadge != null -> colors.signalTeal
+                        !lit -> colors.soot3
+                        spec.bit == Fm1NativeBridge.BTN_PLAY -> colors.statePlay
+                        spec.bit == Fm1NativeBridge.BTN_REC -> colors.stateRecord
+                        else -> colors.amber
+                    }
+                val borderColor =
+                    when {
+                        isArmed -> colors.midiLearn
+                        midiLearnMode && mappedBadge != null -> colors.signalTeal
+                        lit -> ledColor
+                        else -> colors.hairline
+                    }
+                Column(
                     modifier =
                         Modifier
-                            .fillMaxWidth(0.6f)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(1.5.dp))
-                            .background(ledColor),
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (midiLearnMode && mappedBadge != null) mappedBadge else spec.label,
-                    style = CaptionSmall,
-                    color =
-                        when {
-                            isArmed -> colors.midiLearn
-                            lit || (midiLearnMode && mappedBadge != null) -> colors.textPrimary
-                            else -> colors.textSecondary
-                        },
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
-                    textAlign = TextAlign.Center,
-                )
+                            .weight(1f)
+                            .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                            .clip(ControlShape)
+                            .background(
+                                when {
+                                    isArmed -> colors.midiLearn.copy(alpha = 0.16f)
+                                    isHeld -> colors.soot3
+                                    else -> colors.soot2
+                                },
+                            )
+                            .border(
+                                BorderHairline,
+                                borderColor,
+                                ControlShape,
+                            )
+                            .semantics { role = Role.Button }
+                            .then(
+                                if (midiLearnMode) {
+                                    Modifier.clickable(role = Role.Button) { onSelectLearnButton(spec) }
+                                } else {
+                                    Modifier.fm1HoldTouch(spec.bit, pulseScope, onPressChange)
+                                },
+                            )
+                            .padding(horizontal = 2.dp, vertical = 6.dp)
+                            .testTag(spec.testTag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth(0.6f)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(1.5.dp))
+                                .background(ledColor),
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (midiLearnMode && mappedBadge != null) mappedBadge else spec.label,
+                        style = CaptionSmall,
+                        color =
+                            when {
+                                isArmed -> colors.midiLearn
+                                lit || (midiLearnMode && mappedBadge != null) -> colors.textPrimary
+                                else -> colors.textSecondary
+                            },
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }

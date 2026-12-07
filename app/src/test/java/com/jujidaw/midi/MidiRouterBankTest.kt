@@ -466,4 +466,120 @@ class MidiRouterBankTest {
         assertEquals("PB", pbMapping.inputBadge())
         assertTrue(pbEvents.isEmpty())
     }
+
+    @Test
+    fun nonKnobTransportButtonsAndAntiJitterSettlingAndLiveUiFlowsWorkCleanly() {
+        val repo = InMemoryMidiMappingRepository()
+        var fakeNowMs = 1000L
+        val btnEvents = mutableListOf<Triple<String, Int, Boolean>>()
+        val pcEvents = mutableListOf<Pair<Int, Int>>()
+
+        val router =
+            MidiRouter(
+                mappingStore = repo,
+                activeTrackProvider = { 0 },
+                trackSourceProvider = { TrackSoundSource.FirmwareModule("x0x", 0) },
+                programChangeSender = { trk, prog ->
+                    pcEvents += trk to prog
+                    true
+                },
+                fm1ButtonSetter = { mod, bit, down ->
+                    btnEvents += Triple(mod, bit, down)
+                    Fm1NativeBridge.setMidiButtonPressed(mod, bit, down)
+                    true
+                },
+                clockTimeMs = { fakeNowMs },
+                pulseDurationMs = 20L,
+            )
+        router.load()
+
+        // 1. Live encoder UI angle updates when MIDI drives an encoder
+        val baselineAngle = Fm1NativeBridge.encoderAnglesFlow.value["x0x" to Fm1NativeBridge.ENC_K1] ?: -90f
+        router.startLearn(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1))
+        router.processCc(ccNumber = 14, value = 64f / 127f)
+        // Trailing ADC jitter (+/-2 raw counts) within 1.5s on CC 14 must NOT hijack K2 when K2 is armed
+        router.startLearn(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2))
+        fakeNowMs += 200L
+        router.processCc(ccNumber = 14, value = 66f / 127f) // drives K1 (+1 step), K2 stays armed!
+        assertEquals(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2), router.learnTarget)
+        val afterTurnAngle = Fm1NativeBridge.encoderAnglesFlow.value["x0x" to Fm1NativeBridge.ENC_K1] ?: -90f
+        assertEquals(baselineAngle + 18f, afterTurnAngle, 0.01f)
+
+        // Turning a different knob CC 15 maps K2 cleanly while preserving K1=CC14
+        router.processCc(ccNumber = 15, value = 0.5f)
+        assertNull(router.learnTarget)
+        val k1Map = router.mappings.value.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1) }
+        val k2Map = router.mappings.value.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2) }
+        assertEquals(14, k1Map.ccNumber)
+        assertEquals(15, k2Map.ccNumber)
+
+        // 2. MMC transport Play button -> BTN_PLAY pulses down + auto-releases & mirrors midiHeldButtonsFlow
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY))
+        router.processMmc(0x02) // MMC Play
+        assertEquals(
+            "MMC PL",
+            router.mappings.value.single { it.effectiveTarget() == MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY) }.inputBadge(),
+        )
+        btnEvents.clear()
+        router.processMmc(0x02)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_PLAY, true)))
+        assertTrue(((Fm1NativeBridge.midiHeldButtonsFlow.value["x0x"] ?: 0) and (1 shl Fm1NativeBridge.BTN_PLAY)) != 0)
+        Thread.sleep(60L)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_PLAY, false)))
+        assertEquals(0, (Fm1NativeBridge.midiHeldButtonsFlow.value["x0x"] ?: 0) and (1 shl Fm1NativeBridge.BTN_PLAY))
+
+        // 3. RealTime Start (0xFA) & Program Change button & Active-low/Toggle CC button
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_REC))
+        router.processSystemTransport(0xFA)
+        assertEquals(
+            "RT ST",
+            router.mappings.value.single { it.effectiveTarget() == MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_REC) }.inputBadge(),
+        )
+        btnEvents.clear()
+        router.processSystemTransport(0xFA)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_REC, true)))
+        Thread.sleep(60L)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_REC, false)))
+
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_HOME))
+        router.processProgramChange(5, channel = 0)
+        btnEvents.clear()
+        router.processProgramChange(5, channel = 0)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_HOME, true)))
+        router.processProgramChange(6, channel = 0) // unmapped PC falls through to preset change
+        assertEquals(listOf(0 to 6), pcEvents)
+
+        // Toggle / active-low CC button (learned at 0f auto-enables pulseOnAnyCcEdge)
+        val fxTarget = MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_FX)
+        router.startLearn(fxTarget)
+        router.processCc(115, 0f)
+        assertTrue(router.mappings.value.single { it.effectiveTarget() == fxTarget }.pulseOnAnyCcEdge)
+        btnEvents.clear()
+        router.processCc(115, 1f)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_FX, true)))
+        Thread.sleep(60L)
+        assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_FX, false)))
+
+        // Re-learning the SAME CC button immediately (within 1.5s, same val=1f) to BTN_EDIT must NOT be jitter-blocked!
+        val playCcTarget = MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_OCTUP)
+        val editCcTarget = MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_EDIT)
+        router.startLearn(playCcTarget)
+        router.processCc(116, 1.0f)
+        router.startLearn(editCcTarget)
+        fakeNowMs += 100L
+        router.processCc(116, 1.0f)
+        assertNull(router.learnTarget)
+        assertEquals(editCcTarget, router.mappings.value.single { it.ccNumber == 116 }.effectiveTarget())
+
+        // Toggling PULSE <-> HOLD mode flips pulseOnAnyCcEdge on CC button mappings
+        router.toggleButtonPulseMode(editCcTarget)
+        assertTrue(router.mappings.value.single { it.effectiveTarget() == editCcTarget }.pulseOnAnyCcEdge)
+        router.toggleButtonPulseMode(editCcTarget)
+        assertFalse(router.mappings.value.single { it.effectiveTarget() == editCcTarget }.pulseOnAnyCcEdge)
+
+        // JSON serialization preserves triggerMmc, triggerRealtime, triggerProgram, and pulseOnAnyCcEdge
+        val json = Json { classDiscriminator = "type"; ignoreUnknownKeys = true }
+        val roundTripped = json.decodeFromString<List<MidiMapping>>(json.encodeToString(router.mappings.value))
+        assertEquals(router.mappings.value.toSet(), roundTripped.toSet())
+    }
 }
