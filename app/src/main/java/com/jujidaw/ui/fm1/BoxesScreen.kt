@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.midi.MidiController
 import com.jujidaw.midi.MidiRouter
 import com.jujidaw.project.ActiveTrackStore
 import com.jujidaw.project.TrackInstrumentRegistry
@@ -79,8 +80,14 @@ fun BoxesScreen(
 ) {
     val colors = SootTheme.colors
     val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? JujiDawApp }
     val resolvedRouter =
-        midiRouter ?: remember(context) { (context.applicationContext as? JujiDawApp)?.midiRouter }
+        midiRouter ?: remember(app) { app?.midiRouter }
+    val resolvedController: MidiController? = remember(app) { app?.midiController }
+    val connectedMidiNames by (
+        resolvedController?.connectedDeviceNames?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf(emptyList()) }
+        )
     val registeredModules by TrackInstrumentRegistry.registeredModulesFlow.collectAsStateWithLifecycle()
     val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
     val fm1Modules =
@@ -258,6 +265,39 @@ fun BoxesScreen(
                             }
                         }
                     }
+                }
+                if (resolvedController != null) {
+                    val hasMidi = connectedMidiNames.isNotEmpty()
+                    val midiBadge =
+                        if (hasMidi) {
+                            connectedMidiNames.joinToString(", ")
+                        } else {
+                            "USB MIDI: SCAN"
+                        }
+                    Fm1BridgeActionButton(
+                        label = midiBadge,
+                        active = hasMidi,
+                        activeFill = colors.signalTeal.copy(alpha = 0.18f),
+                        activeBorder = colors.signalTeal,
+                        activeText = colors.signalTeal,
+                        testTag = "boxes-usb-midi-status",
+                        onClick = {
+                            resolvedController.rescanAndConnect()
+                            val openNames = resolvedController.connectedDeviceNames.value
+                            val attached = resolvedController.connectedDevices.value.size
+                            val message =
+                                when {
+                                    openNames.isNotEmpty() -> "Connected: ${openNames.joinToString()}"
+                                    attached > 0 -> "Opening USB MIDI device..."
+                                    else -> "No USB MIDI input device detected"
+                                }
+                            Toast.makeText(
+                                context,
+                                message,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    )
                 }
             }
 

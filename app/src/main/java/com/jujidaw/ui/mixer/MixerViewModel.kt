@@ -426,7 +426,7 @@ class MixerViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 midiLearnTarget = null,
-                toastMessage = "MIDI learned: CC $ccNumber -> ${target.displayLabel}",
+                toastMessage = "MIDI learned: ${if (ccNumber == com.jujidaw.data.PITCH_BEND_VIRTUAL_CC) "PB" else "CC $ccNumber"} -> ${target.displayLabel}",
             )
         }
     }

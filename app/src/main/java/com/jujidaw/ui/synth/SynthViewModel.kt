@@ -377,7 +377,7 @@ class SynthViewModel(
             _uiState.value =
                 _uiState.value.copy(
                     midiLearnState = MidiLearnState(mode = MidiLearnMode.LEARN_ACTIVE, selectedParamId = null),
-                    toastMessage = "CC$ccNumber mapped",
+                    toastMessage = "${com.jujidaw.data.formatMidiInputBadge(ccNumber)} mapped",
                 )
         }
     }

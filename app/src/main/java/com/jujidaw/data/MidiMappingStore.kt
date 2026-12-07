@@ -21,6 +21,21 @@ const val MIDI_BANK_GLOBAL = "global"
 const val MIDI_BANK_SUBTRACTIVE = "subtractive"
 const val MIDI_BANK_FELUCCA = "felucca"
 
+/** Virtual CC index used when MIDI Learn captures the hardware Pitch Bend ribbon/wheel (`0xE0`). */
+const val PITCH_BEND_VIRTUAL_CC = 128
+
+/** Compact UI badge formatting a learned CC, Pitch Bend ribbon (`PB`), or Pad Note (`N36`). */
+fun formatMidiInputBadge(
+    ccNumber: Int,
+    triggerNote: Int? = null,
+): String =
+    when {
+        triggerNote != null && triggerNote in 0..127 -> "N$triggerNote"
+        ccNumber == PITCH_BEND_VIRTUAL_CC -> "PB"
+        ccNumber >= 0 -> "CC$ccNumber"
+        else -> "--"
+    }
+
 /** Canonical per-engine mapping bank key for a [MidiTarget]. */
 fun midiBankForTarget(target: MidiTarget): String =
     when (target) {
@@ -33,27 +48,31 @@ fun midiBankForTarget(target: MidiTarget): String =
     }
 
 /**
- * A single MIDI CC → parameter mapping scoped to an engine bank ([bankId]).
+ * A single MIDI CC / Pitch Bend / Pad Note → parameter mapping scoped to an engine bank ([bankId]).
  *
  * New-style mappings store the destination in [target].
  * Legacy mappings only stored [paramId]; when [target] is `null` and
  * [paramId] >= 0 the effective target is [MidiTarget.SynthParam].
  *
- * @property ccNumber MIDI controller number (0-127).
+ * @property ccNumber MIDI controller number (`0-127`, or [PITCH_BEND_VIRTUAL_CC] for pitch bend ribbon; `-1` for note-pad trigger).
  * @property target The mixer / synth / effect target (nullable for legacy compat).
  * @property paramId Legacy synth-param id; used only when [target] is null.
  * @property minValue Minimum output value (default 0.0).
  * @property maxValue Maximum output value (default 1.0).
  * @property bankId Optional explicit mapping bank identifier; defaults from [effectiveTarget].
+ * @property triggerNote Optional MIDI note (`0-127`) used when a pad note triggers a panel button.
+ * @property triggerChannel Optional 0-based MIDI channel (`0-15`) paired with [triggerNote].
  */
 @Serializable
 data class MidiMapping(
-    val ccNumber: Int,
+    val ccNumber: Int = -1,
     val target: MidiTarget? = null,
     val paramId: Int = -1,
     val minValue: Float = 0f,
     val maxValue: Float = 1f,
     val bankId: String? = null,
+    val triggerNote: Int? = null,
+    val triggerChannel: Int? = null,
 ) {
     /** Resolve the effective target, migrating legacy [paramId] values. */
     fun effectiveTarget(): MidiTarget = target
@@ -63,6 +82,20 @@ data class MidiMapping(
     /** Resolve the canonical engine bank key for this mapping. */
     fun effectiveBankId(): String =
         bankId?.takeIf { it.isNotBlank() } ?: midiBankForTarget(effectiveTarget())
+
+    /** Compact label describing the hardware control assigned to this mapping (`CC21`, `PB`, or `N36`). */
+    fun inputBadge(): String = formatMidiInputBadge(ccNumber, triggerNote)
+
+    /** True when [candidate] should replace this mapping inside the same engine bank. */
+    fun conflictsInSameBankWith(candidate: MidiMapping): Boolean {
+        if (effectiveBankId() != candidate.effectiveBankId()) return false
+        if (effectiveTarget() == candidate.effectiveTarget()) return true
+        val candNote = candidate.triggerNote
+        if (candNote != null) {
+            return triggerNote == candNote && triggerChannel == candidate.triggerChannel
+        }
+        return triggerNote == null && ccNumber == candidate.ccNumber
+    }
 }
 
 /** Persistence contract for app-wide banked MIDI CC mappings. */
@@ -157,13 +190,9 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
     override suspend fun addMapping(mapping: MidiMapping) {
         mutex.withLock {
             val bank = mapping.effectiveBankId()
-            val target = mapping.effectiveTarget()
             val normalized = mapping.copy(bankId = bank)
             val current = readMappingsLocked().toMutableList()
-            current.removeAll {
-                it.effectiveBankId() == bank &&
-                    (it.ccNumber == normalized.ccNumber || it.effectiveTarget() == target)
-            }
+            current.removeAll { it.conflictsInSameBankWith(normalized) }
             current.add(normalized)
             writeMappingsLocked(current)
         }
@@ -186,7 +215,7 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
         mutex.withLock {
             val current = readMappingsLocked().toMutableList()
             current.removeAll {
-                it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+                it.triggerNote == null && it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
             }
             writeMappingsLocked(current)
         }
@@ -198,7 +227,7 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
         bankId: String?,
     ): MidiMapping? {
         return loadMappings().find {
-            it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
+            it.triggerNote == null && it.ccNumber == ccNumber && (bankId == null || it.effectiveBankId() == bankId)
         }
     }
 

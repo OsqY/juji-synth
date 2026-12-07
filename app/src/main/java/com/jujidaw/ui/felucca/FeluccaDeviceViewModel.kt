@@ -274,11 +274,13 @@ class FeluccaDeviceViewModel(
     fun onMidiLearnCaptured(ccNumber: Int, param: FeluccaParam) {
         _uiState.update { prev ->
             val label = prev.descriptorFor(param)?.label ?: param.name
+            val sourceLabel =
+                if (ccNumber == com.jujidaw.data.PITCH_BEND_VIRTUAL_CC) "PB" else "CC $ccNumber"
             prev.copy(
                 midiLearnMode = false,
                 selectedLearnParam = null,
                 learnCaptureCount = prev.learnCaptureCount + 1,
-                toastMessage = "CC $ccNumber mapped to $label",
+                toastMessage = "$sourceLabel mapped to $label",
             )
         }
     }

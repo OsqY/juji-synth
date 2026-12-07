@@ -3,10 +3,13 @@ package com.jujidaw.midi
 import android.content.Context
 import android.media.midi.MidiDevice
 import android.media.midi.MidiDeviceInfo
-import android.media.midi.MidiOutputPort
 import android.media.midi.MidiManager
+import android.media.midi.MidiOutputPort
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import androidx.annotation.RequiresApi
 import com.jujidaw.audio.fm1.Fm1NativeBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +50,151 @@ internal sealed interface ParsedMidiMessage {
 }
 
 /**
+ * Pure MIDI 1.0 byte-stream framer supporting multi-message USB packets, running status,
+ * interleaved system real-time bytes (`0xF8..0xFF`), and SysEx (`0xF0..0xF7`) skipping.
+ */
+internal class MidiByteStreamFramer {
+    private var runningStatus: Int = 0
+    private var activeStatus: Int = 0
+    private var expectedDataBytes: Int = 0
+    private var collectedCount: Int = 0
+    private var data0: Int = 0
+    private var inSysEx: Boolean = false
+    private var skipCommonBytes: Int = 0
+
+    fun feed(
+        msg: ByteArray?,
+        offset: Int,
+        count: Int,
+    ): List<ParsedMidiMessage> {
+        if (msg == null || offset < 0 || count <= 0 || offset + count > msg.size) {
+            return emptyList()
+        }
+        val out = ArrayList<ParsedMidiMessage>(4)
+        for (i in offset until (offset + count)) {
+            val b = msg[i].toInt() and 0xFF
+            if (b >= 0xF8) {
+                // Single-byte system real-time message; leave running status & partial state intact.
+                continue
+            }
+            if (b == 0xF0) {
+                inSysEx = true
+                runningStatus = 0
+                activeStatus = 0
+                expectedDataBytes = 0
+                collectedCount = 0
+                skipCommonBytes = 0
+                continue
+            }
+            if (b == 0xF7) {
+                inSysEx = false
+                runningStatus = 0
+                activeStatus = 0
+                expectedDataBytes = 0
+                collectedCount = 0
+                skipCommonBytes = 0
+                continue
+            }
+            if (b >= 0x80) {
+                inSysEx = false
+                activeStatus = 0
+                expectedDataBytes = 0
+                collectedCount = 0
+                if (b >= 0xF0) {
+                    runningStatus = 0
+                    skipCommonBytes =
+                        when (b) {
+                            0xF1, 0xF3 -> 1
+                            0xF2 -> 2
+                            else -> 0
+                        }
+                } else {
+                    skipCommonBytes = 0
+                    runningStatus = b
+                    activeStatus = b
+                    expectedDataBytes = expectedDataCountForStatus(b)
+                }
+                continue
+            }
+
+            // Data byte (< 0x80)
+            if (inSysEx) continue
+            if (skipCommonBytes > 0) {
+                skipCommonBytes--
+                continue
+            }
+            if (activeStatus == 0) {
+                if (runningStatus in 0x80..0xEF) {
+                    activeStatus = runningStatus
+                    expectedDataBytes = expectedDataCountForStatus(runningStatus)
+                    collectedCount = 0
+                } else {
+                    continue
+                }
+            }
+
+            if (expectedDataBytes == 1) {
+                buildParsedMessage(activeStatus, b, 0)?.let { out.add(it) }
+                activeStatus = 0
+                collectedCount = 0
+            } else if (expectedDataBytes == 2) {
+                if (collectedCount == 0) {
+                    data0 = b
+                    collectedCount = 1
+                } else {
+                    buildParsedMessage(activeStatus, data0, b)?.let { out.add(it) }
+                    activeStatus = 0
+                    collectedCount = 0
+                }
+            }
+        }
+        return out
+    }
+
+    fun reset() {
+        runningStatus = 0
+        activeStatus = 0
+        expectedDataBytes = 0
+        collectedCount = 0
+        data0 = 0
+        inSysEx = false
+        skipCommonBytes = 0
+    }
+
+    private fun expectedDataCountForStatus(status: Int): Int =
+        when (status and 0xF0) {
+            0xC0, 0xD0 -> 1
+            else -> 2
+        }
+
+    private fun buildParsedMessage(
+        status: Int,
+        d1: Int,
+        d2: Int,
+    ): ParsedMidiMessage? {
+        val command = status and 0xF0
+        val channel = status and 0x0F
+        return when (command) {
+            0x90 -> {
+                if (d2 > 0) {
+                    ParsedMidiMessage.NoteOn(channel, d1, d2)
+                } else {
+                    ParsedMidiMessage.NoteOff(channel, d1)
+                }
+            }
+            0x80 -> ParsedMidiMessage.NoteOff(channel, d1)
+            0xB0 -> ParsedMidiMessage.ControlChange(channel, d1, d2 / 127.0f)
+            0xC0 -> ParsedMidiMessage.ProgramChange(channel, d1)
+            0xE0 -> {
+                val bend = ((d2 shl 7) or d1) - 8192
+                ParsedMidiMessage.PitchBend(channel, (bend / 8192.0f).coerceIn(-1f, 1f))
+            }
+            else -> null
+        }
+    }
+}
+
+/**
  * Pure parser for incoming MIDI 1.0 channel messages.
  * Keeps incoming channel (`0..15`) intact for multi-channel firmware routing.
  */
@@ -56,135 +204,208 @@ internal fun parseMidiMessage(
     count: Int,
 ): ParsedMidiMessage? {
     if (msg == null || offset < 0 || count < 2 || offset + count > msg.size) return null
-
-    val status = msg[offset].toInt() and 0xFF
-    val command = status and 0xF0
-    val channel = status and 0x0F
-
-    return when (command) {
-        0x90 -> {
-            if (count < 3) return null
-            val note = msg[offset + 1].toInt() and 0x7F
-            val velocity = msg[offset + 2].toInt() and 0x7F
-            if (velocity > 0) {
-                ParsedMidiMessage.NoteOn(channel, note, velocity)
-            } else {
-                ParsedMidiMessage.NoteOff(channel, note)
-            }
-        }
-        0x80 -> {
-            if (count < 3) return null
-            val note = msg[offset + 1].toInt() and 0x7F
-            ParsedMidiMessage.NoteOff(channel, note)
-        }
-        0xB0 -> {
-            if (count < 3) return null
-            val controller = msg[offset + 1].toInt() and 0x7F
-            val value = (msg[offset + 2].toInt() and 0x7F) / 127.0f
-            ParsedMidiMessage.ControlChange(channel, controller, value)
-        }
-        0xC0 -> {
-            val program = msg[offset + 1].toInt() and 0x7F
-            ParsedMidiMessage.ProgramChange(channel, program)
-        }
-        0xE0 -> {
-            if (count < 3) return null
-            val lsb = msg[offset + 1].toInt() and 0x7F
-            val msb = msg[offset + 2].toInt() and 0x7F
-            val bend = ((msb shl 7) or lsb) - 8192
-            ParsedMidiMessage.PitchBend(channel, (bend / 8192.0f).coerceIn(-1f, 1f))
-        }
-        else -> null
-    }
+    val framer = MidiByteStreamFramer()
+    return framer.feed(msg, offset, count).firstOrNull()
 }
 
 /**
  * Manages USB MIDI device connections and message routing.
  *
- * Incoming note/CC/program/pitch events are forwarded to [router] with their
- * 0-based MIDI channel (`0..15`). Sustain pedal (CC 64) is tracked per channel.
+ * Automatically opens every available hardware/external MIDI output port (so controllers like
+ * Samson Graphite M25 work immediately on plug-in or app start without manual pairing), frames
+ * multi-message USB byte streams cleanly, and tracks sustain per channel (`0..15`).
  */
 class MidiController(context: Context, val router: MidiRouter) {
 
-    private val midiManager = context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
+    private data class OpenedMidiDevice(
+        val info: MidiDeviceInfo,
+        val device: MidiDevice,
+        val ports: List<MidiOutputPort>,
+        val displayName: String,
+    )
+
+    private val appContext = context.applicationContext
+    private val midiManager = appContext.getSystemService(Context.MIDI_SERVICE) as? MidiManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scanning = AtomicBoolean(false)
+    private val defaultFramer = MidiByteStreamFramer()
+
     private val deviceCallback = object : MidiManager.DeviceCallback() {
-        override fun onDeviceAdded(device: MidiDeviceInfo) { refreshDevices() }
-        override fun onDeviceRemoved(device: MidiDeviceInfo) {
+        override fun onDeviceAdded(device: MidiDeviceInfo) {
             refreshDevices()
-            if (_activeDevice.value?.info == device) disconnect()
+            if (scanning.get()) {
+                openDeviceIfNeeded(device)
+            }
+        }
+
+        override fun onDeviceRemoved(device: MidiDeviceInfo) {
+            closeDeviceById(device.id)
+            refreshDevices()
         }
     }
 
     private val _connectedDevices = MutableStateFlow<List<MidiDeviceInfo>>(emptyList())
     val connectedDevices: StateFlow<List<MidiDeviceInfo>> = _connectedDevices.asStateFlow()
 
+    private val _connectedDeviceNames = MutableStateFlow<List<String>>(emptyList())
+    val connectedDeviceNames: StateFlow<List<String>> = _connectedDeviceNames.asStateFlow()
+
     private val _activeDevice = MutableStateFlow<MidiDevice?>(null)
     val activeDevice: StateFlow<MidiDevice?> = _activeDevice.asStateFlow()
 
     private val portLock = Any()
-    private var outputPort: MidiOutputPort? = null
+    private val openConnections = LinkedHashMap<Int, OpenedMidiDevice>()
+    private val openingTokens = HashMap<Int, Long>()
+    private var nextOpenToken = 0L
+    private val defaultFramerLock = Any()
 
     // Per-channel sustain state guarded across MIDI binder & lifecycle threads.
     private val sustainLock = Any()
     private val sustainByChannel = mutableSetOf<Int>()
     private val sustainedNotes = mutableSetOf<Pair<Int, Int>>()
 
-    /** Start listening for MIDI device connections (idempotent). */
+    /** Start listening for MIDI devices and automatically connect all external MIDI output ports. */
     fun startScanning() {
         val manager = midiManager ?: return
-        if (!scanning.compareAndSet(false, true)) return
-        manager.registerDeviceCallback(deviceCallback, mainHandler)
-        refreshDevices()
+        if (scanning.compareAndSet(false, true)) {
+            registerCallbackCompat(manager)
+        }
+        rescanAndConnect()
     }
 
-    /** Connect to the first available MIDI device */
+    /** Re-enumerate attached MIDI devices and open any not yet connected. */
+    fun rescanAndConnect() {
+        val devices = refreshDevices()
+        if (!scanning.get()) return
+        devices.forEach { info -> openDeviceIfNeeded(info) }
+    }
+
+    /** Connect to the first available MIDI device. */
     suspend fun connectToFirst(): Boolean = withContext(Dispatchers.IO) {
         val devices = getDeviceList()
         if (devices.isEmpty()) return@withContext false
         connectToDevice(devices.first())
     }
 
-    /** Connect to a specific MIDI device */
+    /** Connect to all output ports on a specific MIDI device. */
     suspend fun connectToDevice(deviceInfo: MidiDeviceInfo): Boolean = withContext(Dispatchers.IO) {
-        val manager = midiManager ?: return@withContext false
-        if (!scanning.get()) return@withContext false
-        manager.openDevice(deviceInfo, { device ->
-            if (device == null) return@openDevice
-            val portInfo = device.info.ports.firstOrNull { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
-            if (portInfo == null) {
-                device.close()
-                return@openDevice
-            }
-            val port = device.openOutputPort(portInfo.portNumber)
-            if (port == null) {
-                device.close()
-                return@openDevice
-            }
-            synchronized(portLock) {
-                if (!scanning.get()) {
-                    port.close()
-                    device.close()
-                    return@openDevice
-                }
-                port.connect(object : android.media.midi.MidiReceiver() {
-                    override fun onSend(msg: ByteArray?, offset: Int, count: Int, timestamp: Long) {
-                        handleMidiMessage(msg, offset, count)
-                    }
-                })
-                outputPort?.close()
-                outputPort = port
-                _activeDevice.value?.close()
-                _activeDevice.value = device
-            }
-            refreshDevices()
-        }, mainHandler)
-        true
+        openDeviceIfNeeded(deviceInfo)
     }
 
-    /** Disconnect from the current device and release any sustained notes cleanly. */
-    fun disconnect() {
+    private fun openDeviceIfNeeded(deviceInfo: MidiDeviceInfo): Boolean {
+        val manager = midiManager ?: return false
+        if (!scanning.get()) return false
+        if (deviceInfo.outputPortCount <= 0) return false
+
+        val openToken: Long =
+            synchronized(portLock) {
+                if (openConnections.containsKey(deviceInfo.id) || openingTokens.containsKey(deviceInfo.id)) {
+                    return true
+                }
+                val tok = ++nextOpenToken
+                openingTokens[deviceInfo.id] = tok
+                tok
+            }
+
+        val label = resolveDeviceDisplayName(deviceInfo)
+        manager.openDevice(deviceInfo, { device ->
+            if (device == null) {
+                synchronized(portLock) {
+                    if (openingTokens[deviceInfo.id] == openToken) {
+                        openingTokens.remove(deviceInfo.id)
+                    }
+                }
+                Log.w(TAG, "Failed to open MIDI device: $label")
+                return@openDevice
+            }
+
+            val shouldProceedBeforePorts =
+                synchronized(portLock) {
+                    scanning.get() && openingTokens[deviceInfo.id] == openToken
+                }
+            if (!shouldProceedBeforePorts) {
+                runCatching { device.close() }
+                return@openDevice
+            }
+
+            val outputPortInfos =
+                device.info.ports.filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
+            val openedPorts =
+                outputPortInfos.mapNotNull { portInfo ->
+                    val port = runCatching { device.openOutputPort(portInfo.portNumber) }.getOrNull()
+                    if (port != null) {
+                        val portFramer = MidiByteStreamFramer()
+                        port.connect(object : android.media.midi.MidiReceiver() {
+                            override fun onSend(msg: ByteArray?, offset: Int, count: Int, timestamp: Long) {
+                                handleFramedBytes(portFramer, msg, offset, count)
+                            }
+                        })
+                    }
+                    port
+                }
+
+            if (openedPorts.isEmpty()) {
+                synchronized(portLock) {
+                    if (openingTokens[deviceInfo.id] == openToken) {
+                        openingTokens.remove(deviceInfo.id)
+                    }
+                }
+                runCatching { device.close() }
+                Log.w(TAG, "Opened MIDI device $label had no usable output ports")
+                return@openDevice
+            }
+
+            val stillAttached = getDeviceList().any { it.id == deviceInfo.id }
+            synchronized(portLock) {
+                val activeTokenMatches = openingTokens[deviceInfo.id] == openToken
+                if (activeTokenMatches) {
+                    openingTokens.remove(deviceInfo.id)
+                }
+                if (!scanning.get() || !activeTokenMatches || !stillAttached) {
+                    openedPorts.forEach { runCatching { it.close() } }
+                    runCatching { device.close() }
+                    return@openDevice
+                }
+                openConnections.remove(deviceInfo.id)?.let { prev ->
+                    prev.ports.forEach { runCatching { it.close() } }
+                    runCatching { prev.device.close() }
+                }
+                openConnections[deviceInfo.id] =
+                    OpenedMidiDevice(
+                        info = device.info,
+                        device = device,
+                        ports = openedPorts,
+                        displayName = label,
+                    )
+                publishOpenDeviceStateLocked()
+            }
+            Log.i(TAG, "Connected USB MIDI device: $label (${openedPorts.size} output port(s))")
+            refreshDevices()
+        }, mainHandler)
+        return true
+    }
+
+    private fun closeDeviceById(deviceId: Int) {
+        val removed =
+            synchronized(portLock) {
+                openingTokens.remove(deviceId)
+                openConnections.remove(deviceId)?.also { publishOpenDeviceStateLocked() }
+            }
+        if (removed != null) {
+            removed.ports.forEach { runCatching { it.close() } }
+            runCatching { removed.device.close() }
+            Log.i(TAG, "Disconnected USB MIDI device: ${removed.displayName}")
+        }
+        releaseAllSustainedAndHeldControls()
+    }
+
+    private fun publishOpenDeviceStateLocked() {
+        val connections = openConnections.values.toList()
+        _activeDevice.value = connections.lastOrNull()?.device
+        _connectedDeviceNames.value = connections.map { it.displayName }
+    }
+
+    private fun releaseAllSustainedAndHeldControls() {
         val released =
             synchronized(sustainLock) {
                 sustainByChannel.clear()
@@ -193,40 +414,109 @@ class MidiController(context: Context, val router: MidiRouter) {
         released.forEach { (ch, note) -> router.processNoteOff(note, ch) }
         router.releaseHeldMidiButtons()
         Fm1NativeBridge.clearMidiButtons()
-        synchronized(portLock) {
-            outputPort?.close()
-            outputPort = null
-            _activeDevice.value?.close()
-            _activeDevice.value = null
+    }
+
+    /** Disconnect from all active MIDI devices and release any sustained notes or held panel buttons cleanly. */
+    fun disconnect() {
+        releaseAllSustainedAndHeldControls()
+        synchronized(defaultFramerLock) {
+            defaultFramer.reset()
+        }
+        val toClose =
+            synchronized(portLock) {
+                openingTokens.clear()
+                openConnections.values.toList().also {
+                    openConnections.clear()
+                    publishOpenDeviceStateLocked()
+                }
+            }
+        toClose.forEach { conn ->
+            conn.ports.forEach { runCatching { it.close() } }
+            runCatching { conn.device.close() }
         }
         refreshDevices()
     }
 
     internal fun handleIncomingMessage(msg: ByteArray?, offset: Int, count: Int) {
-        handleMidiMessage(msg, offset, count)
+        synchronized(defaultFramerLock) {
+            handleFramedBytes(defaultFramer, msg, offset, count)
+        }
     }
 
     fun stopScanning() {
-        if (!scanning.compareAndSet(true, false)) {
-            disconnect()
-            return
+        val manager = midiManager
+        if (scanning.compareAndSet(true, false) && manager != null) {
+            runCatching { manager.unregisterDeviceCallback(deviceCallback) }
         }
-        midiManager?.unregisterDeviceCallback(deviceCallback)
         disconnect()
     }
 
-    private fun refreshDevices() {
-        _connectedDevices.value = getDeviceList()
+    private fun refreshDevices(): List<MidiDeviceInfo> {
+        val list = getDeviceList()
+        _connectedDevices.value = list
+        return list
     }
 
     private fun getDeviceList(): List<MidiDeviceInfo> {
-        return midiManager?.devices?.filter {
-            it.ports.any { p -> p.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
-        }?.toList() ?: emptyList()
+        val manager = midiManager ?: return emptyList()
+        val raw =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                getByteStreamDevicesApi33(manager)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.devices.toList()
+            }
+        return raw.filter { info ->
+            info.ports.any { p -> p.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
+        }
     }
 
-    private fun handleMidiMessage(msg: ByteArray?, offset: Int, count: Int) {
-        when (val parsed = parseMidiMessage(msg, offset, count)) {
+    private fun registerCallbackCompat(manager: MidiManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerByteStreamCallbackApi33(manager)
+        } else {
+            @Suppress("DEPRECATION")
+            manager.registerDeviceCallback(deviceCallback, mainHandler)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun getByteStreamDevicesApi33(manager: MidiManager): List<MidiDeviceInfo> =
+        manager.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM).toList()
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun registerByteStreamCallbackApi33(manager: MidiManager) {
+        manager.registerDeviceCallback(
+            MidiManager.TRANSPORT_MIDI_BYTE_STREAM,
+            { command -> mainHandler.post(command) },
+            deviceCallback,
+        )
+    }
+
+    private fun resolveDeviceDisplayName(info: MidiDeviceInfo): String {
+        val props = info.properties
+        val explicit = props.getString(MidiDeviceInfo.PROPERTY_NAME)?.trim().orEmpty()
+        if (explicit.isNotEmpty()) return explicit
+        val product = props.getString(MidiDeviceInfo.PROPERTY_PRODUCT)?.trim().orEmpty()
+        val manufacturer = props.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER)?.trim().orEmpty()
+        val combined = listOf(manufacturer, product).filter { it.isNotEmpty() }.joinToString(" ")
+        return combined.ifEmpty { "MIDI Device #${info.id}" }
+    }
+
+    private fun handleFramedBytes(
+        framer: MidiByteStreamFramer,
+        msg: ByteArray?,
+        offset: Int,
+        count: Int,
+    ) {
+        val messages = framer.feed(msg, offset, count)
+        for (parsed in messages) {
+            dispatchParsedMidiMessage(parsed)
+        }
+    }
+
+    private fun dispatchParsedMidiMessage(parsed: ParsedMidiMessage) {
+        when (parsed) {
             is ParsedMidiMessage.NoteOn -> {
                 synchronized(sustainLock) {
                     sustainedNotes.remove(parsed.channel to parsed.note)
@@ -271,7 +561,10 @@ class MidiController(context: Context, val router: MidiRouter) {
             is ParsedMidiMessage.PitchBend -> {
                 router.processPitchBend(parsed.normalized, parsed.channel)
             }
-            null -> Unit
         }
+    }
+
+    companion object {
+        private const val TAG = "MidiController"
     }
 }

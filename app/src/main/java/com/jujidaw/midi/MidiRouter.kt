@@ -8,6 +8,7 @@ import com.jujidaw.data.MIDI_BANK_GLOBAL
 import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
 import com.jujidaw.data.MidiMapping
 import com.jujidaw.data.MidiMappingRepository
+import com.jujidaw.data.PITCH_BEND_VIRTUAL_CC
 import com.jujidaw.data.midiBankForTarget
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.ParamIds
@@ -128,6 +129,8 @@ class MidiRouter(
     private val programChangeSender: (Int, Int) -> Boolean = TrackInstrumentRegistry::programChange,
     private val fm1EncoderTurner: (String, Int, Int) -> Boolean = Fm1NativeBridge::turnEncoder,
     private val fm1ButtonSetter: (String, Int, Boolean) -> Boolean = Fm1NativeBridge::setMidiButtonPressed,
+    private val noteOnHook: ((trackIndex: Int, note: Int, velocity: Int) -> Boolean)? = null,
+    private val noteOffHook: ((trackIndex: Int, note: Int) -> Boolean)? = null,
 ) {
     // ── scope ──────────────────────────────────────────────────────────────
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -156,6 +159,7 @@ class MidiRouter(
     var focusedTrackIndex: Int? = null
 
     private val activeNoteDestinations = ConcurrentHashMap<Pair<Int, Int>, ResolvedNoteDestination>()
+    private val activeNoteButtonTargets = ConcurrentHashMap<Pair<Int, Int>, MidiTarget.Fm1ButtonTarget>()
     private val encoderDeltaTracker = Fm1EncoderDeltaTracker()
     private val heldButtonsLock = Any()
     private val heldMidiButtons = HashSet<MidiTarget.Fm1ButtonTarget>()
@@ -257,15 +261,14 @@ class MidiRouter(
 
     /** Release any momentary MIDI-mapped FM-1 panel buttons currently held (scoped to [moduleId] when given). */
     fun releaseHeldMidiButtons(moduleId: String? = null) {
-        val toRelease =
-            synchronized(heldButtonsLock) {
-                val matching =
-                    heldMidiButtons.filter { moduleId == null || it.moduleId == moduleId }
-                heldMidiButtons.removeAll(matching.toSet())
-                matching
+        synchronized(heldButtonsLock) {
+            val matching =
+                heldMidiButtons.filter { moduleId == null || it.moduleId == moduleId }
+            heldMidiButtons.removeAll(matching.toSet())
+            activeNoteButtonTargets.entries.removeAll { moduleId == null || it.value.moduleId == moduleId }
+            matching.forEach { target ->
+                fm1ButtonSetter(target.moduleId, target.bit, false)
             }
-        toRelease.forEach { target ->
-            fm1ButtonSetter(target.moduleId, target.bit, false)
         }
     }
 
@@ -297,24 +300,21 @@ class MidiRouter(
     }
 
     private fun releaseSingleMidiButtonHold(target: MidiTarget.Fm1ButtonTarget) {
-        val wasHeld = synchronized(heldButtonsLock) { heldMidiButtons.remove(target) }
-        if (wasHeld) {
-            fm1ButtonSetter(target.moduleId, target.bit, false)
+        synchronized(heldButtonsLock) {
+            activeNoteButtonTargets.entries.removeAll { it.value == target }
+            if (heldMidiButtons.remove(target)) {
+                fm1ButtonSetter(target.moduleId, target.bit, false)
+            }
         }
     }
 
     private fun upsertMappingInMemory(mapping: MidiMapping) {
         val bank = mapping.effectiveBankId()
-        val target = mapping.effectiveTarget()
         val normalized = mapping.copy(bankId = bank)
         val replacedTargets =
             synchronized(mappingsLock) {
                 mutationEpoch.incrementAndGet()
-                val matching =
-                    _mappings.value.filter {
-                        it.effectiveBankId() == bank &&
-                            (it.ccNumber == normalized.ccNumber || it.effectiveTarget() == target)
-                    }
+                val matching = _mappings.value.filter { it.conflictsInSameBankWith(normalized) }
                 val next = _mappings.value.filterNot { it in matching } + normalized
                 _mappings.value = next
                 matching.map { it.effectiveTarget() }
@@ -327,19 +327,55 @@ class MidiRouter(
     // ── Note routing ───────────────────────────────────────────────────────
 
     /**
-     * Route a MIDI Note On to the correct engine call based on
-     * [keyboardTarget].
+     * Route a MIDI Note On to an armed/mapped panel button or the active/focused instrument track.
      */
     fun processNoteOn(
         note: Int,
         velocity: Int,
         channel: Int = 0,
     ) {
+        // Allow mapping hardware drum pads (Note On) directly to FM-1 panel buttons during MIDI Learn.
+        val candidateLearn = _learnTarget.get()
+        if (candidateLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(candidateLearn, null)) {
+            completeLearnCapture(
+                ccNumber = -1,
+                normalizedValue = velocity / 127f,
+                triggerNote = note,
+                triggerChannel = channel,
+                capturedTarget = candidateLearn,
+            )
+            return
+        }
+
+        val activeBank = activeEngineBankId()
+        val prevBank = lastDispatchedBank.getAndSet(activeBank)
+        if (prevBank != null && prevBank != activeBank) {
+            releaseHeldMidiButtons(prevBank)
+        }
+        val padButtonMapping =
+            _mappings.value.firstOrNull {
+                it.effectiveBankId() == activeBank &&
+                    it.triggerNote == note &&
+                    (it.triggerChannel == null || it.triggerChannel == channel)
+            }
+        val mappedButton = padButtonMapping?.effectiveTarget() as? MidiTarget.Fm1ButtonTarget
+        if (mappedButton != null) {
+            synchronized(heldButtonsLock) {
+                activeNoteButtonTargets[channel to note] = mappedButton
+                heldMidiButtons.add(mappedButton)
+                fm1ButtonSetter(mappedButton.moduleId, mappedButton.bit, true)
+            }
+            return
+        }
+
+        val focusedTrack = focusedTrackIndex
+        val effectiveTrack = focusedTrack ?: activeTrackProvider()
+        val effectiveKeyboardTarget = if (focusedTrack != null) KeyboardTarget.Synth else keyboardTarget
         val dest =
             resolveNoteDestination(
-                target = keyboardTarget,
-                activeTrack = ActiveTrackStore.activeTrack.value,
-                sourceForTrack = TrackInstrumentRegistry::sourceForTrack,
+                target = effectiveKeyboardTarget,
+                activeTrack = effectiveTrack,
+                sourceForTrack = trackSourceProvider,
                 note = note,
             )
         val key = channel to note
@@ -347,6 +383,9 @@ class MidiRouter(
             if (prev != dest) dispatchResolvedNoteOff(prev, note)
         }
         activeNoteDestinations[key] = dest
+        if (dest is ResolvedNoteDestination.ModuleTrack && noteOnHook != null) {
+            if (noteOnHook.invoke(dest.trackIndex, note, velocity)) return
+        }
         val sampleTime = if (SynthEngine.isLoaded) SynthEngine.getPlayheadSample() else 0L
         when (dest) {
             is ResolvedNoteDestination.FeluccaTrack -> {
@@ -358,6 +397,7 @@ class MidiRouter(
                 NotePerformanceEventBus.emitNoteOn(note, velocity, dest.trackIndex, padIndex = -1, sampleTime = sampleTime)
             }
             is ResolvedNoteDestination.SubtractiveTrack -> {
+                if (noteOnHook != null && noteOnHook.invoke(dest.trackIndex, note, velocity)) return
                 if (dest.trackIndex == 0) {
                     SynthEngine.noteOn(note, velocity)
                 } else {
@@ -385,11 +425,30 @@ class MidiRouter(
         note: Int,
         channel: Int = 0,
     ) {
+        val handledButton =
+            synchronized(heldButtonsLock) {
+                val mappedButton = activeNoteButtonTargets.remove(channel to note)
+                if (mappedButton != null) {
+                    activeNoteButtonTargets.entries.removeAll { it.value == mappedButton }
+                    if (heldMidiButtons.remove(mappedButton)) {
+                        fm1ButtonSetter(mappedButton.moduleId, mappedButton.bit, false)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        if (handledButton) {
+            return
+        }
+        val focusedTrack = focusedTrackIndex
+        val effectiveTrack = focusedTrack ?: activeTrackProvider()
+        val effectiveKeyboardTarget = if (focusedTrack != null) KeyboardTarget.Synth else keyboardTarget
         val dest =
             activeNoteDestinations.remove(channel to note) ?: resolveNoteDestination(
-                target = keyboardTarget,
-                activeTrack = ActiveTrackStore.activeTrack.value,
-                sourceForTrack = TrackInstrumentRegistry::sourceForTrack,
+                target = effectiveKeyboardTarget,
+                activeTrack = effectiveTrack,
+                sourceForTrack = trackSourceProvider,
                 note = note,
             )
         dispatchResolvedNoteOff(dest, note)
@@ -399,6 +458,15 @@ class MidiRouter(
         dest: ResolvedNoteDestination,
         note: Int,
     ) {
+        if (noteOffHook != null && (dest is ResolvedNoteDestination.ModuleTrack || dest is ResolvedNoteDestination.SubtractiveTrack)) {
+            val trk =
+                when (dest) {
+                    is ResolvedNoteDestination.ModuleTrack -> dest.trackIndex
+                    is ResolvedNoteDestination.SubtractiveTrack -> dest.trackIndex
+                    else -> 0
+                }
+            if (noteOffHook.invoke(trk, note)) return
+        }
         val sampleTime = if (SynthEngine.isLoaded) SynthEngine.getPlayheadSample() else 0L
         when (dest) {
             is ResolvedNoteDestination.FeluccaTrack -> {
@@ -449,36 +517,13 @@ class MidiRouter(
         // ── Learn capture ──────────────────────────────────────────────
         val capturedTarget = _learnTarget.getAndSet(null)
         if (capturedTarget != null) {
-            val bankId = midiBankForTarget(capturedTarget)
-            val mapping =
-                MidiMapping(
-                    ccNumber = ccNumber,
-                    target = capturedTarget,
-                    minValue = 0f,
-                    maxValue = 1f,
-                    bankId = bankId,
-                )
-            upsertMappingInMemory(mapping)
-            persistScope.launch {
-                mappingStore.addMapping(mapping)
-            }
-
-            when (capturedTarget) {
-                is MidiTarget.Fm1EncoderTarget -> {
-                    // Prime delta baseline without jumping presets/parameters during capture.
-                    encoderDeltaTracker.prime(capturedTarget.moduleId, capturedTarget.role, ccNumber, value)
-                }
-                is MidiTarget.Fm1ButtonTarget -> {
-                    // Avoid firing momentary hardware actions (SAVE, PLAY, REC) on learn capture.
-                }
-                else -> {
-                    applyValueToTarget(capturedTarget, value, ccNumber)
-                }
-            }
-
-            // Notify UI listeners (toast, highlight, …)
-            onLearnCaptured?.invoke(ccNumber, capturedTarget, value)
-            learnListeners.forEach { it.invoke(ccNumber, capturedTarget, value) }
+            completeLearnCapture(
+                ccNumber = ccNumber,
+                normalizedValue = value,
+                triggerNote = null,
+                triggerChannel = null,
+                capturedTarget = capturedTarget,
+            )
             return
         }
 
@@ -490,13 +535,17 @@ class MidiRouter(
         }
         val snapshot = _mappings.value
         val engineMapping =
-            snapshot.firstOrNull { it.ccNumber == ccNumber && it.effectiveBankId() == activeBank }
+            snapshot.firstOrNull {
+                it.triggerNote == null && it.ccNumber == ccNumber && it.effectiveBankId() == activeBank
+            }
         if (engineMapping != null) {
             applyMapping(engineMapping, value)
             return
         }
         val globalMapping =
-            snapshot.firstOrNull { it.ccNumber == ccNumber && it.effectiveBankId() == MIDI_BANK_GLOBAL }
+            snapshot.firstOrNull {
+                it.triggerNote == null && it.ccNumber == ccNumber && it.effectiveBankId() == MIDI_BANK_GLOBAL
+            }
         if (globalMapping != null) {
             applyMapping(globalMapping, value)
             return
@@ -535,12 +584,39 @@ class MidiRouter(
 
     // ── Pitch bend ─────────────────────────────────────────────────────────
 
-    /** Route MIDI Pitch Bend (-1 … +1). */
+    /** Route MIDI Pitch Bend (-1 … +1), or capture it as [PITCH_BEND_VIRTUAL_CC] during learn. */
     fun processPitchBend(
         value: Float,
         @Suppress("UNUSED_PARAMETER") channel: Int = 0,
     ) {
-        val clamped = value.coerceIn(-1f, 1f)
+        val clamped = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+        val normalized01 = (clamped + 1f) * 0.5f
+
+        val capturedTarget = _learnTarget.getAndSet(null)
+        if (capturedTarget != null) {
+            completeLearnCapture(
+                ccNumber = PITCH_BEND_VIRTUAL_CC,
+                normalizedValue = normalized01,
+                triggerNote = null,
+                triggerChannel = null,
+                capturedTarget = capturedTarget,
+            )
+            return
+        }
+
+        val activeBank = activeEngineBankId()
+        val snapshot = _mappings.value
+        val pbMapping =
+            snapshot.firstOrNull {
+                it.triggerNote == null && it.ccNumber == PITCH_BEND_VIRTUAL_CC && it.effectiveBankId() == activeBank
+            } ?: snapshot.firstOrNull {
+                it.triggerNote == null && it.ccNumber == PITCH_BEND_VIRTUAL_CC && it.effectiveBankId() == MIDI_BANK_GLOBAL
+            }
+        if (pbMapping != null) {
+            applyMapping(pbMapping, normalized01)
+            return
+        }
+
         val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
         if (trackSourceProvider(effectiveTrack) is TrackSoundSource.FirmwareModule) {
             pitchBendSender(effectiveTrack, clamped)
@@ -548,6 +624,46 @@ class MidiRouter(
         }
         SynthEngine.setParam(ParamIds.PITCH_BEND, clamped)
         TrackSynthSessionStore.updateParam(effectiveTrack, ParamIds.PITCH_BEND, clamped)
+    }
+
+    private fun completeLearnCapture(
+        ccNumber: Int,
+        normalizedValue: Float,
+        triggerNote: Int?,
+        triggerChannel: Int?,
+        capturedTarget: MidiTarget,
+    ) {
+        val bankId = midiBankForTarget(capturedTarget)
+        val mapping =
+            MidiMapping(
+                ccNumber = ccNumber,
+                target = capturedTarget,
+                minValue = 0f,
+                maxValue = 1f,
+                bankId = bankId,
+                triggerNote = triggerNote,
+                triggerChannel = triggerChannel,
+            )
+        upsertMappingInMemory(mapping)
+        persistScope.launch {
+            mappingStore.addMapping(mapping)
+        }
+
+        when (capturedTarget) {
+            is MidiTarget.Fm1EncoderTarget -> {
+                encoderDeltaTracker.prime(capturedTarget.moduleId, capturedTarget.role, ccNumber, normalizedValue)
+            }
+            is MidiTarget.Fm1ButtonTarget -> {
+                // Avoid firing momentary hardware actions (SAVE, PLAY, REC) on learn capture.
+            }
+            else -> {
+                applyValueToTarget(capturedTarget, normalizedValue, ccNumber)
+            }
+        }
+
+        val listenerCode = if (triggerNote != null) -(triggerNote + 1) else ccNumber
+        onLearnCaptured?.invoke(listenerCode, capturedTarget, normalizedValue)
+        learnListeners.forEach { it.invoke(listenerCode, capturedTarget, normalizedValue) }
     }
 
     // ── Learn control ──────────────────────────────────────────────────────
@@ -693,8 +809,8 @@ class MidiRouter(
                     } else {
                         heldMidiButtons.remove(target)
                     }
+                    fm1ButtonSetter(target.moduleId, target.bit, pressed)
                 }
-                fm1ButtonSetter(target.moduleId, target.bit, pressed)
             }
         }
     }

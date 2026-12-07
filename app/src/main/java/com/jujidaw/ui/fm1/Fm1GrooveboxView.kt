@@ -78,6 +78,7 @@ import com.jujidaw.audio.fm1.Fm1EncoderSpec
 import com.jujidaw.audio.fm1.Fm1NativeBridge
 import com.jujidaw.audio.fm1.Fm1Telemetry
 import com.jujidaw.data.MidiMapping
+import com.jujidaw.data.formatMidiInputBadge
 import com.jujidaw.midi.MidiRouter
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.PPQ
@@ -317,24 +318,24 @@ fun Fm1GrooveboxView(
         remember(allMappings, config.moduleId) {
             allMappings.filter { it.effectiveBankId() == config.moduleId }
         }
-    val encoderCcByRole =
+    val encoderBadgeByRole =
         remember(bankMappings, config.moduleId) {
             buildMap {
                 bankMappings.forEach { m ->
                     val t = m.effectiveTarget()
                     if (t is MidiTarget.Fm1EncoderTarget && t.moduleId == config.moduleId) {
-                        put(t.role, m.ccNumber)
+                        put(t.role, m.inputBadge())
                     }
                 }
             }
         }
-    val buttonCcByBit =
+    val buttonBadgeByBit =
         remember(bankMappings, config.moduleId) {
             buildMap {
                 bankMappings.forEach { m ->
                     val t = m.effectiveTarget()
                     if (t is MidiTarget.Fm1ButtonTarget && t.moduleId == config.moduleId) {
-                        put(t.bit, m.ccNumber)
+                        put(t.bit, m.inputBadge())
                     }
                 }
             }
@@ -460,8 +461,14 @@ fun Fm1GrooveboxView(
                     (target is MidiTarget.Fm1EncoderTarget && target.moduleId == config.moduleId) ||
                         (target is MidiTarget.Fm1ButtonTarget && target.moduleId == config.moduleId)
                 if (matchesModule) {
+                    val inputDesc =
+                        if (ccNumber < 0) {
+                            formatMidiInputBadge(ccNumber = -1, triggerNote = -(ccNumber + 1))
+                        } else {
+                            formatMidiInputBadge(ccNumber = ccNumber, triggerNote = null)
+                        }
                     learnFeedbackFlow.value =
-                        learnFeedbackSeq.incrementAndGet() to "Mapped CC $ccNumber -> ${target.displayLabel}"
+                        learnFeedbackSeq.incrementAndGet() to "Mapped $inputDesc -> ${target.displayLabel}"
                 }
             }
             router.addLearnCapturedListener(listener)
@@ -675,10 +682,10 @@ fun Fm1GrooveboxView(
     }
     val armedLearnRole = (armedLearnTarget as? MidiTarget.Fm1EncoderTarget)?.takeIf { it.moduleId == config.moduleId }?.role
     val armedLearnBit = (armedLearnTarget as? MidiTarget.Fm1ButtonTarget)?.takeIf { it.moduleId == config.moduleId }?.bit
-    val armedMappedCc =
+    val armedMappedBadge =
         when (val armed = armedLearnTarget) {
-            is MidiTarget.Fm1EncoderTarget -> encoderCcByRole[armed.role]
-            is MidiTarget.Fm1ButtonTarget -> buttonCcByBit[armed.bit]
+            is MidiTarget.Fm1EncoderTarget -> encoderBadgeByRole[armed.role]
+            is MidiTarget.Fm1ButtonTarget -> buttonBadgeByBit[armed.bit]
             else -> null
         }
 
@@ -700,9 +707,9 @@ fun Fm1GrooveboxView(
                     uiHeldButtons = uiHeldButtons,
                     midiLearnMode = effectiveLearnMode,
                     armedLearnTarget = armedLearnTarget,
-                    armedMappedCc = armedMappedCc,
+                    armedMappedBadge = armedMappedBadge,
                     armedLearnBit = armedLearnBit,
-                    buttonCcByBit = buttonCcByBit,
+                    buttonBadgeByBit = buttonBadgeByBit,
                     mappedCount = bankMappings.size,
                     pulseScope = uiScope,
                     onToggleMidiLearn = { setLearnMode(!effectiveLearnMode) },
@@ -799,7 +806,7 @@ fun Fm1GrooveboxView(
                             Fm1MidiLearnBanner(
                                 config = config,
                                 armedLearnTarget = armedLearnTarget,
-                                armedMappedCc = armedMappedCc,
+                                armedMappedBadge = armedMappedBadge,
                                 mappedCount = bankMappings.size,
                                 onUnmapArmed = {
                                     armedLearnTarget?.let { target ->
@@ -836,7 +843,7 @@ fun Fm1GrooveboxView(
                                         config = config,
                                         midiLearnMode = effectiveLearnMode,
                                         armedLearnRole = armedLearnRole,
-                                        encoderCcByRole = encoderCcByRole,
+                                        encoderBadgeByRole = encoderBadgeByRole,
                                         onTurnEncoder = { role, steps ->
                                             Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
                                         },
@@ -867,7 +874,7 @@ fun Fm1GrooveboxView(
                                     config = config,
                                     midiLearnMode = effectiveLearnMode,
                                     armedLearnRole = armedLearnRole,
-                                    encoderCcByRole = encoderCcByRole,
+                                    encoderBadgeByRole = encoderBadgeByRole,
                                     onTurnEncoder = { role, steps ->
                                         Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
                                     },
@@ -885,7 +892,7 @@ fun Fm1GrooveboxView(
                             playing = telemetry.playing,
                             midiLearnMode = effectiveLearnMode,
                             armedLearnBit = armedLearnBit,
-                            buttonCcByBit = buttonCcByBit,
+                            buttonBadgeByBit = buttonBadgeByBit,
                             pulseScope = uiScope,
                             onPressChange = updateButtonMask,
                             onSelectLearnButton = { spec ->
@@ -1247,7 +1254,7 @@ private fun Fm1DawBridgeBar(
 private fun Fm1MidiLearnBanner(
     config: Fm1DeviceConfig,
     armedLearnTarget: MidiTarget?,
-    armedMappedCc: Int?,
+    armedMappedBadge: String?,
     mappedCount: Int,
     onUnmapArmed: () -> Unit,
     onClearBank: () -> Unit,
@@ -1256,10 +1263,16 @@ private fun Fm1MidiLearnBanner(
     val p = config.testTagPrefix
     val statusText =
         if (armedLearnTarget != null) {
-            val existingSuffix = if (armedMappedCc != null) " (currently CC $armedMappedCc)" else ""
-            "ARMED: ${armedLearnTarget.displayLabel}$existingSuffix — move a MIDI CC"
+            val existingSuffix = if (armedMappedBadge != null) " (currently $armedMappedBadge)" else ""
+            val hint =
+                if (armedLearnTarget is MidiTarget.Fm1ButtonTarget) {
+                    "move a CC, Pitch Bend, or hit a Pad"
+                } else {
+                    "move a CC or Pitch Bend"
+                }
+            "ARMED: ${armedLearnTarget.displayLabel}$existingSuffix — $hint"
         } else {
-            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then move a CC"
+            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then move knob or hit pad"
         }
     Row(
         modifier =
@@ -1281,7 +1294,7 @@ private fun Fm1MidiLearnBanner(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (armedLearnTarget != null && armedMappedCc != null) {
+        if (armedLearnTarget != null && armedMappedBadge != null) {
             Fm1BridgeActionButton(
                 label = "UNMAP",
                 active = true,
@@ -1316,9 +1329,9 @@ private fun Fm1FullscreenSurface(
     uiHeldButtons: Int,
     midiLearnMode: Boolean,
     armedLearnTarget: MidiTarget?,
-    armedMappedCc: Int?,
+    armedMappedBadge: String?,
     armedLearnBit: Int?,
-    buttonCcByBit: Map<Int, Int>,
+    buttonBadgeByBit: Map<Int, String>,
     mappedCount: Int,
     pulseScope: CoroutineScope,
     onToggleMidiLearn: () -> Unit,
@@ -1390,7 +1403,7 @@ private fun Fm1FullscreenSurface(
             Fm1MidiLearnBanner(
                 config = config,
                 armedLearnTarget = armedLearnTarget,
-                armedMappedCc = armedMappedCc,
+                armedMappedBadge = armedMappedBadge,
                 mappedCount = mappedCount,
                 onUnmapArmed = {
                     armedLearnTarget?.let(onUnmapTarget)
@@ -1432,7 +1445,7 @@ private fun Fm1FullscreenSurface(
                             playing = telemetry.playing,
                             midiLearnMode = midiLearnMode,
                             armedLearnBit = armedLearnBit,
-                            buttonCcByBit = buttonCcByBit,
+                            buttonBadgeByBit = buttonBadgeByBit,
                             pulseScope = pulseScope,
                             onPressChange = onPressChange,
                             onSelectLearnButton = onSelectLearnButton,
@@ -1464,7 +1477,7 @@ private fun Fm1FullscreenSurface(
                         playing = telemetry.playing,
                         midiLearnMode = midiLearnMode,
                         armedLearnBit = armedLearnBit,
-                        buttonCcByBit = buttonCcByBit,
+                        buttonBadgeByBit = buttonBadgeByBit,
                         pulseScope = pulseScope,
                         onPressChange = onPressChange,
                         onSelectLearnButton = onSelectLearnButton,
@@ -1615,7 +1628,7 @@ private fun Fm1EncoderRack(
     config: Fm1DeviceConfig,
     midiLearnMode: Boolean,
     armedLearnRole: Int?,
-    encoderCcByRole: Map<Int, Int>,
+    encoderBadgeByRole: Map<Int, String>,
     onTurnEncoder: (role: Int, steps: Int) -> Boolean,
     onSelectLearnEncoder: (Fm1EncoderSpec) -> Unit,
 ) {
@@ -1632,7 +1645,7 @@ private fun Fm1EncoderRack(
                     ringColor = colors.amber,
                     midiLearnMode = midiLearnMode,
                     isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
-                    mappedCc = encoderCcByRole[spec.role],
+                    mappedBadge = encoderBadgeByRole[spec.role],
                     onStep = { steps -> onTurnEncoder(spec.role, steps) },
                     onSelectLearn = { onSelectLearnEncoder(spec) },
                     modifier = Modifier.weight(1f),
@@ -1651,7 +1664,7 @@ private fun Fm1EncoderRack(
                     ringColor = colors.signalTeal,
                     midiLearnMode = midiLearnMode,
                     isArmedLearn = midiLearnMode && armedLearnRole == spec.role,
-                    mappedCc = encoderCcByRole[spec.role],
+                    mappedBadge = encoderBadgeByRole[spec.role],
                     onStep = { steps -> onTurnEncoder(spec.role, steps) },
                     onSelectLearn = { onSelectLearnEncoder(spec) },
                     modifier = Modifier.weight(1f),
@@ -1668,7 +1681,7 @@ private fun Fm1EncoderControl(
     ringColor: Color,
     midiLearnMode: Boolean,
     isArmedLearn: Boolean,
-    mappedCc: Int?,
+    mappedBadge: String?,
     onStep: (Int) -> Unit,
     onSelectLearn: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1680,7 +1693,7 @@ private fun Fm1EncoderControl(
     val activeRingColor =
         when {
             isArmedLearn -> colors.midiLearn
-            midiLearnMode && mappedCc != null -> colors.signalTeal
+            midiLearnMode && mappedBadge != null -> colors.signalTeal
             else -> ringColor
         }
 
@@ -1694,7 +1707,7 @@ private fun Fm1EncoderControl(
                         Modifier
                             .background(colors.midiLearn.copy(alpha = 0.14f))
                             .border(BorderHairline, colors.midiLearn, ControlShape)
-                    } else if (midiLearnMode && mappedCc != null) {
+                    } else if (midiLearnMode && mappedBadge != null) {
                         Modifier.border(BorderHairline, colors.signalTeal.copy(alpha = 0.6f), ControlShape)
                     } else {
                         Modifier
@@ -1789,7 +1802,7 @@ private fun Fm1EncoderControl(
             )
         }
         Text(
-            text = if (midiLearnMode && mappedCc != null) "${spec.label} · $mappedCc" else spec.label,
+            text = if (midiLearnMode && mappedBadge != null) "${spec.label} · $mappedBadge" else spec.label,
             style = CaptionSmall,
             color = if (isArmedLearn) colors.midiLearn else colors.textPrimary,
             maxLines = 1,
@@ -1806,7 +1819,7 @@ private fun Fm1PanelButtonGrid(
     playing: Boolean,
     midiLearnMode: Boolean,
     armedLearnBit: Int?,
-    buttonCcByBit: Map<Int, Int>,
+    buttonBadgeByBit: Map<Int, String>,
     pulseScope: CoroutineScope,
     onPressChange: (bit: Int, down: Boolean) -> Unit,
     onSelectLearnButton: (Fm1ButtonSpec) -> Unit,
@@ -1824,7 +1837,7 @@ private fun Fm1PanelButtonGrid(
                         playing = playing,
                         midiLearnMode = midiLearnMode,
                         armedLearnBit = armedLearnBit,
-                        buttonCcByBit = buttonCcByBit,
+                        buttonBadgeByBit = buttonBadgeByBit,
                         pulseScope = pulseScope,
                         onPressChange = onPressChange,
                         onSelectLearnButton = onSelectLearnButton,
@@ -1843,7 +1856,7 @@ private fun Fm1PanelButtonRow(
     playing: Boolean,
     midiLearnMode: Boolean,
     armedLearnBit: Int?,
-    buttonCcByBit: Map<Int, Int>,
+    buttonBadgeByBit: Map<Int, String>,
     pulseScope: CoroutineScope,
     onPressChange: (bit: Int, down: Boolean) -> Unit,
     onSelectLearnButton: (Fm1ButtonSpec) -> Unit,
@@ -1860,12 +1873,12 @@ private fun Fm1PanelButtonRow(
                 (ledButtons and bitMask) != 0 ||
                     (spec.bit == Fm1NativeBridge.BTN_PLAY && playing)
             val isArmed = midiLearnMode && armedLearnBit == spec.bit
-            val mappedCc = buttonCcByBit[spec.bit]
+            val mappedBadge = buttonBadgeByBit[spec.bit]
             val lit = isHeld || isLedLit
             val ledColor =
                 when {
                     isArmed -> colors.midiLearn
-                    midiLearnMode && mappedCc != null -> colors.signalTeal
+                    midiLearnMode && mappedBadge != null -> colors.signalTeal
                     !lit -> colors.soot3
                     spec.bit == Fm1NativeBridge.BTN_PLAY -> colors.statePlay
                     spec.bit == Fm1NativeBridge.BTN_REC -> colors.stateRecord
@@ -1874,7 +1887,7 @@ private fun Fm1PanelButtonRow(
             val borderColor =
                 when {
                     isArmed -> colors.midiLearn
-                    midiLearnMode && mappedCc != null -> colors.signalTeal
+                    midiLearnMode && mappedBadge != null -> colors.signalTeal
                     lit -> ledColor
                     else -> colors.hairline
                 }
@@ -1919,12 +1932,12 @@ private fun Fm1PanelButtonRow(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (midiLearnMode && mappedCc != null) "CC$mappedCc" else spec.label,
+                    text = if (midiLearnMode && mappedBadge != null) mappedBadge else spec.label,
                     style = CaptionSmall,
                     color =
                         when {
                             isArmed -> colors.midiLearn
-                            lit || (midiLearnMode && mappedCc != null) -> colors.textPrimary
+                            lit || (midiLearnMode && mappedBadge != null) -> colors.textPrimary
                             else -> colors.textSecondary
                         },
                     maxLines = 1,

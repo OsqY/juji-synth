@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jujidaw.JujiDawApp
 import com.jujidaw.data.MidiMapping
+import com.jujidaw.data.formatMidiInputBadge
 import com.jujidaw.midi.MidiRouter
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.ModulePageDescriptor
@@ -166,7 +167,7 @@ fun ModuleDeviceView(
         resolvedRouter?.mappings?.collectAsStateWithLifecycle()
             ?: remember { mutableStateOf(emptyList<MidiMapping>()) }
         )
-    val mappedCcByParam =
+    val mappedBadgeByParam =
         remember(allMappings, moduleId, safeChannel) {
             buildMap {
                 allMappings.forEach { mapping ->
@@ -175,7 +176,7 @@ fun ModuleDeviceView(
                         target.moduleId == moduleId &&
                         target.channel == safeChannel
                     ) {
-                        put(target.ccNumber, mapping.ccNumber)
+                        put(target.ccNumber, mapping.inputBadge())
                     }
                 }
             }
@@ -203,7 +204,7 @@ fun ModuleDeviceView(
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
-                        "Mapped CC ${event.sourceCc} -> ${event.label}",
+                        "Mapped ${formatMidiInputBadge(event.sourceCc)} -> ${event.label}",
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -375,7 +376,7 @@ fun ModuleDeviceView(
                         ccValues = ccValues,
                         midiLearnMode = midiLearnMode,
                         armedLearnCc = armedLearnCc,
-                        mappedCcByParam = mappedCcByParam,
+                        mappedBadgeByParam = mappedBadgeByParam,
                         onSetParam = { param, norm ->
                             val span = (param.maxValue - param.minValue).coerceAtLeast(1)
                             val raw =
@@ -568,7 +569,7 @@ private fun ModuleParameterGrid(
     ccValues: Map<Int, Int>,
     midiLearnMode: Boolean,
     armedLearnCc: Int?,
-    mappedCcByParam: Map<Int, Int>,
+    mappedBadgeByParam: Map<Int, String>,
     onSetParam: (ModuleParamDescriptor, Float) -> Unit,
     onSelectLearnTarget: (ModuleParamDescriptor) -> Unit,
 ) {
@@ -588,7 +589,7 @@ private fun ModuleParameterGrid(
                     val defaultNorm =
                         ((param.defaultValue - param.minValue).toFloat() / span.toFloat()).coerceIn(0f, 1f)
                     val isLearningThis = midiLearnMode && armedLearnCc == param.cc
-                    val mappedSourceCc = mappedCcByParam[param.cc]
+                    val mappedSourceBadge = mappedBadgeByParam[param.cc]
                     val accentColor = accentForRole(param.accentRole, colors.amber, colors.amber.copy(alpha = 0.82f), colors.signalTeal)
 
                     Box(
@@ -611,8 +612,8 @@ private fun ModuleParameterGrid(
                             onValueChange = { nextNorm -> onSetParam(param, nextNorm) },
                             label = param.shortLabel,
                             valueText =
-                                if (midiLearnMode && mappedSourceCc != null) {
-                                    "CC$mappedSourceCc"
+                                if (midiLearnMode && mappedSourceBadge != null) {
+                                    mappedSourceBadge
                                 } else {
                                     rawValue.toString()
                                 },

@@ -5,9 +5,11 @@ import com.jujidaw.data.MIDI_BANK_GLOBAL
 import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
 import com.jujidaw.data.MidiMapping
 import com.jujidaw.data.MidiMappingRepository
+import com.jujidaw.data.PITCH_BEND_VIRTUAL_CC
 import com.jujidaw.data.midiBankForTarget
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.TrackSoundSource
+import com.jujidaw.ui.keyboard.KeyboardTarget
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,13 +41,8 @@ private class InMemoryMidiMappingRepository : MidiMappingRepository {
 
     override suspend fun addMapping(mapping: MidiMapping) {
         val bank = mapping.effectiveBankId()
-        val target = mapping.effectiveTarget()
         val normalized = mapping.copy(bankId = bank)
-        state.value =
-            state.value.filterNot {
-                it.effectiveBankId() == bank &&
-                    (it.ccNumber == normalized.ccNumber || it.effectiveTarget() == target)
-            } + normalized
+        state.value = state.value.filterNot { it.conflictsInSameBankWith(normalized) } + normalized
     }
 
     override suspend fun removeMappingByTarget(target: MidiTarget) {
@@ -354,5 +351,119 @@ class MidiRouterBankTest {
         router.applyValueToTarget(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_HOME), Float.POSITIVE_INFINITY, sourceCc = 32)
         assertEquals(Triple("x0x", Fm1NativeBridge.BTN_HOME, false), btnEvents.last())
         assertTrue(encEvents.isEmpty())
+    }
+
+    @Test
+    fun padNotesLearnPanelButtonsWithoutStealingKeysFocusedBoxPlaysNotesAndPitchBendStripMapsOrBends() {
+        val repo = InMemoryMidiMappingRepository()
+        val btnEvents = mutableListOf<Triple<String, Int, Boolean>>()
+        val noteOnEvents = mutableListOf<Triple<Int, Int, Int>>()
+        val noteOffEvents = mutableListOf<Pair<Int, Int>>()
+        val pbEvents = mutableListOf<Pair<Int, Float>>()
+        val moduleCcEvents = mutableListOf<Triple<String, Int, Float>>()
+
+        val sources =
+            mapOf<Int, TrackSoundSource>(
+                0 to TrackSoundSource.Subtractive,
+                2 to TrackSoundSource.FirmwareModule("x0x", 0),
+                3 to TrackSoundSource.FirmwareModule("fimba", 0),
+            )
+        val router =
+            MidiRouter(
+                mappingStore = repo,
+                activeTrackProvider = { 0 },
+                trackSourceProvider = { sources[it] ?: TrackSoundSource.Subtractive },
+                moduleCcSender = { mod, _, cc, v ->
+                    moduleCcEvents += Triple(mod, cc, v)
+                    true
+                },
+                pitchBendSender = { trk, v ->
+                    pbEvents += trk to v
+                    true
+                },
+                fm1ButtonSetter = { mod, bit, down ->
+                    btnEvents += Triple(mod, bit, down)
+                    true
+                },
+                noteOnHook = { trk, note, vel ->
+                    noteOnEvents += Triple(trk, note, vel)
+                    true
+                },
+                noteOffHook = { trk, note ->
+                    noteOffEvents += trk to note
+                    true
+                },
+            )
+        router.load()
+
+        // Viewing X0X on Track 2 inside Boxes routes hardware keys to Track 2 even if activeTrack=0 & keyboardTarget=SamplerA
+        router.keyboardTarget = KeyboardTarget.SamplerA
+        router.focusedModuleBankId = "x0x"
+        router.focusedTrackIndex = 2
+
+        router.processNoteOn(note = 60, velocity = 100, channel = 0)
+        router.processNoteOff(note = 60, channel = 0)
+        assertEquals(listOf(Triple(2, 60, 100)), noteOnEvents)
+        assertEquals(listOf(2 to 60), noteOffEvents)
+        noteOnEvents.clear()
+        noteOffEvents.clear()
+
+        // Learn hardware drum pad (Channel 10 = 9, Note 60) -> X0X PLAY button without triggering button or musical note
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY))
+        router.processNoteOn(note = 60, velocity = 120, channel = 9)
+        assertTrue(btnEvents.isEmpty())
+        assertTrue(noteOnEvents.isEmpty())
+        val padMapping =
+            router.mappings.value.single {
+                it.effectiveTarget() == MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY)
+            }
+        assertEquals("N60", padMapping.inputBadge())
+
+        // Map a second pad note (Ch10 N61 -> X0X REC) and confirm N60 + N61 pad mappings coexist in the x0x bank
+        router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_REC))
+        router.processNoteOn(note = 61, velocity = 110, channel = 9)
+        assertTrue(
+            router.mappings.value.any {
+                it.triggerNote == 60 && it.effectiveTarget() == MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY)
+            },
+        )
+        assertTrue(
+            router.mappings.value.any {
+                it.triggerNote == 61 && it.effectiveTarget() == MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_REC)
+            },
+        )
+
+        // Pressing Pad on Ch10 triggers X0X PLAY; pressing Note 60 on Keyboard Ch0 still plays X0X keys!
+        router.processNoteOn(note = 60, velocity = 127, channel = 9)
+        router.processNoteOff(note = 60, channel = 9)
+        assertEquals(
+            listOf(
+                Triple("x0x", Fm1NativeBridge.BTN_PLAY, true),
+                Triple("x0x", Fm1NativeBridge.BTN_PLAY, false),
+            ),
+            btnEvents,
+        )
+        assertTrue(noteOnEvents.isEmpty())
+
+        router.processNoteOn(note = 60, velocity = 95, channel = 0)
+        assertEquals(listOf(Triple(2, 60, 95)), noteOnEvents)
+
+        // Tactile Pitch Bend strip bends pitch natively when unmapped on X0X, and maps to "PB" when learned on FiMba
+        router.processPitchBend(value = 0.5f, channel = 0)
+        assertEquals(listOf(2 to 0.5f), pbEvents)
+        pbEvents.clear()
+
+        router.focusedModuleBankId = "fimba"
+        router.focusedTrackIndex = 3
+        router.startLearn(MidiTarget.ModuleCcTarget("fimba", 0, 74))
+        router.processPitchBend(value = 0.5f, channel = 0)
+        assertEquals(listOf(Triple("fimba", 74, 0.75f)), moduleCcEvents)
+        val pbMapping =
+            router.mappings.value.single {
+                it.effectiveTarget() == MidiTarget.ModuleCcTarget("fimba", 0, 74)
+            }
+        assertEquals(PITCH_BEND_VIRTUAL_CC, pbMapping.ccNumber)
+        assertEquals("PB", pbMapping.inputBadge())
+        assertTrue(pbEvents.isEmpty())
     }
 }
