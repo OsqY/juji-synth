@@ -38,6 +38,7 @@ fun formatMidiInputBadge(
     triggerProgram: Int? = null,
     triggerSysEx: String? = null,
     triggerSong: Int? = null,
+    triggerChannel: Int? = null,
 ): String =
     when {
         triggerMmc != null ->
@@ -64,6 +65,12 @@ fun formatMidiInputBadge(
         triggerNote != null && triggerNote in 0..127 -> "N$triggerNote"
         ccNumber == PITCH_BEND_VIRTUAL_CC -> "PB"
         ccNumber == CHANNEL_PRESSURE_VIRTUAL_CC -> "AT"
+        ccNumber in 0..127 ->
+            if (triggerChannel != null && triggerChannel in 0..15) {
+                "CC$ccNumber·${triggerChannel + 1}"
+            } else {
+                "CC$ccNumber"
+            }
         ccNumber >= 0 -> "CC$ccNumber"
         else -> "--"
     }
@@ -131,6 +138,7 @@ data class MidiMapping(
             triggerProgram = triggerProgram,
             triggerSysEx = triggerSysEx,
             triggerSong = triggerSong,
+            triggerChannel = triggerChannel,
         )
 
     /** True when this mapping binds a continuous CC / virtual control (e.g. Pitch Bend or Aftertouch) rather than a trigger. */
@@ -160,7 +168,9 @@ data class MidiMapping(
         if (candNote != null) {
             return triggerNote == candNote && triggerChannel == candidate.triggerChannel
         }
-        return isContinuousCcMapping() && ccNumber == candidate.ccNumber
+        return isContinuousCcMapping() &&
+            ccNumber == candidate.ccNumber &&
+            (triggerChannel == candidate.triggerChannel || triggerChannel == null || candidate.triggerChannel == null)
     }
 }
 

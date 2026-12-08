@@ -696,4 +696,162 @@ class MidiRouterBankTest {
             assertEquals(listOf(Triple("x0x", 2, 74)), moduleCcChannels)
             assertTrue((router.lastIncomingMidiEvent.value ?: "").startsWith("CC71"))
         }
+
+    @Test
+    fun sameCcAcrossDifferentChannelsMapsDistinctEncodersIndependently() =
+        runBlocking {
+            val repo = InMemoryMidiMappingRepository()
+            val encoderEvents = mutableListOf<Triple<String, Int, Int>>()
+            val router =
+                MidiRouter(
+                    mappingStore = repo,
+                    activeTrackProvider = { 0 },
+                    trackSourceProvider = { TrackSoundSource.FirmwareModule("jiant", 0) },
+                    fm1EncoderTurner = { mod, role, steps ->
+                        encoderEvents += Triple(mod, role, steps)
+                        true
+                    },
+                )
+            router.load()
+
+            // Graphite M25 factory preset: E1..E3 all send CC 10 on Channels 1..3 (0..2).
+            router.startLearn(MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_SELECT))
+            router.processCc(ccNumber = 10, value = 64f / 127f, channel = 0)
+            router.startLearn(MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_ALGO))
+            router.processCc(ccNumber = 10, value = 64f / 127f, channel = 1)
+            router.startLearn(MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_PRESET))
+            router.processCc(ccNumber = 10, value = 64f / 127f, channel = 2)
+
+            val jiantMappings = router.mappings.value.filter { it.effectiveBankId() == "jiant" }
+            assertEquals(3, jiantMappings.size)
+            assertEquals(
+                "CC10·1",
+                jiantMappings.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_SELECT) }.inputBadge(),
+            )
+            assertEquals(
+                "CC10·2",
+                jiantMappings.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_ALGO) }.inputBadge(),
+            )
+            assertEquals(
+                "CC10·3",
+                jiantMappings.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_PRESET) }.inputBadge(),
+            )
+
+            // Turning Knob 1 (CC 10 Ch 1) drives ONLY ENC_SELECT.
+            encoderEvents.clear()
+            router.processCc(ccNumber = 10, value = 70f / 127f, channel = 0)
+            assertEquals(listOf(Triple("jiant", Fm1NativeBridge.ENC_SELECT, 3)), encoderEvents)
+
+            // Turning Knob 2 (CC 10 Ch 2) drives ONLY ENC_ALGO.
+            encoderEvents.clear()
+            router.processCc(ccNumber = 10, value = 70f / 127f, channel = 1)
+            assertEquals(listOf(Triple("jiant", Fm1NativeBridge.ENC_ALGO, 3)), encoderEvents)
+
+            // Turning Knob 3 (CC 10 Ch 3) drives ONLY ENC_PRESET.
+            encoderEvents.clear()
+            router.processCc(ccNumber = 10, value = 70f / 127f, channel = 2)
+            assertEquals(listOf(Triple("jiant", Fm1NativeBridge.ENC_PRESET, 3)), encoderEvents)
+
+            // Reloading into a fresh MidiRouter session preserves all 3 distinct channel mappings.
+            Thread.sleep(60L)
+            val reloadedEvents = mutableListOf<Triple<String, Int, Int>>()
+            val reloaded =
+                MidiRouter(
+                    mappingStore = repo,
+                    activeTrackProvider = { 0 },
+                    trackSourceProvider = { TrackSoundSource.FirmwareModule("jiant", 0) },
+                    fm1EncoderTurner = { mod, role, steps ->
+                        reloadedEvents += Triple(mod, role, steps)
+                        true
+                    },
+                )
+            reloaded.load()
+            Thread.sleep(60L)
+            assertEquals(3, reloaded.mappings.value.filter { it.effectiveBankId() == "jiant" }.size)
+            reloaded.processCc(ccNumber = 10, value = 64f / 127f, channel = 1)
+            reloaded.processCc(ccNumber = 10, value = 70f / 127f, channel = 1)
+            assertEquals(listOf(Triple("jiant", Fm1NativeBridge.ENC_ALGO, 3)), reloadedEvents)
+
+            // Legacy wildcard mapping (triggerChannel = null) still matches any channel until replaced.
+            val legacyRouter =
+                MidiRouter(
+                    mappingStore = InMemoryMidiMappingRepository(),
+                    activeTrackProvider = { 0 },
+                    trackSourceProvider = { TrackSoundSource.FirmwareModule("x0x", 0) },
+                    fm1EncoderTurner = { mod, role, steps ->
+                        reloadedEvents += Triple(mod, role, steps)
+                        true
+                    },
+                )
+            legacyRouter.replaceMappings(
+                listOf(MidiMapping(ccNumber = 10, triggerChannel = null, target = MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1))),
+            )
+            reloadedEvents.clear()
+            legacyRouter.processCc(ccNumber = 10, value = 64f / 127f, channel = 4)
+            legacyRouter.processCc(ccNumber = 10, value = 70f / 127f, channel = 4)
+            assertEquals(listOf(Triple("x0x", Fm1NativeBridge.ENC_K1, 3)), reloadedEvents)
+        }
+
+    @Test
+    fun buttonLearnFlowClearsSuppressesLiveHoldDuringLearnAndBlocksTrailingReleaseHijack() =
+        runBlocking {
+            val repo = InMemoryMidiMappingRepository()
+            var fakeNowMs = 1000L
+            val btnEvents = mutableListOf<Triple<String, Int, Boolean>>()
+            val noteOffEvents = mutableListOf<Pair<Int, Int>>()
+            val router =
+                MidiRouter(
+                    mappingStore = repo,
+                    activeTrackProvider = { 0 },
+                    trackSourceProvider = { TrackSoundSource.FirmwareModule("jiant", 0) },
+                    fm1ButtonSetter = { mod, bit, down ->
+                        btnEvents += Triple(mod, bit, down)
+                        Fm1NativeBridge.setMidiButtonPressed(mod, bit, down)
+                        true
+                    },
+                    noteOffHook = { trk, note ->
+                        noteOffEvents += trk to note
+                        true
+                    },
+                    clockTimeMs = { fakeNowMs },
+                )
+            router.load()
+            router.setLearnSessionActive("jiant", true)
+
+            val gloTarget = MidiTarget.Fm1ButtonTarget("jiant", Fm1NativeBridge.BTN_GLO)
+            val lfoTarget = MidiTarget.Fm1ButtonTarget("jiant", Fm1NativeBridge.BTN_LFO)
+
+            // 1. learnTargetFlow updates immediately on startLearn and clears to null on capture.
+            router.startLearn(gloTarget)
+            assertEquals(gloTarget, router.learnTargetFlow.value)
+            router.processCc(ccNumber = 20, value = 1.0f, channel = 0)
+            assertNull(router.learnTargetFlow.value)
+            assertTrue("Mapped button must not fire while learn session is active", btnEvents.isEmpty())
+            assertEquals(0, Fm1NativeBridge.midiHeldButtonsFlow.value["jiant"] ?: 0)
+
+            // 2. Pressing a newly mapped button while learn session is active does not hold it in firmware.
+            router.processCc(ccNumber = 20, value = 1.0f, channel = 0)
+            assertTrue(btnEvents.isEmpty())
+            assertEquals(0, Fm1NativeBridge.midiHeldButtonsFlow.value["jiant"] ?: 0)
+
+            // 3. Arming LFO and releasing Button 1 (CC 20 -> 0.0f) must NOT hijack LFO.
+            router.startLearn(lfoTarget)
+            fakeNowMs += 100L
+            router.processCc(ccNumber = 20, value = 0.0f, channel = 0)
+            assertEquals(lfoTarget, router.learnTargetFlow.value)
+
+            // 4. Mapping GLO via Pad NoteOn(36, ch=9), arming LFO, and receiving trailing PolyAftertouch,
+            // ChannelPressure, and NoteOff(36, ch=9) must NOT hijack LFO or emit spurious synth noteOff.
+            router.startLearn(gloTarget)
+            router.processNoteOn(note = 36, velocity = 110, channel = 9)
+            assertNull(router.learnTargetFlow.value)
+            router.startLearn(lfoTarget)
+            fakeNowMs += 50L
+            router.processPolyAftertouch(note = 36, pressure = 40, channel = 9)
+            router.processChannelPressure(value = 0.2f, channel = 9)
+            router.processNoteOff(note = 36, channel = 9)
+            assertEquals(lfoTarget, router.learnTargetFlow.value)
+            assertTrue(noteOffEvents.isEmpty())
+            router.setLearnSessionActive("jiant", false)
+        }
 }

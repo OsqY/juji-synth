@@ -347,7 +347,12 @@ fun Fm1GrooveboxView(
                 }
             }
         }
-    var armedLearnTarget by remember(config.moduleId) { mutableStateOf<MidiTarget?>(null) }
+    val routerLearnTarget by (
+        resolvedRouter?.learnTargetFlow?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf<MidiTarget?>(null) }
+        )
+    var localArmedTarget by remember(config.moduleId) { mutableStateOf<MidiTarget?>(null) }
+    val armedLearnTarget = if (resolvedRouter != null) routerLearnTarget else localArmedTarget
     val lastIncomingMidi by (
         resolvedRouter?.lastIncomingMidiEvent?.collectAsStateWithLifecycle()
             ?: remember { mutableStateOf<String?>(null) }
@@ -442,9 +447,6 @@ fun Fm1GrooveboxView(
     LaunchedEffect(learnFeedbackFlow) {
         learnFeedbackFlow.collectLatest { event ->
             if (event != null) {
-                if (resolvedRouter?.learnTarget == null && armedLearnTarget == event.target) {
-                    armedLearnTarget = null
-                }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
@@ -456,9 +458,11 @@ fun Fm1GrooveboxView(
         }
     }
 
-    LaunchedEffect(effectiveLearnMode, config.moduleId, resolvedRouter) {
+    DisposableEffect(resolvedRouter, config.moduleId, effectiveLearnMode) {
+        resolvedRouter?.setLearnSessionActive(config.moduleId, effectiveLearnMode)
+        Fm1NativeBridge.clearMidiButtons(config.moduleId)
         if (!effectiveLearnMode) {
-            armedLearnTarget = null
+            localArmedTarget = null
             val active = resolvedRouter?.learnTarget
             val ownsActive =
                 (active is MidiTarget.Fm1EncoderTarget && active.moduleId == config.moduleId) ||
@@ -466,6 +470,10 @@ fun Fm1GrooveboxView(
             if (ownsActive) {
                 resolvedRouter?.stopLearn()
             }
+        }
+        onDispose {
+            resolvedRouter?.setLearnSessionActive(config.moduleId, false)
+            Fm1NativeBridge.clearMidiButtons(config.moduleId)
         }
     }
 
@@ -690,8 +698,11 @@ fun Fm1GrooveboxView(
 
     val armLearnTarget: (MidiTarget) -> Unit = remember(config.moduleId, resolvedRouter) {
         { target ->
-            armedLearnTarget = target
-            resolvedRouter?.startLearn(target)
+            if (resolvedRouter != null) {
+                resolvedRouter.startLearn(target)
+            } else {
+                localArmedTarget = target
+            }
         }
     }
     val armedLearnRole = (armedLearnTarget as? MidiTarget.Fm1EncoderTarget)?.takeIf { it.moduleId == config.moduleId }?.role
@@ -706,10 +717,7 @@ fun Fm1GrooveboxView(
     val canTogglePulseOnArmed =
         armedLearnTarget is MidiTarget.Fm1ButtonTarget &&
             armedMapping != null &&
-            armedMapping.triggerNote == null &&
-            armedMapping.triggerMmc == null &&
-            armedMapping.triggerRealtime == null &&
-            armedMapping.triggerProgram == null
+            armedMapping.isContinuousCcMapping()
 
     Column(
         modifier =
@@ -746,12 +754,12 @@ fun Fm1GrooveboxView(
                     onUnmapTarget = { target ->
                         resolvedRouter?.removeMappingForTarget(target)
                         resolvedRouter?.stopLearn()
-                        armedLearnTarget = null
+                        localArmedTarget = null
                     },
                     onClearBank = {
                         resolvedRouter?.clearBankMappings(config.moduleId)
                         resolvedRouter?.stopLearn()
-                        armedLearnTarget = null
+                        localArmedTarget = null
                     },
                     onPressChange = updateButtonMask,
                     onSelectLearnButton = { spec ->
@@ -848,13 +856,13 @@ fun Fm1GrooveboxView(
                                     armedLearnTarget?.let { target ->
                                         resolvedRouter?.removeMappingForTarget(target)
                                         resolvedRouter?.stopLearn()
-                                        armedLearnTarget = null
+                                        localArmedTarget = null
                                     }
                                 },
                                 onClearBank = {
                                     resolvedRouter?.clearBankMappings(config.moduleId)
                                     resolvedRouter?.stopLearn()
-                                    armedLearnTarget = null
+                                    localArmedTarget = null
                                 },
                             )
                         }
@@ -1875,6 +1883,7 @@ private fun Fm1EncoderControl(
             style = CaptionSmall,
             color = if (isArmedLearn) colors.midiLearn else colors.textPrimary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
     }
@@ -1900,6 +1909,7 @@ private fun Fm1PanelButtonGrid(
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 rows.forEach { rowSpecs ->
                     Fm1PanelButtonRow(
+                        moduleId = config.moduleId,
                         specs = rowSpecs,
                         ledButtons = ledButtons,
                         heldButtons = heldButtons,
@@ -1919,6 +1929,7 @@ private fun Fm1PanelButtonGrid(
 
 @Composable
 private fun Fm1PanelButtonRow(
+    moduleId: String,
     specs: List<Fm1ButtonSpec>,
     ledButtons: Int,
     heldButtons: Int,
@@ -1931,17 +1942,18 @@ private fun Fm1PanelButtonRow(
     onSelectLearnButton: (Fm1ButtonSpec) -> Unit,
 ) {
     val colors = SootTheme.colors
+    val latestOnSelectLearnButton by rememberUpdatedState(onSelectLearnButton)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         specs.forEach { spec ->
-            key(spec.bit) {
+            key(moduleId, spec.bit) {
                 val bitMask = 1 shl spec.bit
-                val isHeld = (heldButtons and bitMask) != 0
+                val isHeld = !midiLearnMode && (heldButtons and bitMask) != 0
                 val isLedLit =
-                    (ledButtons and bitMask) != 0 ||
-                        (spec.bit == Fm1NativeBridge.BTN_PLAY && playing)
+                    !midiLearnMode &&
+                        ((ledButtons and bitMask) != 0 || (spec.bit == Fm1NativeBridge.BTN_PLAY && playing))
                 val isArmed = midiLearnMode && armedLearnBit == spec.bit
                 val mappedBadge = buttonBadgeByBit[spec.bit]
                 val lit = isHeld || isLedLit
@@ -1949,6 +1961,7 @@ private fun Fm1PanelButtonRow(
                     when {
                         isArmed -> colors.midiLearn
                         midiLearnMode && mappedBadge != null -> colors.signalTeal
+                        midiLearnMode -> colors.soot3
                         !lit -> colors.soot3
                         spec.bit == Fm1NativeBridge.BTN_PLAY -> colors.statePlay
                         spec.bit == Fm1NativeBridge.BTN_REC -> colors.stateRecord
@@ -1958,6 +1971,7 @@ private fun Fm1PanelButtonRow(
                     when {
                         isArmed -> colors.midiLearn
                         midiLearnMode && mappedBadge != null -> colors.signalTeal
+                        midiLearnMode -> colors.hairline
                         lit -> ledColor
                         else -> colors.hairline
                     }
@@ -1982,7 +1996,7 @@ private fun Fm1PanelButtonRow(
                             .semantics { role = Role.Button }
                             .then(
                                 if (midiLearnMode) {
-                                    Modifier.clickable(role = Role.Button) { onSelectLearnButton(spec) }
+                                    Modifier.clickable(role = Role.Button) { latestOnSelectLearnButton(spec) }
                                 } else {
                                     Modifier.fm1HoldTouch(spec.bit, pulseScope, onPressChange)
                                 },
