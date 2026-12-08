@@ -65,7 +65,7 @@ sealed class MidiTarget {
     /** A live performance FX pad (stutter, gate, …). */
     @Serializable
     @SerialName("performFx")
-    data class PerformFx(val type: String) : MidiTarget()
+    data class PerformFx(@SerialName("fxType") val type: String) : MidiTarget()
 
     /** A Felucca engine parameter on a track. */
     @Serializable

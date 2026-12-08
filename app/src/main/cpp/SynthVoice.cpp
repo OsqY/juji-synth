@@ -66,12 +66,29 @@ float SynthVoice::process() {
     // Mix oscillators using oscMix parameter
     float mixedOut = osc1Out * (1.0f - oscMix_) + osc2Out * oscMix_;
 
-    // Add sub-oscillator (square wave one octave below)
-    double subFreq = midiNoteToFrequency(midiNote_) * 0.5 * bendFactor;
-    subPhase_ += subFreq / sampleRate_;
+    // Add sub-oscillator (PolyBLEP band-limited square wave one octave below)
+    const double subFreq = midiNoteToFrequency(midiNote_) * 0.5 * bendFactor;
+    const double subDt = std::clamp(subFreq / std::max(sampleRate_, 1.0), 0.0, 0.45);
+    auto subBlep = [](double t, double dt) noexcept {
+        if (dt <= 0.0) return 0.0;
+        if (t < dt) {
+            const double x = t / dt;
+            return x + x - x * x - 1.0;
+        }
+        if (t > 1.0 - dt) {
+            const double x = (t - 1.0) / dt;
+            return x * x + x + x + 1.0;
+        }
+        return 0.0;
+    };
+    double subVal = (subPhase_ < 0.5) ? 1.0 : -1.0;
+    subVal += subBlep(subPhase_, subDt);
+    double subShifted = subPhase_ + 0.5;
+    if (subShifted >= 1.0) subShifted -= 1.0;
+    subVal -= subBlep(subShifted, subDt);
+    subPhase_ += subDt;
     if (subPhase_ >= 1.0) subPhase_ -= 1.0;
-    float subSample = (subPhase_ < 0.5f) ? 1.0f : -1.0f;
-    mixedOut += subSample * subOscLevel_;
+    mixedOut += static_cast<float>(subVal) * subOscLevel_;
 
     // Inject noise pre-filter and pre-amp-envelope so drum HPF/BPF and decay shape the noise
     if (noiseLevel_ > 0.0001f) {

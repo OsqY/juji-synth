@@ -24,6 +24,9 @@ public:
 
     void init(int sampleRate);
 
+    /** Update sample rate in place without resetting transport playhead, tempo, or loop state. */
+    void updateSampleRate(int sampleRate) { sampleRate_ = (sampleRate > 0) ? sampleRate : 48000; }
+
     // Called once per audio callback to advance the playhead.
     // Returns true if a loop wrap occurred (caller may want to clear the
     // event queue to discard stale events).

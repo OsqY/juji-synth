@@ -30,9 +30,12 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -59,6 +62,8 @@ import com.jujidaw.audio.felucca.FeluccaParamDescriptor
 import com.jujidaw.audio.felucca.FeluccaParamFormat
 import com.jujidaw.audio.felucca.denormalizeParamValue
 import com.jujidaw.audio.felucca.normalizeParamValue
+import com.jujidaw.data.MIDI_BANK_FELUCCA
+import com.jujidaw.data.MidiMapping
 import com.jujidaw.midi.MidiRouter
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.ui.components.SootBipolarDial
@@ -79,6 +84,7 @@ import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TouchTargetMin
 
 private val FeluccaControlShape = RoundedCornerShape(RadiusSm)
+private val LocalFeluccaMappedBadges = compositionLocalOf<Map<FeluccaParam, String>> { emptyMap() }
 private val PAGE_0_PARAMS = listOf(FeluccaParam.E0, FeluccaParam.E1, FeluccaParam.E2, FeluccaParam.E3)
 private val PAGE_1_PARAMS = listOf(FeluccaParam.E4, FeluccaParam.E5, FeluccaParam.E6, FeluccaParam.E7)
 private val ENVELOPE_PARAMS = listOf(
@@ -113,6 +119,37 @@ fun FeluccaDeviceView(
     val midiRouter: MidiRouter? = remember(context) {
         (context.applicationContext as? JujiDawApp)?.midiRouter
     }
+    val allMidiMappings by (
+        midiRouter?.mappings?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf(emptyList<MidiMapping>()) }
+        )
+    val feluccaMappedBadges =
+        remember(allMidiMappings, trackIndex) {
+            buildMap {
+                allMidiMappings.forEach { mapping ->
+                    val target = mapping.effectiveTarget()
+                    if (mapping.effectiveBankId() == MIDI_BANK_FELUCCA &&
+                        target is MidiTarget.FeluccaParamTarget &&
+                        target.track != trackIndex
+                    ) {
+                        FeluccaParam.fromNativeId(target.paramId)?.let { param ->
+                            put(param, mapping.inputBadge())
+                        }
+                    }
+                }
+                allMidiMappings.forEach { mapping ->
+                    val target = mapping.effectiveTarget()
+                    if (mapping.effectiveBankId() == MIDI_BANK_FELUCCA &&
+                        target is MidiTarget.FeluccaParamTarget &&
+                        target.track == trackIndex
+                    ) {
+                        FeluccaParam.fromNativeId(target.paramId)?.let { param ->
+                            put(param, mapping.inputBadge())
+                        }
+                    }
+                }
+            }
+        }
 
     LaunchedEffect(trackIndex, viewModel) {
         if (midiRouter?.learnTarget is MidiTarget.FeluccaParamTarget) {
@@ -176,27 +213,29 @@ fun FeluccaDeviceView(
         }
     }
 
-    FeluccaDeviceContent(
-        uiState = uiState,
-        onSelectEngine = { engine ->
-            if (midiRouter?.learnTarget is MidiTarget.FeluccaParamTarget) {
-                midiRouter.stopLearn()
-            }
-            viewModel.selectEngine(engine)
-        },
-        onStepPreset = viewModel::stepPreset,
-        onToggleMono = viewModel::toggleMono,
-        onSelectPage = viewModel::selectPage,
-        onSetParam = viewModel::setParam,
-        onSetParamRaw = viewModel::setParamRaw,
-        onSelectParamForLearn = { param ->
-            if (midiLearnEnabled) {
-                viewModel.selectParamForLearn(param)
-                midiRouter?.startLearn(MidiTarget.FeluccaParamTarget(trackIndex, param.nativeId))
-            }
-        },
-        modifier = modifier,
-    )
+    CompositionLocalProvider(LocalFeluccaMappedBadges provides feluccaMappedBadges) {
+        FeluccaDeviceContent(
+            uiState = uiState,
+            onSelectEngine = { engine ->
+                if (midiRouter?.learnTarget is MidiTarget.FeluccaParamTarget) {
+                    midiRouter.stopLearn()
+                }
+                viewModel.selectEngine(engine)
+            },
+            onStepPreset = viewModel::stepPreset,
+            onToggleMono = viewModel::toggleMono,
+            onSelectPage = viewModel::selectPage,
+            onSetParam = viewModel::setParam,
+            onSetParamRaw = viewModel::setParamRaw,
+            onSelectParamForLearn = { param ->
+                if (midiLearnEnabled) {
+                    viewModel.selectParamForLearn(param)
+                    midiRouter?.startLearn(MidiTarget.FeluccaParamTarget(trackIndex, param.nativeId))
+                }
+            },
+            modifier = modifier,
+        )
+    }
 }
 
 @Composable
@@ -517,6 +556,8 @@ private fun FeluccaHomeStrip(
                         if (effectiveLabel == paramDesc.label) paramDesc else paramDesc.copy(label = effectiveLabel)
                     val formatted = formatEffectiveValue(descriptor, paramDesc, uiState, value)
                     val isLearnSelected = uiState.midiLearnMode && uiState.selectedLearnParam == param
+                    val mappedBadge = LocalFeluccaMappedBadges.current[param]
+                    val displayValueText = if (uiState.midiLearnMode && mappedBadge != null) mappedBadge else formatted
 
                     Box(
                         modifier =
@@ -528,7 +569,7 @@ private fun FeluccaHomeStrip(
                                             .clip(FeluccaControlShape)
                                             .border(
                                                 if (isLearnSelected) BorderFocus else BorderHairline,
-                                                colors.midiLearn,
+                                                if (!isLearnSelected && mappedBadge != null) colors.signalTeal else colors.midiLearn,
                                                 FeluccaControlShape,
                                             )
                                             .padding(2.dp)
@@ -542,9 +583,14 @@ private fun FeluccaHomeStrip(
                         FeluccaDialControl(
                             descriptor = effectiveDesc,
                             value = value,
-                            valueText = formatted,
+                            valueText = displayValueText,
                             size = knobSize,
-                            accentColor = colors.amber,
+                            accentColor =
+                                if (uiState.midiLearnMode && !isLearnSelected && mappedBadge != null) {
+                                    colors.signalTeal
+                                } else {
+                                    colors.amber
+                                },
                             enabled = true,
                             isMidiLearning = isLearnSelected,
                             onValueChange = { if (!uiState.midiLearnMode) onSetParam(param, it) },

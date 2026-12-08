@@ -23,6 +23,9 @@ public:
     /** Called off the audio thread at stream init/restart or offline render start. */
     virtual void init(double hostSampleRate) = 0;
 
+    /** Update host sample rate during a route-change reopen without wiping module/panel state. */
+    virtual void updateHostSampleRate(double hostSampleRate) { init(hostSampleRate); }
+
     /** Drain lock-free command/MIDI queues and pending panic once at block start. */
     virtual void prepareForBlock() noexcept = 0;
 

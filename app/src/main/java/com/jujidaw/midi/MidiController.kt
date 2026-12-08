@@ -53,16 +53,38 @@ internal sealed interface ParsedMidiMessage {
         override val channel: Int = 0,
     ) : ParsedMidiMessage
 
+    data class SysExButton(
+        val hexPayload: String,
+        override val channel: Int = 0,
+    ) : ParsedMidiMessage
+
     data class SystemTransport(
         val status: Int,
         override val channel: Int = 0,
+    ) : ParsedMidiMessage
+
+    data class SongSelect(
+        val song: Int,
+        override val channel: Int = 0,
+    ) : ParsedMidiMessage
+
+    data class ChannelPressure(
+        override val channel: Int,
+        val normalized: Float,
+    ) : ParsedMidiMessage
+
+    data class PolyAftertouch(
+        override val channel: Int,
+        val note: Int,
+        val pressure: Int,
     ) : ParsedMidiMessage
 }
 
 /**
  * Pure MIDI 1.0 byte-stream framer supporting multi-message USB packets, running status,
  * interleaved system real-time bytes (`0xF8..0xFF`), MMC SysEx transport commands
- * (`F0 7F <dev> 06 <cmd> F7`), and general SysEx skipping.
+ * (`F0 7F <dev> 06 <cmd> [...] F7`), compact non-MMC SysEx button frames, Channel/Poly
+ * Aftertouch, Song Select (`0xF3`), Tune Request (`0xF6`), and general SysEx skipping.
  */
 internal class MidiByteStreamFramer {
     private var runningStatus: Int = 0
@@ -71,8 +93,10 @@ internal class MidiByteStreamFramer {
     private var collectedCount: Int = 0
     private var data0: Int = 0
     private var inSysEx: Boolean = false
-    private val sysExBuf = IntArray(8)
+    private val sysExBuf = IntArray(32)
     private var sysExLen: Int = 0
+    private var sysExOverflow: Boolean = false
+    private var pendingCommonStatus: Int = 0
     private var skipCommonBytes: Int = 0
 
     fun feed(
@@ -96,41 +120,68 @@ internal class MidiByteStreamFramer {
             if (b == 0xF0) {
                 inSysEx = true
                 sysExLen = 0
+                sysExOverflow = false
                 runningStatus = 0
                 activeStatus = 0
                 expectedDataBytes = 0
                 collectedCount = 0
+                pendingCommonStatus = 0
                 skipCommonBytes = 0
                 continue
             }
             if (b == 0xF7) {
-                if (inSysEx && sysExLen >= 4 && sysExBuf[0] == 0x7F && sysExBuf[2] == 0x06) {
-                    out.add(ParsedMidiMessage.MmcCommand(sysExBuf[3] and 0x7F))
+                if (inSysEx) {
+                    if (!sysExOverflow && sysExLen >= 4 && sysExBuf[0] == 0x7F && sysExBuf[2] == 0x06) {
+                        out.add(ParsedMidiMessage.MmcCommand(sysExBuf[3] and 0x7F))
+                    } else if (!sysExOverflow && sysExLen in 1..sysExBuf.size) {
+                        val hex = buildString(sysExLen * 2) {
+                            for (idx in 0 until sysExLen) {
+                                val v = sysExBuf[idx] and 0x7F
+                                append("0123456789ABCDEF"[v ushr 4])
+                                append("0123456789ABCDEF"[v and 0x0F])
+                            }
+                        }
+                        out.add(ParsedMidiMessage.SysExButton(hex))
+                    }
                 }
                 inSysEx = false
                 sysExLen = 0
+                sysExOverflow = false
                 runningStatus = 0
                 activeStatus = 0
                 expectedDataBytes = 0
                 collectedCount = 0
+                pendingCommonStatus = 0
                 skipCommonBytes = 0
                 continue
             }
             if (b >= 0x80) {
                 inSysEx = false
                 sysExLen = 0
+                sysExOverflow = false
                 activeStatus = 0
                 expectedDataBytes = 0
                 collectedCount = 0
                 if (b >= 0xF0) {
                     runningStatus = 0
-                    skipCommonBytes =
-                        when (b) {
-                            0xF1, 0xF3 -> 1
-                            0xF2 -> 2
-                            else -> 0
-                        }
+                    if (b == 0xF6) {
+                        out.add(ParsedMidiMessage.SystemTransport(0xF6))
+                        pendingCommonStatus = 0
+                        skipCommonBytes = 0
+                    } else if (b == 0xF3) {
+                        pendingCommonStatus = 0xF3
+                        skipCommonBytes = 0
+                    } else {
+                        pendingCommonStatus = 0
+                        skipCommonBytes =
+                            when (b) {
+                                0xF1 -> 1
+                                0xF2 -> 2
+                                else -> 0
+                            }
+                    }
                 } else {
+                    pendingCommonStatus = 0
                     skipCommonBytes = 0
                     runningStatus = b
                     activeStatus = b
@@ -143,7 +194,14 @@ internal class MidiByteStreamFramer {
             if (inSysEx) {
                 if (sysExLen < sysExBuf.size) {
                     sysExBuf[sysExLen++] = b
+                } else {
+                    sysExOverflow = true
                 }
+                continue
+            }
+            if (pendingCommonStatus == 0xF3) {
+                out.add(ParsedMidiMessage.SongSelect(b and 0x7F))
+                pendingCommonStatus = 0
                 continue
             }
             if (skipCommonBytes > 0) {
@@ -186,6 +244,8 @@ internal class MidiByteStreamFramer {
         data0 = 0
         inSysEx = false
         sysExLen = 0
+        sysExOverflow = false
+        pendingCommonStatus = 0
         skipCommonBytes = 0
     }
 
@@ -211,8 +271,10 @@ internal class MidiByteStreamFramer {
                 }
             }
             0x80 -> ParsedMidiMessage.NoteOff(channel, d1)
+            0xA0 -> ParsedMidiMessage.PolyAftertouch(channel, d1, d2)
             0xB0 -> ParsedMidiMessage.ControlChange(channel, d1, d2 / 127.0f)
             0xC0 -> ParsedMidiMessage.ProgramChange(channel, d1)
+            0xD0 -> ParsedMidiMessage.ChannelPressure(channel, d1 / 127.0f)
             0xE0 -> {
                 val bend = ((d2 shl 7) or d1) - 8192
                 ParsedMidiMessage.PitchBend(channel, (bend / 8192.0f).coerceIn(-1f, 1f))
@@ -592,8 +654,20 @@ class MidiController(context: Context, val router: MidiRouter) {
             is ParsedMidiMessage.MmcCommand -> {
                 router.processMmc(parsed.command)
             }
+            is ParsedMidiMessage.SysExButton -> {
+                router.processSysEx(parsed.hexPayload)
+            }
             is ParsedMidiMessage.SystemTransport -> {
                 router.processSystemTransport(parsed.status)
+            }
+            is ParsedMidiMessage.SongSelect -> {
+                router.processSongSelect(parsed.song)
+            }
+            is ParsedMidiMessage.ChannelPressure -> {
+                router.processChannelPressure(parsed.normalized, parsed.channel)
+            }
+            is ParsedMidiMessage.PolyAftertouch -> {
+                router.processPolyAftertouch(parsed.note, parsed.pressure, parsed.channel)
             }
         }
     }

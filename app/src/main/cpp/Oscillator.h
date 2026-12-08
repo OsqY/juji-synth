@@ -48,11 +48,13 @@ public:
 private:
     void rebuildWavetable();
     float interpolate();
+    static double polyBlep(double t, double dt) noexcept;
 
     double sampleRate_ = 44100.0;
     double frequency_ = 440.0;
     double amplitude_ = 1.0;
     double phase_ = 0.0;
+    double phaseIncrement_ = 0.0;
     double phaseOffset_ = 0.0;
     int waveformType_ = 0; // 0=saw
 

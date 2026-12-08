@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,9 @@ internal enum class SynthSectionTab(val label: String) {
 }
 
 private val ChipShape = RoundedCornerShape(RadiusSm)
+
+/** Per-paramId MIDI badge labels (`CCxx`, `PB`, `AT`) provided by [SynthScreen] for subtractive knobs. */
+internal val LocalSynthMappedBadges = compositionLocalOf<Map<Int, String>> { emptyMap() }
 private val WAVEFORM_LABELS = listOf("Saw", "Sqr", "Tri", "Sine")
 private val FILTER_MODE_LABELS = listOf("LPF", "HPF", "BPF")
 private val LFO_SHAPE_LABELS = listOf("Sin", "Sqr", "Saw", "Tri", "Rnd")
@@ -858,6 +862,8 @@ private fun SynthParamDial(
 ) {
     val learnTarget = learnMode && paramId != null && onLearnSelect != null
     val isLearnSelected = learnTarget && selectedParamId == paramId
+    val mappedBadge = if (paramId != null) LocalSynthMappedBadges.current[paramId] else null
+    val hasMappedBadge = mappedBadge != null
     Box(
         modifier =
             Modifier
@@ -867,7 +873,11 @@ private fun SynthParamDial(
                             .clip(ChipShape)
                             .border(
                                 if (isLearnSelected) BorderFocus else BorderHairline,
-                                SootTheme.colors.midiLearn,
+                                when {
+                                    isLearnSelected -> SootTheme.colors.midiLearn
+                                    hasMappedBadge -> SootTheme.colors.signalTeal
+                                    else -> SootTheme.colors.midiLearn
+                                },
                                 ChipShape,
                             )
                             .clickable(role = Role.Button) { onLearnSelect?.invoke(paramId!!) }
@@ -882,10 +892,10 @@ private fun SynthParamDial(
             value = value,
             onValueChange = onValueChange,
             label = label,
-            valueText = valueText,
+            valueText = if (learnMode && mappedBadge != null) mappedBadge else valueText,
             defaultValue = defaultValue,
             size = size,
-            accentColor = accentColor,
+            accentColor = if (learnMode && hasMappedBadge && !isLearnSelected) SootTheme.colors.signalTeal else accentColor,
             enabled = !learnTarget,
             isMidiLearning = isLearnSelected,
         )

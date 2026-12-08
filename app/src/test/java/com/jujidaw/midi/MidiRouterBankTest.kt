@@ -1,6 +1,7 @@
 package com.jujidaw.midi
 
 import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.data.CHANNEL_PRESSURE_VIRTUAL_CC
 import com.jujidaw.data.MIDI_BANK_GLOBAL
 import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
 import com.jujidaw.data.MidiMapping
@@ -10,6 +11,7 @@ import com.jujidaw.data.midiBankForTarget
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.ui.keyboard.KeyboardTarget
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -577,9 +579,121 @@ class MidiRouterBankTest {
         router.toggleButtonPulseMode(editCcTarget)
         assertFalse(router.mappings.value.single { it.effectiveTarget() == editCcTarget }.pulseOnAnyCcEdge)
 
-        // JSON serialization preserves triggerMmc, triggerRealtime, triggerProgram, and pulseOnAnyCcEdge
+        // JSON serialization preserves triggerMmc, triggerRealtime, triggerProgram, triggerSysEx, triggerSong, pulseOnAnyCcEdge, and PerformFx
+        val withExtra =
+            router.mappings.value +
+                MidiMapping(
+                    ccNumber = CHANNEL_PRESSURE_VIRTUAL_CC,
+                    target = MidiTarget.PerformFx("stutter"),
+                ) +
+                MidiMapping(
+                    ccNumber = -1,
+                    target = MidiTarget.Fm1ButtonTarget("jiant", Fm1NativeBridge.BTN_SAVE),
+                    triggerSysEx = "00203301",
+                )
         val json = Json { classDiscriminator = "type"; ignoreUnknownKeys = true }
-        val roundTripped = json.decodeFromString<List<MidiMapping>>(json.encodeToString(router.mappings.value))
-        assertEquals(router.mappings.value.toSet(), roundTripped.toSet())
+        val roundTripped = json.decodeFromString<List<MidiMapping>>(json.encodeToString(withExtra))
+        assertEquals(withExtra.toSet(), roundTripped.toSet())
     }
+
+    @Test
+    fun delayedPotJitterNeverHijacksSecondEncoderAndSysExLoadMergeAndChannelFollowWork() =
+        runBlocking {
+            val delayedRepo =
+                object : MidiMappingRepository {
+                    private val backed = InMemoryMidiMappingRepository()
+
+                    override val mappingsFlow: Flow<List<MidiMapping>> = backed.mappingsFlow
+
+                    override suspend fun saveMappings(mappings: List<MidiMapping>) = backed.saveMappings(mappings)
+
+                    override suspend fun clearMappings() = backed.clearMappings()
+
+                    override suspend fun clearBankMappings(bankId: String) = backed.clearBankMappings(bankId)
+
+                    override suspend fun addMapping(mapping: MidiMapping) = backed.addMapping(mapping)
+
+                    override suspend fun removeMappingByTarget(target: MidiTarget) = backed.removeMappingByTarget(target)
+
+                    override suspend fun removeMapping(ccNumber: Int, bankId: String?) = backed.removeMapping(ccNumber, bankId)
+
+                    override suspend fun findMapping(ccNumber: Int, bankId: String?) = backed.findMapping(ccNumber, bankId)
+
+                    override suspend fun loadMappings(): List<MidiMapping> {
+                        delay(40L)
+                        return backed.loadMappings()
+                    }
+                }
+            delayedRepo.addMapping(
+                MidiMapping(ccNumber = 19, target = MidiTarget.Fm1EncoderTarget("jiant", Fm1NativeBridge.ENC_K1)),
+            )
+
+            var fakeNowMs = 1000L
+            var activeTrack = 0
+            val moduleCcChannels = mutableListOf<Triple<String, Int, Int>>()
+            val btnEvents = mutableListOf<Triple<String, Int, Boolean>>()
+            val router =
+                MidiRouter(
+                    mappingStore = delayedRepo,
+                    activeTrackProvider = { activeTrack },
+                    trackSourceProvider = { trk ->
+                        when (trk) {
+                            0 -> TrackSoundSource.FirmwareModule("x0x", 0)
+                            1 -> TrackSoundSource.FirmwareModule("x0x", 2)
+                            else -> TrackSoundSource.Subtractive
+                        }
+                    },
+                    moduleCcSender = { mod, ch, cc, _ ->
+                        moduleCcChannels += Triple(mod, ch, cc)
+                        true
+                    },
+                    fm1ButtonSetter = { mod, bit, down ->
+                        btnEvents += Triple(mod, bit, down)
+                        true
+                    },
+                    clockTimeMs = { fakeNowMs },
+                    pulseDurationMs = 20L,
+                )
+
+            // Mutate BEFORE slow disk load() finishes; persisted 'jiant' bank must merge instead of vanishing!
+            router.load()
+            router.startLearn(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1))
+            router.processCc(ccNumber = 14, value = 64f / 127f)
+            Thread.sleep(100L)
+            assertTrue(router.mappings.value.any { it.effectiveBankId() == "jiant" })
+            assertTrue(router.mappings.value.any { it.effectiveBankId() == "x0x" })
+
+            // Turn Knob 1 (CC 14) slightly higher (64 -> 72), wait 3s (beyond old 1.5s!), then tap K2
+            fakeNowMs += 200L
+            router.processCc(ccNumber = 14, value = 72f / 127f)
+            fakeNowMs += 3000L
+            router.startLearn(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2))
+            // +/-4 LSB pot jitter around 72 after arming K2 must NOT steal K2!
+            router.processCc(ccNumber = 14, value = 76f / 127f)
+            assertEquals(MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2), router.learnTarget)
+
+            // Moving a different knob CC 15 maps K2 cleanly while keeping K1 on CC 14
+            router.processCc(ccNumber = 15, value = 0.5f)
+            assertNull(router.learnTarget)
+            assertEquals(14, router.mappings.value.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K1) }.ccNumber)
+            assertEquals(15, router.mappings.value.single { it.effectiveTarget() == MidiTarget.Fm1EncoderTarget("x0x", Fm1NativeBridge.ENC_K2) }.ccNumber)
+
+            // Vendor SysEx button & Song Select button map and pulse FM-1 buttons
+            router.startLearn(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_SAVE))
+            router.processSysEx("00203301")
+            btnEvents.clear()
+            router.processSysEx("00203301")
+            assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_SAVE, true)))
+            Thread.sleep(60L)
+            assertTrue(btnEvents.contains(Triple("x0x", Fm1NativeBridge.BTN_SAVE, false)))
+
+            // Quick CC mapped on Track 0 (channel 0) follows Track 1 (x0x channel 2) when active
+            router.startLearn(MidiTarget.ModuleCcTarget("x0x", 0, 74))
+            router.processCc(ccNumber = 71, value = 0.25f)
+            moduleCcChannels.clear()
+            activeTrack = 1 // x0x on channel 2
+            router.processCc(ccNumber = 71, value = 0.75f)
+            assertEquals(listOf(Triple("x0x", 2, 74)), moduleCcChannels)
+            assertTrue((router.lastIncomingMidiEvent.value ?: "").startsWith("CC71"))
+        }
 }

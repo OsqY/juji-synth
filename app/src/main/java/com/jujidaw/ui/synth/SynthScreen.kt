@@ -25,6 +25,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +51,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.JujiDawApp
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
+import com.jujidaw.data.MidiMapping
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.model.MidiLearnMode
 import com.jujidaw.model.MidiTarget
@@ -227,10 +230,26 @@ fun SynthScreen(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.setMidiMappingStore(MidiMappingStore(context))
+        val store = (context.applicationContext as? JujiDawApp)?.midiMappingStore ?: MidiMappingStore(context)
+        viewModel.setMidiMappingStore(store)
     }
 
     val midiRouter = remember(context) { (context.applicationContext as? JujiDawApp)?.midiRouter }
+    val allMidiMappings by (
+        midiRouter?.mappings?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf(emptyList<MidiMapping>()) }
+        )
+    val subtractiveMappedBadges =
+        remember(allMidiMappings) {
+            buildMap {
+                allMidiMappings.forEach { mapping ->
+                    val target = mapping.effectiveTarget()
+                    if (mapping.effectiveBankId() == MIDI_BANK_SUBTRACTIVE && target is MidiTarget.SynthParam) {
+                        put(target.paramId, mapping.inputBadge())
+                    }
+                }
+            }
+        }
 
     LaunchedEffect(midiRouter, isSubtractive, uiState.midiLearnState) {
         val router = midiRouter ?: return@LaunchedEffect
@@ -554,69 +573,71 @@ fun SynthScreen(
                     )
                 }
             } else {
-                Column(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(Spacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    when (activeTab) {
-                        SynthSectionTab.MACROS ->
-                            SynthMacroView(
-                                state = uiState.synthState,
-                                onStateChange = viewModel::updateSynthState,
-                                learnMode = learnMode,
-                                selectedParamId = selectedParamId,
-                                onLearnSelect = viewModel::selectParamForLearn,
-                            )
-                        SynthSectionTab.OSC ->
-                            SynthOscTab(
-                                state = uiState.synthState,
-                                onStateChange = viewModel::updateSynthState,
-                                learnMode = learnMode,
-                                selectedParamId = selectedParamId,
-                                onLearnSelect = viewModel::selectParamForLearn,
-                            )
-                        SynthSectionTab.FILTER ->
-                            SynthFilterTab(
-                                state = uiState.synthState,
-                                onStateChange = viewModel::updateSynthState,
-                                learnMode = learnMode,
-                                selectedParamId = selectedParamId,
-                                onLearnSelect = viewModel::selectParamForLearn,
-                            )
-                        SynthSectionTab.ENV ->
-                            SynthEnvTab(
-                                state = uiState.synthState,
-                                onStateChange = viewModel::updateSynthState,
-                                learnMode = learnMode,
-                                selectedParamId = selectedParamId,
-                                onLearnSelect = viewModel::selectParamForLearn,
-                            )
-                        SynthSectionTab.LFO ->
-                            SynthLfoTab(
-                                state = uiState.synthState,
-                                onStateChange = viewModel::updateSynthState,
-                                learnMode = learnMode,
-                                selectedParamId = selectedParamId,
-                                onLearnSelect = viewModel::selectParamForLearn,
-                            )
-                        SynthSectionTab.FX ->
-                            SynthFxTab(
-                                state = uiState.synthState,
-                                onStateChange = viewModel::updateSynthState,
-                                learnMode = learnMode,
-                                selectedParamId = selectedParamId,
-                                onLearnSelect = viewModel::selectParamForLearn,
-                            )
-                        SynthSectionTab.MOD ->
-                            SynthModTab(
-                                routes = uiState.synthState.modulationRoutes,
-                                onRouteChange = viewModel::updateModulationRoute,
-                            )
+                CompositionLocalProvider(LocalSynthMappedBadges provides subtractiveMappedBadges) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(Spacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        when (activeTab) {
+                            SynthSectionTab.MACROS ->
+                                SynthMacroView(
+                                    state = uiState.synthState,
+                                    onStateChange = viewModel::updateSynthState,
+                                    learnMode = learnMode,
+                                    selectedParamId = selectedParamId,
+                                    onLearnSelect = viewModel::selectParamForLearn,
+                                )
+                            SynthSectionTab.OSC ->
+                                SynthOscTab(
+                                    state = uiState.synthState,
+                                    onStateChange = viewModel::updateSynthState,
+                                    learnMode = learnMode,
+                                    selectedParamId = selectedParamId,
+                                    onLearnSelect = viewModel::selectParamForLearn,
+                                )
+                            SynthSectionTab.FILTER ->
+                                SynthFilterTab(
+                                    state = uiState.synthState,
+                                    onStateChange = viewModel::updateSynthState,
+                                    learnMode = learnMode,
+                                    selectedParamId = selectedParamId,
+                                    onLearnSelect = viewModel::selectParamForLearn,
+                                )
+                            SynthSectionTab.ENV ->
+                                SynthEnvTab(
+                                    state = uiState.synthState,
+                                    onStateChange = viewModel::updateSynthState,
+                                    learnMode = learnMode,
+                                    selectedParamId = selectedParamId,
+                                    onLearnSelect = viewModel::selectParamForLearn,
+                                )
+                            SynthSectionTab.LFO ->
+                                SynthLfoTab(
+                                    state = uiState.synthState,
+                                    onStateChange = viewModel::updateSynthState,
+                                    learnMode = learnMode,
+                                    selectedParamId = selectedParamId,
+                                    onLearnSelect = viewModel::selectParamForLearn,
+                                )
+                            SynthSectionTab.FX ->
+                                SynthFxTab(
+                                    state = uiState.synthState,
+                                    onStateChange = viewModel::updateSynthState,
+                                    learnMode = learnMode,
+                                    selectedParamId = selectedParamId,
+                                    onLearnSelect = viewModel::selectParamForLearn,
+                                )
+                            SynthSectionTab.MOD ->
+                                SynthModTab(
+                                    routes = uiState.synthState.modulationRoutes,
+                                    onRouteChange = viewModel::updateModulationRoute,
+                                )
+                        }
                     }
                 }
             }

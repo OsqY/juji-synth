@@ -25,6 +25,8 @@ object SynthEngine {
 
     external fun nativeIsRunning(): Boolean
 
+    external fun nativeSetBluetoothOutput(enabled: Boolean)
+
     external fun nativePanic()
 
     external fun nativeResetEffects()

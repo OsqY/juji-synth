@@ -7,15 +7,18 @@ Oscillator::Oscillator() {
 }
 
 void Oscillator::init(double sampleRate) {
-    sampleRate_ = sampleRate;
+    sampleRate_ = (sampleRate > 0.0) ? sampleRate : 44100.0;
     phase_ = 0.0;
     tableIndex_ = 0.0;
+    phaseIncrement_ = std::clamp(frequency_ / sampleRate_, 0.0, 0.45);
+    tableIncrement_ = phaseIncrement_ * TABLE_SIZE;
     rebuildWavetable();
 }
 
 void Oscillator::setFrequency(double freqHz) {
-    frequency_ = std::clamp(freqHz, 0.1, 20000.0);
-    tableIncrement_ = (frequency_ * TABLE_SIZE) / sampleRate_;
+    frequency_ = std::clamp(freqHz, 0.1, std::min(20000.0, sampleRate_ * 0.45));
+    phaseIncrement_ = frequency_ / sampleRate_;
+    tableIncrement_ = phaseIncrement_ * TABLE_SIZE;
 }
 
 void Oscillator::setWaveform(int type) {
@@ -30,6 +33,7 @@ void Oscillator::setAmplitude(double amp) {
 void Oscillator::reset() {
     phase_ = 0.0;
     tableIndex_ = 0.0;
+    phaseWrapped_ = false;
 }
 
 void Oscillator::setPhaseOffset(double offset) {
@@ -37,7 +41,21 @@ void Oscillator::setPhaseOffset(double offset) {
 }
 
 void Oscillator::sync() {
+    phase_ = 0.0;
     tableIndex_ = 0.0;
+}
+
+double Oscillator::polyBlep(double t, double dt) noexcept {
+    if (dt <= 0.0) return 0.0;
+    if (t < dt) {
+        const double x = t / dt;
+        return x + x - x * x - 1.0;
+    }
+    if (t > 1.0 - dt) {
+        const double x = (t - 1.0) / dt;
+        return x * x + x + x + 1.0;
+    }
+    return 0.0;
 }
 
 void Oscillator::rebuildWavetable() {
@@ -48,8 +66,6 @@ void Oscillator::rebuildWavetable() {
         switch (waveformType_) {
             case 0: // Saw
                 value = 2.0 * phase - 1.0;
-                // MinBLEP-like smoothing for alias reduction
-                value *= 0.99; // slight rolloff
                 break;
             case 1: // Square
                 value = (phase < 0.5) ? 1.0 : -1.0;
@@ -71,16 +87,42 @@ void Oscillator::rebuildWavetable() {
 float Oscillator::process() {
     if (amplitude_ == 0.0) return 0.0f;
 
-    float sample = interpolate();
-
-    phaseWrapped_ = false;
-    tableIndex_ += tableIncrement_;
-    if (tableIndex_ >= TABLE_SIZE) {
-        tableIndex_ -= TABLE_SIZE;
-        phaseWrapped_ = true;
+    const double dt = phaseIncrement_;
+    double sample = 0.0;
+    switch (waveformType_) {
+        case 0: { // PolyBLEP band-limited Saw
+            sample = 2.0 * phase_ - 1.0;
+            sample -= polyBlep(phase_, dt);
+            sample *= 0.95;
+            break;
+        }
+        case 1: { // PolyBLEP band-limited Square
+            sample = (phase_ < 0.5) ? 1.0 : -1.0;
+            sample += polyBlep(phase_, dt);
+            double shifted = phase_ + 0.5;
+            if (shifted >= 1.0) shifted -= 1.0;
+            sample -= polyBlep(shifted, dt);
+            sample *= 0.95;
+            break;
+        }
+        case 2: // Analytic Triangle
+            sample = (phase_ < 0.5) ? (4.0 * phase_ - 1.0) : (3.0 - 4.0 * phase_);
+            break;
+        case 3: // Sine (clean lookup)
+        default:
+            sample = interpolate();
+            break;
     }
 
-    return sample * static_cast<float>(amplitude_);
+    phaseWrapped_ = false;
+    phase_ += dt;
+    if (phase_ >= 1.0) {
+        phase_ -= 1.0;
+        phaseWrapped_ = true;
+    }
+    tableIndex_ = phase_ * TABLE_SIZE;
+
+    return static_cast<float>(sample * amplitude_);
 }
 
 float Oscillator::interpolate() {

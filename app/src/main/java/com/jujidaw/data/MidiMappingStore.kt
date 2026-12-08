@@ -13,9 +13,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
 
 const val MIDI_BANK_GLOBAL = "global"
 const val MIDI_BANK_SUBTRACTIVE = "subtractive"
@@ -24,13 +26,18 @@ const val MIDI_BANK_FELUCCA = "felucca"
 /** Virtual CC index used when MIDI Learn captures the hardware Pitch Bend ribbon/wheel (`0xE0`). */
 const val PITCH_BEND_VIRTUAL_CC = 128
 
-/** Compact UI badge formatting a learned CC, Pitch Bend (`PB`), Note (`N36`), MMC (`MMC PL`), Realtime (`RT ST`), or Program Change (`PC4`). */
+/** Virtual CC index used when MIDI Learn captures Channel Aftertouch / Pressure (`0xD0`). */
+const val CHANNEL_PRESSURE_VIRTUAL_CC = 129
+
+/** Compact UI badge formatting a learned CC, Pitch Bend (`PB`), Aftertouch (`AT`), Note (`N36`), MMC (`MMC PL`), Realtime (`RT ST`), Song (`SG2`), SysEx (`SYX`), or Program Change (`PC4`). */
 fun formatMidiInputBadge(
     ccNumber: Int,
     triggerNote: Int? = null,
     triggerMmc: Int? = null,
     triggerRealtime: Int? = null,
     triggerProgram: Int? = null,
+    triggerSysEx: String? = null,
+    triggerSong: Int? = null,
 ): String =
     when {
         triggerMmc != null ->
@@ -48,11 +55,15 @@ fun formatMidiInputBadge(
                 0xFA -> "RT ST"
                 0xFB -> "RT CN"
                 0xFC -> "RT SP"
+                0xF6 -> "RT TN"
                 else -> "RT$triggerRealtime"
             }
+        !triggerSysEx.isNullOrBlank() -> "SYX"
+        triggerSong != null && triggerSong in 0..127 -> "SG$triggerSong"
         triggerProgram != null && triggerProgram in 0..127 -> "PC$triggerProgram"
         triggerNote != null && triggerNote in 0..127 -> "N$triggerNote"
         ccNumber == PITCH_BEND_VIRTUAL_CC -> "PB"
+        ccNumber == CHANNEL_PRESSURE_VIRTUAL_CC -> "AT"
         ccNumber >= 0 -> "CC$ccNumber"
         else -> "--"
     }
@@ -97,6 +108,8 @@ data class MidiMapping(
     val triggerMmc: Int? = null,
     val triggerRealtime: Int? = null,
     val triggerProgram: Int? = null,
+    val triggerSysEx: String? = null,
+    val triggerSong: Int? = null,
     val pulseOnAnyCcEdge: Boolean = false,
 ) {
     /** Resolve the effective target, migrating legacy [paramId] values. */
@@ -116,27 +129,38 @@ data class MidiMapping(
             triggerMmc = triggerMmc,
             triggerRealtime = triggerRealtime,
             triggerProgram = triggerProgram,
+            triggerSysEx = triggerSysEx,
+            triggerSong = triggerSong,
         )
+
+    /** True when this mapping binds a continuous CC / virtual control (e.g. Pitch Bend or Aftertouch) rather than a trigger. */
+    fun isContinuousCcMapping(): Boolean =
+        triggerNote == null &&
+            triggerMmc == null &&
+            triggerRealtime == null &&
+            triggerProgram == null &&
+            triggerSysEx == null &&
+            triggerSong == null
 
     /** True when [candidate] should replace this mapping inside the same engine bank. */
     fun conflictsInSameBankWith(candidate: MidiMapping): Boolean {
         if (effectiveBankId() != candidate.effectiveBankId()) return false
         if (effectiveTarget() == candidate.effectiveTarget()) return true
+        val candSysEx = candidate.triggerSysEx
+        if (!candSysEx.isNullOrBlank()) return triggerSysEx == candSysEx
         val candMmc = candidate.triggerMmc
         if (candMmc != null) return triggerMmc == candMmc
         val candRt = candidate.triggerRealtime
         if (candRt != null) return triggerRealtime == candRt
+        val candSong = candidate.triggerSong
+        if (candSong != null) return triggerSong == candSong
         val candProg = candidate.triggerProgram
         if (candProg != null) return triggerProgram == candProg && triggerChannel == candidate.triggerChannel
         val candNote = candidate.triggerNote
         if (candNote != null) {
             return triggerNote == candNote && triggerChannel == candidate.triggerChannel
         }
-        return triggerNote == null &&
-            triggerMmc == null &&
-            triggerRealtime == null &&
-            triggerProgram == null &&
-            ccNumber == candidate.ccNumber
+        return isContinuousCcMapping() && ccNumber == candidate.ccNumber
     }
 }
 
@@ -190,12 +214,7 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
 
     /** Reactive stream of the current mapping list. */
     override val mappingsFlow: Flow<List<MidiMapping>> = context.mappingStore.data.map { prefs ->
-        val raw = prefs[MAPPINGS_KEY] ?: return@map emptyList()
-        try {
-            json.decodeFromString<List<MidiMapping>>(raw)
-        } catch (_: Exception) {
-            emptyList()
-        }
+        decodeMappingsSafely(prefs[MAPPINGS_KEY])
     }
 
     /** Replace all mappings. */
@@ -257,10 +276,7 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
         mutex.withLock {
             val current = readMappingsLocked().toMutableList()
             current.removeAll {
-                it.triggerNote == null &&
-                    it.triggerMmc == null &&
-                    it.triggerRealtime == null &&
-                    it.triggerProgram == null &&
+                it.isContinuousCcMapping() &&
                     it.ccNumber == ccNumber &&
                     (bankId == null || it.effectiveBankId() == bankId)
             }
@@ -274,10 +290,7 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
         bankId: String?,
     ): MidiMapping? {
         return loadMappings().find {
-            it.triggerNote == null &&
-                it.triggerMmc == null &&
-                it.triggerRealtime == null &&
-                it.triggerProgram == null &&
+            it.isContinuousCcMapping() &&
                 it.ccNumber == ccNumber &&
                 (bankId == null || it.effectiveBankId() == bankId)
         }
@@ -286,14 +299,26 @@ class MidiMappingStore(private val context: Context) : MidiMappingRepository {
     /** One-shot snapshot of all persisted mappings. */
     override suspend fun loadMappings(): List<MidiMapping> = readMappingsLocked()
 
-    private suspend fun readMappingsLocked(): List<MidiMapping> {
-        val prefs = context.mappingStore.data.first()
-        val raw = prefs[MAPPINGS_KEY] ?: return emptyList()
+    private fun decodeMappingsSafely(raw: String?): List<MidiMapping> {
+        if (raw.isNullOrBlank()) return emptyList()
+        try {
+            return json.decodeFromString<List<MidiMapping>>(raw)
+        } catch (_: Exception) {
+            // Fall back to element-wise decoding so one invalid entry cannot wipe other engine banks.
+        }
         return try {
-            json.decodeFromString<List<MidiMapping>>(raw)
+            val arr = json.parseToJsonElement(raw) as? JsonArray ?: return emptyList()
+            arr.mapNotNull { elem ->
+                runCatching { json.decodeFromJsonElement<MidiMapping>(elem) }.getOrNull()
+            }
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private suspend fun readMappingsLocked(): List<MidiMapping> {
+        val prefs = context.mappingStore.data.first()
+        return decodeMappingsSafely(prefs[MAPPINGS_KEY])
     }
 
     private suspend fun writeMappingsLocked(mappings: List<MidiMapping>) {

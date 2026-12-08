@@ -74,6 +74,7 @@ public:
     // ---- SoundModuleHost interface ----
     const char* moduleId() const noexcept override { return ops_.moduleId; }
     void init(double hostSampleRate) override;
+    void updateHostSampleRate(double hostSampleRate) override;
     void prepareForBlock() noexcept override;
     void onTransportClock(bool playing, float bpm, int numFrames, double sampleRate) noexcept override;
     bool needsProcessing() const noexcept override;

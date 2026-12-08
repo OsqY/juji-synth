@@ -38,9 +38,14 @@ class JujiDawApp : Application() {
         TransportController()
     }
 
+    /** Single application-wide DataStore repository for banked MIDI controller mappings. */
+    val midiMappingStore: MidiMappingStore by lazy {
+        MidiMappingStore(this)
+    }
+
     /** Application-wide MIDI router.  Created on first access. */
     val midiRouter: MidiRouter by lazy {
-        MidiRouter(MidiMappingStore(this)).also { it.load() }
+        MidiRouter(midiMappingStore).also { it.load() }
     }
 
     /** App-scoped USB MIDI device scanner and receiver connected to [midiRouter]. */
@@ -59,6 +64,10 @@ class JujiDawApp : Application() {
         instance = this
 
         // Start the audio engine at app level so it survives Activity transitions.
+        AudioEngineManager.onSampleRateChanged = { rate ->
+            transportController.updateSampleRate(rate)
+        }
+        AudioEngineManager.bindContext(this)
         if (SynthEngine.isLoaded) {
             ensureAudioEngineStarted()
         }
@@ -68,7 +77,8 @@ class JujiDawApp : Application() {
         TrackInstrumentRegistry.registerModule(HortatorModuleBackend)
         TrackInstrumentRegistry.registerModule(DxsloopModuleBackend)
 
-        // Hydrate persisted app settings and seed any missing factory presets.
+        // Hydrate persisted app settings, MIDI banks, and factory presets on startup.
+        midiRouter
         applicationScope.launch {
             try {
                 SettingsDataStore(this@JujiDawApp).getSettings()
@@ -94,6 +104,7 @@ class JujiDawApp : Application() {
 
     /** Start audio and keep transport sample conversion aligned with Oboe. */
     fun ensureAudioEngineStarted(): AudioEngineManager.StartResult {
+        AudioEngineManager.bindContext(this)
         val result = AudioEngineManager.ensureStarted()
         if (result is AudioEngineManager.StartResult.Success && result.sampleRate > 0) {
             transportController.updateSampleRate(result.sampleRate)

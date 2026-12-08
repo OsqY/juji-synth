@@ -171,6 +171,13 @@ fun ModuleDeviceView(
     val mappedBadgeByParam =
         remember(allMappings, moduleId, safeChannel) {
             buildMap {
+                // Populate module-wide bank fallbacks first, then prefer exact channel match.
+                allMappings.forEach { mapping ->
+                    val target = mapping.effectiveTarget()
+                    if (target is MidiTarget.ModuleCcTarget && target.moduleId == moduleId) {
+                        put(target.ccNumber, mapping.inputBadge())
+                    }
+                }
                 allMappings.forEach { mapping ->
                     val target = mapping.effectiveTarget()
                     if (target is MidiTarget.ModuleCcTarget &&

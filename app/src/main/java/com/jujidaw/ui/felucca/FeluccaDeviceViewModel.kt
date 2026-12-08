@@ -275,7 +275,11 @@ class FeluccaDeviceViewModel(
         _uiState.update { prev ->
             val label = prev.descriptorFor(param)?.label ?: param.name
             val sourceLabel =
-                if (ccNumber == com.jujidaw.data.PITCH_BEND_VIRTUAL_CC) "PB" else "CC $ccNumber"
+                when (ccNumber) {
+                    com.jujidaw.data.PITCH_BEND_VIRTUAL_CC -> "PB"
+                    com.jujidaw.data.CHANNEL_PRESSURE_VIRTUAL_CC -> "AT"
+                    else -> "CC $ccNumber"
+                }
             prev.copy(
                 midiLearnMode = false,
                 selectedLearnParam = null,

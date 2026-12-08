@@ -29,6 +29,8 @@ SynthEngine::SynthEngine() = default;
 StartResult SynthEngine::tryOpenStream(bool lowLatency, bool exclusive) {
     oboe::AudioStreamBuilder builder;
     builder.setDirection(oboe::Direction::Output);
+    builder.setUsage(oboe::Usage::Media);
+    builder.setContentType(oboe::ContentType::Music);
     builder.setPerformanceMode(lowLatency ? oboe::PerformanceMode::LowLatency : oboe::PerformanceMode::None);
     builder.setSharingMode(exclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared);
     builder.setFormat(oboe::AudioFormat::Float);
@@ -37,7 +39,7 @@ StartResult SynthEngine::tryOpenStream(bool lowLatency, bool exclusive) {
 
     if (!exclusive) {
         // Shared mode: allow Oboe to convert sample rate/format if needed.
-        builder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium);
+        builder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Best);
     }
 
     std::shared_ptr<oboe::AudioStream> stream;
@@ -48,12 +50,34 @@ StartResult SynthEngine::tryOpenStream(bool lowLatency, bool exclusive) {
         return {false, std::string("Failed to open ") + mode + " stream: " + oboe::convertToText(result), 0, 0};
     }
 
+    const bool isBluetooth = bluetoothOutput_.load(std::memory_order_acquire);
+    const int32_t burst = std::max<int32_t>(stream->getFramesPerBurst(), 64);
+    const int32_t capacity = stream->getBufferCapacityInFrames();
+    if (capacity > 0) {
+        const int32_t desiredBuffer =
+            (isBluetooth || !lowLatency)
+                ? std::max<int32_t>(burst * 4, 1024)
+                : burst * 2;
+        const int32_t minBuf = std::min<int32_t>(burst, capacity);
+        stream->setBufferSizeInFrames(std::clamp(desiredBuffer, minBuf, capacity));
+    }
+
     double actualSampleRate = stream->getSampleRate();
-    engine_.init(actualSampleRate);
-    LOGI("Audio engine initialized at %f Hz (%s/%s)",
+    engine_.setBluetoothOutput(isBluetooth);
+    if (!engineInitialized_) {
+        engine_.init(actualSampleRate);
+        engineInitialized_ = true;
+    } else {
+        engine_.onSampleRateChanged(actualSampleRate);
+    }
+    LOGI("Audio engine initialized at %f Hz (%s/%s, bt=%d, burst=%d, buf=%d/%d)",
          actualSampleRate,
          lowLatency ? "low-latency" : "none",
-         exclusive ? "exclusive" : "shared");
+         exclusive ? "exclusive" : "shared",
+         isBluetooth ? 1 : 0,
+         burst,
+         stream->getBufferSizeInFrames(),
+         capacity);
 
     result = stream->requestStart();
     if (result != oboe::Result::OK) {
@@ -65,19 +89,36 @@ StartResult SynthEngine::tryOpenStream(bool lowLatency, bool exclusive) {
     stream_ = stream;
     isRunning_.store(true, std::memory_order_release);
     sampleRate_ = static_cast<int>(actualSampleRate);
-    framesPerBurst_ = stream->getFramesPerBurst();
+    framesPerBurst_ = burst;
     lastError_.clear();
-    LOGI("Audio engine started successfully (mode=%s/%s, burst=%d)",
+    LOGI("Audio engine started successfully (mode=%s/%s, burst=%d, buf=%d)",
          lowLatency ? "low-latency" : "none",
          exclusive ? "exclusive" : "shared",
-         framesPerBurst_);
+         framesPerBurst_,
+         stream->getBufferSizeInFrames());
     return {true, "", sampleRate_, framesPerBurst_};
 }
 
 StartResult SynthEngine::start() {
-    if (isRunning()) {
+    std::lock_guard<std::mutex> lock(streamMutex_);
+    if (isRunning() && stream_) {
         LOGI("Engine already running");
         return {true, "", sampleRate_, framesPerBurst_};
+    }
+
+    // Clear any stale disconnected stream before reopening cleanly.
+    if (stream_) {
+        stream_->close();
+        stream_.reset();
+    }
+    isRunning_.store(false, std::memory_order_release);
+
+    const bool isBluetooth = bluetoothOutput_.load(std::memory_order_acquire);
+    if (isBluetooth) {
+        // Bluetooth A2DP/BLE routes encode audio asynchronously; give them PerformanceMode::None
+        // with ample buffer headroom first to avoid burst-starved stutters.
+        StartResult btResult = tryOpenStream(false, false);
+        if (btResult.ok) return btResult;
     }
 
     // Primary: low-latency exclusive
@@ -101,20 +142,21 @@ StartResult SynthEngine::start() {
 }
 
 bool SynthEngine::stop() {
-    if (!isRunning()) return true;
+    std::lock_guard<std::mutex> lock(streamMutex_);
+    auto localStream = std::move(stream_);
+    isRunning_.store(false, std::memory_order_release);
+    if (!localStream) return true;
 
-    oboe::Result result = stream_->requestStop();
-    if (result != oboe::Result::OK) {
+    oboe::Result result = localStream->requestStop();
+    if (result != oboe::Result::OK && result != oboe::Result::ErrorClosed) {
         LOGE("Failed to stop audio stream: %s", oboe::convertToText(result));
     }
 
-    result = stream_->close();
-    if (result != oboe::Result::OK) {
+    result = localStream->close();
+    if (result != oboe::Result::OK && result != oboe::Result::ErrorClosed) {
         LOGE("Failed to close audio stream: %s", oboe::convertToText(result));
     }
 
-    isRunning_.store(false, std::memory_order_release);
-    stream_.reset();
     LOGI("Audio engine stopped");
     return true;
 }
@@ -171,6 +213,12 @@ Java_com_jujidaw_audio_SynthEngine_nativeStop(JNIEnv* env, jclass /*clazz*/) {
 JNIEXPORT jboolean JNICALL
 Java_com_jujidaw_audio_SynthEngine_nativeIsRunning(JNIEnv* env, jclass /*clazz*/) {
     return static_cast<jboolean>(SynthEngine::getInstance().isRunning());
+}
+
+JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_SynthEngine_nativeSetBluetoothOutput(JNIEnv* /*env*/, jclass /*clazz*/,
+                                                            jboolean enabled) {
+    SynthEngine::getInstance().setBluetoothOutput(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

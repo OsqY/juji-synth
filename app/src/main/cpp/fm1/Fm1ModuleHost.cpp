@@ -118,6 +118,19 @@ void Fm1ModuleHost::init(double hostSampleRate) {
     }
 }
 
+void Fm1ModuleHost::updateHostSampleRate(double hostSampleRate) {
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    std::lock_guard<std::mutex> stateLock(stateOpMutex_);
+    const double nativeRate =
+        (std::isfinite(ops_.nativeSampleRate) && ops_.nativeSampleRate > 0.0)
+            ? ops_.nativeSampleRate
+            : 44100.0;
+    const double safeRate =
+        (std::isfinite(hostSampleRate) && hostSampleRate > 0.0) ? hostSampleRate : 48000.0;
+    hostSampleRate_.store(safeRate, std::memory_order_release);
+    rateAdapter_.init(nativeRate, safeRate);
+}
+
 bool Fm1ModuleHost::ensureBooted() {
     if (booted_.load(std::memory_order_acquire)) {
         return true;

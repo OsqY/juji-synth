@@ -4,6 +4,7 @@
 #include "AudioEngine.h"
 #include <oboe/Oboe.h>
 #include <atomic>
+#include <mutex>
 #include <string>
 
 /**
@@ -31,6 +32,11 @@ public:
     StartResult start();
     bool stop();
     bool isRunning() const { return isRunning_.load(std::memory_order_acquire); }
+    void setBluetoothOutput(bool enabled) {
+        bluetoothOutput_.store(enabled, std::memory_order_release);
+        engine_.setBluetoothOutput(enabled);
+    }
+    bool isBluetoothOutput() const { return bluetoothOutput_.load(std::memory_order_acquire); }
 
     const std::string& getLastError() const { return lastError_; }
     int getSampleRate() const { return sampleRate_; }
@@ -59,9 +65,12 @@ private:
     StartResult tryOpenStream(bool lowLatency, bool exclusive);
 
     AudioEngine engine_;
+    std::mutex streamMutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
     // Read from JNI/UI and written by the audio-error callback.
     std::atomic<bool> isRunning_{false};
+    std::atomic<bool> bluetoothOutput_{false};
+    bool engineInitialized_ = false;
     std::string lastError_;
     int sampleRate_ = 0;
     int framesPerBurst_ = 0;

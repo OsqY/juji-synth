@@ -348,6 +348,10 @@ fun Fm1GrooveboxView(
             }
         }
     var armedLearnTarget by remember(config.moduleId) { mutableStateOf<MidiTarget?>(null) }
+    val lastIncomingMidi by (
+        resolvedRouter?.lastIncomingMidiEvent?.collectAsStateWithLifecycle()
+            ?: remember { mutableStateOf<String?>(null) }
+        )
     val encoderAngles by Fm1NativeBridge.encoderAnglesFlow.collectAsStateWithLifecycle()
     val midiHeldButtonMasks by Fm1NativeBridge.midiHeldButtonsFlow.collectAsStateWithLifecycle()
 
@@ -731,6 +735,7 @@ fun Fm1GrooveboxView(
                     armedLearnBit = armedLearnBit,
                     buttonBadgeByBit = buttonBadgeByBit,
                     mappedCount = bankMappings.size,
+                    lastIncomingMidi = lastIncomingMidi,
                     pulseScope = uiScope,
                     onToggleMidiLearn = { setLearnMode(!effectiveLearnMode) },
                     onExitFullscreen = { setFullscreen(false) },
@@ -834,6 +839,7 @@ fun Fm1GrooveboxView(
                                 armedButtonPulseMode = armedMapping?.pulseOnAnyCcEdge ?: false,
                                 canTogglePulse = canTogglePulseOnArmed,
                                 mappedCount = bankMappings.size,
+                                lastIncomingMidi = lastIncomingMidi,
                                 onTogglePulse = {
                                     val btn = armedLearnTarget as? MidiTarget.Fm1ButtonTarget
                                     if (btn != null) resolvedRouter?.toggleButtonPulseMode(btn)
@@ -1290,24 +1296,26 @@ private fun Fm1MidiLearnBanner(
     armedButtonPulseMode: Boolean,
     canTogglePulse: Boolean,
     mappedCount: Int,
+    lastIncomingMidi: String?,
     onTogglePulse: () -> Unit,
     onUnmapArmed: () -> Unit,
     onClearBank: () -> Unit,
 ) {
     val colors = SootTheme.colors
     val p = config.testTagPrefix
+    val lastSuffix = if (!lastIncomingMidi.isNullOrBlank()) " · In: $lastIncomingMidi" else ""
     val statusText =
         if (armedLearnTarget != null) {
             val existingSuffix = if (armedMappedBadge != null) " (currently $armedMappedBadge)" else ""
             val hint =
                 if (armedLearnTarget is MidiTarget.Fm1ButtonTarget) {
-                    "move knob, press transport/button, or hit pad"
+                    "press transport/button, pad, or move knob"
                 } else {
                     "move a knob, CC, or Pitch Bend strip"
                 }
-            "ARMED: ${armedLearnTarget.displayLabel}$existingSuffix — $hint"
+            "ARMED: ${armedLearnTarget.displayLabel}$existingSuffix — $hint$lastSuffix"
         } else {
-            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then turn knob or press button/pad"
+            "MIDI LEARN (${config.shortName} bank · $mappedCount mapped): tap encoder or button, then move hardware$lastSuffix"
         }
     Row(
         modifier =
@@ -1381,6 +1389,7 @@ private fun Fm1FullscreenSurface(
     armedLearnBit: Int?,
     buttonBadgeByBit: Map<Int, String>,
     mappedCount: Int,
+    lastIncomingMidi: String?,
     pulseScope: CoroutineScope,
     onToggleMidiLearn: () -> Unit,
     onExitFullscreen: () -> Unit,
@@ -1456,6 +1465,7 @@ private fun Fm1FullscreenSurface(
                 armedButtonPulseMode = armedButtonPulseMode,
                 canTogglePulse = canTogglePulse,
                 mappedCount = mappedCount,
+                lastIncomingMidi = lastIncomingMidi,
                 onTogglePulse = onTogglePulse,
                 onUnmapArmed = {
                     armedLearnTarget?.let(onUnmapTarget)

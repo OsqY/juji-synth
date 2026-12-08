@@ -11,7 +11,7 @@ namespace jujidaw::modules {
  * Zero-allocation real-time sample-rate adapter and fixed-block pull cache.
  *
  * Bridges fixed-rate firmware renderers (e.g. JIANT at 44100 Hz) to arbitrary
- * Oboe / offline render host rates (e.g. 44100, 48000, 96000 Hz) using linear
+ * Oboe / offline render host rates (e.g. 44100, 48000, 96000 Hz) using Catmull-Rom cubic
  * interpolation when source != host and direct pass-through when matched.
  */
 template <int BlockFrames = 64>
@@ -34,8 +34,10 @@ public:
     void reset() noexcept {
         cache_.fill(0.0f);
         cachePos_ = BlockFrames;
-        prevSample_ = 0.0f;
-        currSample_ = 0.0f;
+        s0_ = 0.0f;
+        s1_ = 0.0f;
+        s2_ = 0.0f;
+        s3_ = 0.0f;
         phase_ = 1.0;
         primed_ = false;
     }
@@ -45,7 +47,7 @@ public:
     double hostRate() const noexcept { return hostRate_; }
 
     /**
-     * Pull one interpolated sample at `hostRate_`.
+     * Pull one cubic-interpolated sample at `hostRate_`.
      * `fillSourceBlock` receives `(float* dst, int frames)` whenever the cache runs dry.
      */
     template <typename FillFn>
@@ -55,20 +57,27 @@ public:
         }
 
         if (!primed_) {
-            prevSample_ = pullSource(fillSourceBlock);
-            currSample_ = pullSource(fillSourceBlock);
+            s0_ = 0.0f;
+            s1_ = pullSource(fillSourceBlock);
+            s2_ = pullSource(fillSourceBlock);
+            s3_ = pullSource(fillSourceBlock);
             phase_ = 0.0;
             primed_ = true;
         }
 
         while (phase_ >= 1.0) {
-            prevSample_ = currSample_;
-            currSample_ = pullSource(fillSourceBlock);
+            s0_ = s1_;
+            s1_ = s2_;
+            s2_ = s3_;
+            s3_ = pullSource(fillSourceBlock);
             phase_ -= 1.0;
         }
 
-        const float frac = static_cast<float>(phase_);
-        const float out = prevSample_ + (currSample_ - prevSample_) * frac;
+        const float t = static_cast<float>(phase_);
+        const float a0 = -0.5f * s0_ + 1.5f * s1_ - 1.5f * s2_ + 0.5f * s3_;
+        const float a1 = s0_ - 2.5f * s1_ + 2.0f * s2_ - 0.5f * s3_;
+        const float a2 = -0.5f * s0_ + 0.5f * s2_;
+        const float out = ((a0 * t + a1) * t + a2) * t + s1_;
         phase_ += step_;
         return out;
     }
@@ -89,8 +98,10 @@ private:
     double hostRate_ = 48000.0;
     double step_ = 1.0;
     double phase_ = 1.0;
-    float prevSample_ = 0.0f;
-    float currSample_ = 0.0f;
+    float s0_ = 0.0f;
+    float s1_ = 0.0f;
+    float s2_ = 0.0f;
+    float s3_ = 0.0f;
     bool resampling_ = false;
     bool primed_ = false;
 };

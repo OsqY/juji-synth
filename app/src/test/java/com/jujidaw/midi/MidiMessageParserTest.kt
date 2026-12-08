@@ -51,16 +51,24 @@ class MidiMessageParserTest {
     fun streamFramerHandlesPackedPacketsRunningStatusRealtimeAndSysEx() {
         val framer = MidiByteStreamFramer()
 
-        // Packed chord (running status) + interleaved realtime 0xF8 + SysEx + Pitch Bend + CC mod strip
+        // Packed chord (running status) + interleaved realtime 0xF8 + long SysEx (>32B skipped) + Pitch Bend + CC mod strip
+        val longSysEx = ByteArray(40) { idx ->
+            when (idx) {
+                0 -> 0xF0.toByte()
+                39 -> 0xF7.toByte()
+                else -> 0x20.toByte()
+            }
+        }
         val packet =
             byteArrayOf(
                 0x90.toByte(), 60, 100, // NoteOn ch0 C4
                 0xF8.toByte(),          // Realtime clock (must not clobber running status)
                 64, 110,                // Running-status NoteOn ch0 E4
-                0xF0.toByte(), 0x7E, 0x7F, 0x06, 0x01, 0xF7.toByte(), // SysEx skipped cleanly
-                0xB0.toByte(), 1, 64,   // Mod strip CC 1
-                0xE0.toByte(), 0x00, 0x60, // Pitch bend strip
-            )
+            ) + longSysEx +
+                byteArrayOf(
+                    0xB0.toByte(), 1, 64,   // Mod strip CC 1
+                    0xE0.toByte(), 0x00, 0x60, // Pitch bend strip
+                )
         val parsed = framer.feed(packet, 0, packet.size)
         assertEquals(4, parsed.size)
         assertEquals(ParsedMidiMessage.NoteOn(0, 60, 100), parsed[0])
@@ -126,5 +134,24 @@ class MidiMessageParserTest {
             ),
             mmcTail,
         )
+
+        // Compact vendor SysEx button, Song Select (0xF3), Tune Request (0xF6), Channel Pressure (0xD0), Poly Aftertouch (0xA0)
+        val extra =
+            byteArrayOf(
+                0xF0.toByte(), 0x00, 0x20, 0x33, 0x01, 0xF7.toByte(),
+                0xF3.toByte(), 0x07,
+                0xF6.toByte(),
+                0xD2.toByte(), 0x40,
+                0xA1.toByte(), 60, 100,
+            )
+        val extraParsed = framer.feed(extra, 0, extra.size)
+        assertEquals(5, extraParsed.size)
+        assertEquals(ParsedMidiMessage.SysExButton("00203301"), extraParsed[0])
+        assertEquals(ParsedMidiMessage.SongSelect(7), extraParsed[1])
+        assertEquals(ParsedMidiMessage.SystemTransport(0xF6), extraParsed[2])
+        val chPres = extraParsed[3] as ParsedMidiMessage.ChannelPressure
+        assertEquals(2, chPres.channel)
+        assertEquals(64f / 127f, chPres.normalized, 1e-5f)
+        assertEquals(ParsedMidiMessage.PolyAftertouch(1, 60, 100), extraParsed[4])
     }
 }

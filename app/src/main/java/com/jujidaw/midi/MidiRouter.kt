@@ -3,6 +3,7 @@ package com.jujidaw.midi
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.felucca.FeluccaParam
 import com.jujidaw.audio.fm1.Fm1NativeBridge
+import com.jujidaw.data.CHANNEL_PRESSURE_VIRTUAL_CC
 import com.jujidaw.data.MIDI_BANK_FELUCCA
 import com.jujidaw.data.MIDI_BANK_GLOBAL
 import com.jujidaw.data.MIDI_BANK_SUBTRACTIVE
@@ -181,14 +182,26 @@ class MidiRouter(
     private val nextPulseToken = AtomicLong(0L)
     private val lastDispatchedBank = AtomicReference<String?>(null)
     private val lastContinuousLearn = AtomicReference<LearnSettlingSnapshot?>(null)
+    private val liveContinuousRaw = ConcurrentHashMap<Int, Pair<Int, Long>>()
+    private val learnArmBaselineRaw = ConcurrentHashMap<Int, Int>()
+    private val learnArmAtMs = AtomicLong(0L)
 
     // ── Mappings ───────────────────────────────────────────────────────────
     private val mappingsLock = Any()
     private val mutationEpoch = AtomicLong(0L)
+    private var initialLoadCompleted = false
+    private var replacedBeforeLoad = false
+    private val clearedBanksBeforeLoad = HashSet<String>()
+    private val removedTargetsBeforeLoad = HashSet<MidiTarget>()
     private val _mappings = MutableStateFlow<List<MidiMapping>>(emptyList())
 
     /** Reactive stream of all active app-wide MIDI CC→target mappings across all engine banks. */
     val mappings: StateFlow<List<MidiMapping>> = _mappings.asStateFlow()
+
+    private val _lastIncomingMidiEvent = MutableStateFlow<String?>(null)
+
+    /** Human-readable description of the most recent incoming MIDI control/trigger message for live UI feedback. */
+    val lastIncomingMidiEvent: StateFlow<String?> = _lastIncomingMidiEvent.asStateFlow()
 
     // ── Learn mode ─────────────────────────────────────────────────────────
     private val _learnTarget = AtomicReference<MidiTarget?>(null)
@@ -255,8 +268,18 @@ class MidiRouter(
         persistScope.launch {
             val initial = mappingStore.loadMappings()
             synchronized(mappingsLock) {
+                initialLoadCompleted = true
                 if (mutationEpoch.get() == 0L) {
                     _mappings.value = initial
+                } else if (!replacedBeforeLoad) {
+                    val inMemory = _mappings.value
+                    val preservedFromDisk =
+                        initial.filter { diskItem ->
+                            diskItem.effectiveBankId() !in clearedBanksBeforeLoad &&
+                                diskItem.effectiveTarget() !in removedTargetsBeforeLoad &&
+                                inMemory.none { it.conflictsInSameBankWith(diskItem) }
+                        }
+                    _mappings.value = preservedFromDisk + inMemory
                 }
             }
         }
@@ -267,6 +290,9 @@ class MidiRouter(
         releaseHeldMidiButtons()
         synchronized(mappingsLock) {
             mutationEpoch.incrementAndGet()
+            if (!initialLoadCompleted) {
+                replacedBeforeLoad = true
+            }
             _mappings.value = mappings
         }
         persistScope.launch {
@@ -304,6 +330,9 @@ class MidiRouter(
     fun removeMappingForTarget(target: MidiTarget) {
         synchronized(mappingsLock) {
             mutationEpoch.incrementAndGet()
+            if (!initialLoadCompleted) {
+                removedTargetsBeforeLoad.add(target)
+            }
             _mappings.value = _mappings.value.filterNot { it.effectiveTarget() == target }
         }
         if (target is MidiTarget.Fm1ButtonTarget) {
@@ -318,6 +347,9 @@ class MidiRouter(
     fun clearBankMappings(bankId: String) {
         synchronized(mappingsLock) {
             mutationEpoch.incrementAndGet()
+            if (!initialLoadCompleted) {
+                clearedBanksBeforeLoad.add(bankId)
+            }
             _mappings.value = _mappings.value.filterNot { it.effectiveBankId() == bankId }
         }
         releaseHeldMidiButtons(bankId)
@@ -344,11 +376,7 @@ class MidiRouter(
             synchronized(mappingsLock) {
                 val current = _mappings.value
                 val existing = current.firstOrNull { it.effectiveTarget() == target } ?: return
-                if (existing.triggerNote != null ||
-                    existing.triggerMmc != null ||
-                    existing.triggerRealtime != null ||
-                    existing.triggerProgram != null
-                ) {
+                if (!existing.isContinuousCcMapping()) {
                     return
                 }
                 val flipped = existing.copy(pulseOnAnyCcEdge = !existing.pulseOnAnyCcEdge)
@@ -415,7 +443,8 @@ class MidiRouter(
         velocity: Int,
         channel: Int = 0,
     ) {
-        // Allow mapping hardware drum pads (Note On) directly to FM-1 panel buttons during MIDI Learn.
+        _lastIncomingMidiEvent.value = "N$note ch${channel + 1} ($velocity)"
+        // Allow mapping hardware drum pads or transport notes directly to FM-1 panel buttons during MIDI Learn.
         val candidateLearn = _learnTarget.get()
         if (candidateLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(candidateLearn, null)) {
             completeLearnCapture(
@@ -594,30 +623,76 @@ class MidiRouter(
      * 3. Fall back to any `"global"` (Mixer/FX) mapping for [ccNumber].
      * 4. Pass unmapped CCs through when a firmware module is active, or use Subtractive defaults.
      */
+    private fun normalizedToRaw(normalizedValue: Float): Int =
+        (normalizedValue.coerceIn(0f, 1f) * 127f).roundToInt().coerceIn(0, 127)
+
+    private fun recordLiveContinuous(
+        inputKey: Int,
+        normalizedValue: Float,
+    ) {
+        if (!normalizedValue.isFinite()) return
+        liveContinuousRaw[inputKey] = normalizedToRaw(normalizedValue) to clockTimeMs()
+    }
+
+    private fun findContinuousMapping(
+        snapshot: List<MidiMapping>,
+        inputKey: Int,
+        activeBank: String,
+    ): MidiMapping? =
+        snapshot.firstOrNull {
+            it.isContinuousCcMapping() && it.ccNumber == inputKey && it.effectiveBankId() == activeBank
+        } ?: snapshot.firstOrNull {
+            it.isContinuousCcMapping() && it.ccNumber == inputKey && it.effectiveBankId() == MIDI_BANK_GLOBAL
+        }
+
     private fun shouldIgnoreLearnJitter(
         ccNumber: Int,
         normalizedValue: Float,
         armedTarget: MidiTarget,
     ): Boolean {
         if (armedTarget is MidiTarget.Fm1ButtonTarget) return false
-        val snap = lastContinuousLearn.get() ?: return false
-        if (ccNumber != snap.ccNumber) return false
-        val elapsed = clockTimeMs() - snap.atMs
-        if (elapsed < 0L || elapsed >= 1500L) return false
-        val raw =
-            if (normalizedValue.isFinite()) {
-                (normalizedValue.coerceIn(0f, 1f) * 127f).roundToInt().coerceIn(0, 127)
-            } else {
+        if (!normalizedValue.isFinite()) return true
+        val raw = normalizedToRaw(normalizedValue)
+        val now = clockTimeMs()
+
+        // Guard against the previously-learned control stealing the next armed encoder/dial.
+        val snap = lastContinuousLearn.get()
+        if (snap != null && ccNumber == snap.ccNumber) {
+            val elapsed = now - snap.atMs
+            if (elapsed in 0L until 10_000L) {
+                val baseline = learnArmBaselineRaw[ccNumber] ?: snap.baselineRaw
+                if (abs(raw - baseline) < 8) {
+                    return true
+                }
+            }
+        }
+
+        // Ignore passive Channel Aftertouch release/noise (< 8) when learning a continuous control
+        // so lifting a pad with aftertouch does not steal an armed dial.
+        if (ccNumber == CHANNEL_PRESSURE_VIRTUAL_CC && raw < 8) {
+            return true
+        }
+
+        // Guard against small (+/-3 LSB) resting ADC drift on non-PitchBend CCs that were active before arming.
+        if (ccNumber != PITCH_BEND_VIRTUAL_CC) {
+            val armBaseline = learnArmBaselineRaw[ccNumber]
+            if (armBaseline != null && now - learnArmAtMs.get() in 0L until 5000L && abs(raw - armBaseline) <= 3) {
                 return true
             }
-        return abs(raw - snap.baselineRaw) <= 4
+        }
+        return false
     }
 
     fun processCc(
         ccNumber: Int,
         value: Float,
-        @Suppress("UNUSED_PARAMETER") channel: Int = 0,
+        channel: Int = 0,
     ) {
+        recordLiveContinuous(ccNumber, value)
+        if (value.isFinite()) {
+            _lastIncomingMidiEvent.value = "CC$ccNumber=${normalizedToRaw(value)} ch${channel + 1}"
+        }
+
         // ── Learn capture (with trailing-pot jitter protection) ─────────
         val armedTarget = _learnTarget.get()
         if (armedTarget != null && value.isFinite() && !shouldIgnoreLearnJitter(ccNumber, value, armedTarget)) {
@@ -640,31 +715,9 @@ class MidiRouter(
         if (prevBank != null && prevBank != activeBank) {
             releaseHeldMidiButtons(prevBank)
         }
-        val snapshot = _mappings.value
-        val engineMapping =
-            snapshot.firstOrNull {
-                it.triggerNote == null &&
-                    it.triggerMmc == null &&
-                    it.triggerRealtime == null &&
-                    it.triggerProgram == null &&
-                    it.ccNumber == ccNumber &&
-                    it.effectiveBankId() == activeBank
-            }
-        if (engineMapping != null) {
-            applyMapping(engineMapping, value)
-            return
-        }
-        val globalMapping =
-            snapshot.firstOrNull {
-                it.triggerNote == null &&
-                    it.triggerMmc == null &&
-                    it.triggerRealtime == null &&
-                    it.triggerProgram == null &&
-                    it.ccNumber == ccNumber &&
-                    it.effectiveBankId() == MIDI_BANK_GLOBAL
-            }
-        if (globalMapping != null) {
-            applyMapping(globalMapping, value)
+        val mapped = findContinuousMapping(_mappings.value, ccNumber, activeBank)
+        if (mapped != null) {
+            applyMapping(mapped, value)
             return
         }
 
@@ -698,6 +751,7 @@ class MidiRouter(
         channel: Int = 0,
     ) {
         val clampedProgram = program.coerceIn(0, 127)
+        _lastIncomingMidiEvent.value = "PC$clampedProgram ch${channel + 1}"
         val armedLearn = _learnTarget.get()
         if (armedLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(armedLearn, null)) {
             completeLearnCapture(
@@ -727,11 +781,12 @@ class MidiRouter(
         programChangeSender(effectiveTrack, clampedProgram)
     }
 
-    // ── MMC & Real-time transport buttons ──────────────────────────────────
+    // ── MMC, SysEx, Song Select & Real-time transport buttons ───────────────
 
     /** Route MIDI Machine Control (`F0 7F <dev> 06 <cmd> F7`) button presses to armed/mapped panel buttons. */
     fun processMmc(command: Int) {
         val cmd = command and 0x7F
+        _lastIncomingMidiEvent.value = "MMC 0x${cmd.toString(16).uppercase()}"
         val armedLearn = _learnTarget.get()
         if (armedLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(armedLearn, null)) {
             completeLearnCapture(
@@ -754,9 +809,37 @@ class MidiRouter(
         }
     }
 
-    /** Route single-byte MIDI System Real-Time transport (`0xFA` Start, `0xFB` Continue, `0xFC` Stop). */
+    /** Route compact non-MMC SysEx messages (`F0 ... F7`) to armed/mapped panel buttons. */
+    fun processSysEx(hexPayload: String) {
+        val cleanHex = hexPayload.trim().uppercase()
+        if (cleanHex.isEmpty()) return
+        _lastIncomingMidiEvent.value = "SYX ${cleanHex.take(12)}"
+        val armedLearn = _learnTarget.get()
+        if (armedLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(armedLearn, null)) {
+            completeLearnCapture(
+                ccNumber = -1,
+                normalizedValue = 1f,
+                triggerSysEx = cleanHex,
+                capturedTarget = armedLearn,
+            )
+            return
+        }
+
+        val activeBank = activeEngineBankId()
+        val mapping =
+            _mappings.value.firstOrNull {
+                it.effectiveBankId() == activeBank && it.triggerSysEx == cleanHex
+            }
+        val mappedButton = mapping?.effectiveTarget() as? MidiTarget.Fm1ButtonTarget
+        if (mappedButton != null) {
+            pulseFm1Button(mappedButton)
+        }
+    }
+
+    /** Route single-byte MIDI System Real-Time/Common transport (`0xFA` Start, `0xFB` Continue, `0xFC` Stop, `0xF6` Tune). */
     fun processSystemTransport(status: Int) {
-        if (status !in 0xFA..0xFC) return
+        if (status !in 0xFA..0xFC && status != 0xF6) return
+        _lastIncomingMidiEvent.value = "RT 0x${status.toString(16).uppercase()}"
         val armedLearn = _learnTarget.get()
         if (armedLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(armedLearn, null)) {
             completeLearnCapture(
@@ -779,15 +862,94 @@ class MidiRouter(
         }
     }
 
+    /** Route MIDI Song Select (`0xF3 <song>`) to armed/mapped panel buttons. */
+    fun processSongSelect(song: Int) {
+        val safeSong = song.coerceIn(0, 127)
+        _lastIncomingMidiEvent.value = "SG$safeSong"
+        val armedLearn = _learnTarget.get()
+        if (armedLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(armedLearn, null)) {
+            completeLearnCapture(
+                ccNumber = -1,
+                normalizedValue = 1f,
+                triggerSong = safeSong,
+                capturedTarget = armedLearn,
+            )
+            return
+        }
+
+        val activeBank = activeEngineBankId()
+        val mapping =
+            _mappings.value.firstOrNull {
+                it.effectiveBankId() == activeBank && it.triggerSong == safeSong
+            }
+        val mappedButton = mapping?.effectiveTarget() as? MidiTarget.Fm1ButtonTarget
+        if (mappedButton != null) {
+            pulseFm1Button(mappedButton)
+        }
+    }
+
+    /** Route Polyphonic Aftertouch (`0xA0 <note> <pressure>`) for monitoring and mapped pad buttons. */
+    fun processPolyAftertouch(
+        note: Int,
+        pressure: Int,
+        channel: Int = 0,
+    ) {
+        _lastIncomingMidiEvent.value = "P-AT N$note=$pressure ch${channel + 1}"
+        if (pressure <= 0) return
+        val armedLearn = _learnTarget.get()
+        if (armedLearn is MidiTarget.Fm1ButtonTarget && _learnTarget.compareAndSet(armedLearn, null)) {
+            completeLearnCapture(
+                ccNumber = -1,
+                normalizedValue = pressure / 127f,
+                triggerNote = note,
+                triggerChannel = channel,
+                capturedTarget = armedLearn,
+            )
+        }
+    }
+
+    /** Route Channel Pressure / Aftertouch (`0xD0 <val>`). */
+    fun processChannelPressure(
+        value: Float,
+        channel: Int = 0,
+    ) {
+        val clamped = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+        recordLiveContinuous(CHANNEL_PRESSURE_VIRTUAL_CC, clamped)
+        if (value.isFinite()) {
+            _lastIncomingMidiEvent.value = "CH-AT ${normalizedToRaw(clamped)} ch${channel + 1}"
+        }
+        val armedTarget = _learnTarget.get()
+        if (armedTarget != null && value.isFinite() && !shouldIgnoreLearnJitter(CHANNEL_PRESSURE_VIRTUAL_CC, clamped, armedTarget)) {
+            if (_learnTarget.compareAndSet(armedTarget, null)) {
+                val pulseOnEdge = armedTarget is MidiTarget.Fm1ButtonTarget && clamped < 0.5f
+                completeLearnCapture(
+                    ccNumber = CHANNEL_PRESSURE_VIRTUAL_CC,
+                    normalizedValue = clamped,
+                    capturedTarget = armedTarget,
+                    pulseOnAnyCcEdge = pulseOnEdge,
+                )
+                return
+            }
+        }
+        val mapped = findContinuousMapping(_mappings.value, CHANNEL_PRESSURE_VIRTUAL_CC, activeEngineBankId())
+        if (mapped != null) {
+            applyMapping(mapped, clamped)
+        }
+    }
+
     // ── Pitch bend ─────────────────────────────────────────────────────────
 
     /** Route MIDI Pitch Bend (-1 … +1), or capture it as [PITCH_BEND_VIRTUAL_CC] during learn. */
     fun processPitchBend(
         value: Float,
-        @Suppress("UNUSED_PARAMETER") channel: Int = 0,
+        channel: Int = 0,
     ) {
         val clamped = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
         val normalized01 = (clamped + 1f) * 0.5f
+        recordLiveContinuous(PITCH_BEND_VIRTUAL_CC, normalized01)
+        if (value.isFinite()) {
+            _lastIncomingMidiEvent.value = "PB=${normalizedToRaw(normalized01)} ch${channel + 1}"
+        }
 
         val armedTarget = _learnTarget.get()
         if (armedTarget != null && value.isFinite() && !shouldIgnoreLearnJitter(PITCH_BEND_VIRTUAL_CC, normalized01, armedTarget)) {
@@ -801,24 +963,7 @@ class MidiRouter(
             }
         }
 
-        val activeBank = activeEngineBankId()
-        val snapshot = _mappings.value
-        val pbMapping =
-            snapshot.firstOrNull {
-                it.triggerNote == null &&
-                    it.triggerMmc == null &&
-                    it.triggerRealtime == null &&
-                    it.triggerProgram == null &&
-                    it.ccNumber == PITCH_BEND_VIRTUAL_CC &&
-                    it.effectiveBankId() == activeBank
-            } ?: snapshot.firstOrNull {
-                it.triggerNote == null &&
-                    it.triggerMmc == null &&
-                    it.triggerRealtime == null &&
-                    it.triggerProgram == null &&
-                    it.ccNumber == PITCH_BEND_VIRTUAL_CC &&
-                    it.effectiveBankId() == MIDI_BANK_GLOBAL
-            }
+        val pbMapping = findContinuousMapping(_mappings.value, PITCH_BEND_VIRTUAL_CC, activeEngineBankId())
         if (pbMapping != null) {
             applyMapping(pbMapping, normalized01)
             return
@@ -841,29 +986,37 @@ class MidiRouter(
         triggerMmc: Int? = null,
         triggerRealtime: Int? = null,
         triggerProgram: Int? = null,
+        triggerSysEx: String? = null,
+        triggerSong: Int? = null,
         pulseOnAnyCcEdge: Boolean = false,
         capturedTarget: MidiTarget,
     ) {
-        if (capturedTarget !is MidiTarget.Fm1ButtonTarget &&
-            ccNumber >= 0 &&
-            triggerNote == null &&
-            triggerMmc == null &&
-            triggerRealtime == null &&
-            triggerProgram == null
-        ) {
+        val dummyMapping =
+            MidiMapping(
+                ccNumber = ccNumber,
+                triggerNote = triggerNote,
+                triggerMmc = triggerMmc,
+                triggerRealtime = triggerRealtime,
+                triggerProgram = triggerProgram,
+                triggerSysEx = triggerSysEx,
+                triggerSong = triggerSong,
+            )
+        if (capturedTarget !is MidiTarget.Fm1ButtonTarget && ccNumber >= 0 && dummyMapping.isContinuousCcMapping()) {
             val raw =
                 if (normalizedValue.isFinite()) {
-                    (normalizedValue.coerceIn(0f, 1f) * 127f).roundToInt().coerceIn(0, 127)
+                    normalizedToRaw(normalizedValue)
                 } else {
                     0
                 }
+            val now = clockTimeMs()
             lastContinuousLearn.set(
                 LearnSettlingSnapshot(
                     ccNumber = ccNumber,
                     baselineRaw = raw,
-                    atMs = clockTimeMs(),
+                    atMs = now,
                 ),
             )
+            liveContinuousRaw[ccNumber] = raw to now
         } else {
             lastContinuousLearn.set(null)
         }
@@ -881,6 +1034,8 @@ class MidiRouter(
                 triggerMmc = triggerMmc,
                 triggerRealtime = triggerRealtime,
                 triggerProgram = triggerProgram,
+                triggerSysEx = triggerSysEx,
+                triggerSong = triggerSong,
                 pulseOnAnyCcEdge = pulseOnAnyCcEdge,
             )
         upsertMappingInMemory(mapping)
@@ -909,13 +1064,30 @@ class MidiRouter(
 
     // ── Learn control ──────────────────────────────────────────────────────
 
-    /** Enter learn mode for the given [target]. */
+    /** Enter learn mode for the given [target], snapshotting active continuous baselines before arming. */
     fun startLearn(target: MidiTarget) {
+        val now = clockTimeMs()
+        learnArmAtMs.set(now)
+        learnArmBaselineRaw.clear()
+        if (target !is MidiTarget.Fm1ButtonTarget) {
+            liveContinuousRaw.forEach { (cc, pair) ->
+                val (raw, atMs) = pair
+                if (now - atMs >= 0L && now - atMs <= 60_000L) {
+                    learnArmBaselineRaw[cc] = raw
+                }
+            }
+            lastContinuousLearn.get()?.let { snap ->
+                if (now - snap.atMs in 0L..10_000L && !learnArmBaselineRaw.containsKey(snap.ccNumber)) {
+                    learnArmBaselineRaw[snap.ccNumber] = snap.baselineRaw
+                }
+            }
+        }
         _learnTarget.set(target)
     }
 
     /** Cancel learn mode without capturing. */
     fun stopLearn() {
+        learnArmBaselineRaw.clear()
         _learnTarget.set(null)
     }
 
@@ -1022,13 +1194,28 @@ class MidiRouter(
 
             is MidiTarget.FeluccaParamTarget -> {
                 val param = FeluccaParam.fromNativeId(target.paramId) ?: return
-                FeluccaTrackSessionStore.setParam(target.track, param, value.coerceIn(0f, 1f))
+                val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+                val resolvedTrack =
+                    if (trackSourceProvider(effectiveTrack) is TrackSoundSource.Felucca) {
+                        effectiveTrack
+                    } else {
+                        target.track
+                    }
+                FeluccaTrackSessionStore.setParam(resolvedTrack, param, value.coerceIn(0f, 1f))
             }
 
             is MidiTarget.ModuleCcTarget -> {
+                val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+                val activeSource = trackSourceProvider(effectiveTrack) as? TrackSoundSource.FirmwareModule
+                val resolvedChannel =
+                    if (activeSource != null && activeSource.moduleId == target.moduleId) {
+                        activeSource.channel
+                    } else {
+                        target.channel
+                    }
                 moduleCcSender(
                     target.moduleId,
-                    target.channel,
+                    resolvedChannel,
                     target.ccNumber,
                     value.coerceIn(0f, 1f),
                 )

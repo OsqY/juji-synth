@@ -125,6 +125,46 @@ void AudioEngine::init(double sampleRate) {
     LOGI("AudioEngine initialized at %f Hz", sampleRate);
 }
 
+void AudioEngine::onSampleRateChanged(double sampleRate) {
+    if (!std::isfinite(sampleRate) || sampleRate <= 0.0) return;
+    if (std::abs(sampleRate_ - sampleRate) < 1.0) {
+        return;
+    }
+    sampleRate_ = sampleRate;
+    masterPeakDecayFactor_ = std::exp(-1.0f / static_cast<float>(sampleRate * 0.01));
+    for (auto& ch : channels_) {
+        ch.init(sampleRate);
+    }
+    for (auto& bus : buses_) {
+        bus.init(sampleRate);
+    }
+    masterBus_.init(sampleRate);
+    if (synthInstrument_) {
+        synthInstrument_->init(sampleRate);
+    }
+    if (sampler_) {
+        sampler_->init(sampleRate);
+    }
+    for (int p = 0; p < PAD_SYNTH_COUNT; ++p) {
+        if (auto* padSynth = getExistingPadSynth(p)) {
+            padSynth->init(sampleRate);
+        }
+    }
+    const int moduleCount = std::min(soundModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int m = 0; m < moduleCount; ++m) {
+        if (soundModules_[m] != nullptr) {
+            soundModules_[m]->updateHostSampleRate(sampleRate);
+        }
+    }
+    for (int t = 0; t < MAX_TRACKS; ++t) {
+        if (audioClipPlayers_[t]) {
+            audioClipPlayers_[t]->init(sampleRate);
+        }
+    }
+    transport_.updateSampleRate(static_cast<int>(sampleRate));
+    LOGI("AudioEngine reconfigured in-place at %f Hz", sampleRate);
+}
+
 void AudioEngine::panicAllAudio() {
     if (synthInstrument_) synthInstrument_->panic();
     if (sampler_) sampler_->panic();
@@ -213,6 +253,7 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
             activeModuleMask |= (1u << m);
         }
     }
+    const bool btCeiling = bluetoothOutput_.load(std::memory_order_acquire);
 
     for (int i = 0; i < numFrames; i++) {
         instrumentSources_.fill(0.0f);
@@ -269,6 +310,15 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         float masterInput = mainSum + busAOut + busBOut;
         float sample = masterBus_.process(masterInput);
 
+        if (btCeiling) {
+            constexpr float kBtKnee = 0.78f;
+            constexpr float kBtHeadroom = 0.08f; // Ceiling ~0.86 (-1.3 dBFS) prevents BT SBC/AAC inter-sample clipping
+            const float absS = std::abs(sample);
+            if (absS > kBtKnee) {
+                const float shaped = kBtKnee + kBtHeadroom * std::tanh((absS - kBtKnee) / kBtHeadroom);
+                sample = (sample < 0.0f) ? -shaped : shaped;
+            }
+        }
         sample = std::clamp(sample, -1.0f, 1.0f);
 
         // ---- Perform FX processing ----

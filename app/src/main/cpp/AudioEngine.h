@@ -49,6 +49,9 @@ public:
 
     void init(double sampleRate);
 
+    /** Update audio graph coefficients when output sample rate changes across route reopens without wiping instruments/pads/transport. */
+    void onSampleRateChanged(double sampleRate);
+
     /** Process audio callback: fill buffer with samples */
     int processAudio(float* outputBuffer, int numFrames);
 
@@ -200,6 +203,9 @@ public:
     bool startAudioClip(const std::string& clipId, int trackIndex, int startOffsetInBuffer);
     void stopAudioClip(int trackIndex);
 
+    /** Apply conservative -1.3 dBFS soft ceiling on Bluetooth A2DP/BLE streams to avoid codec saturation. */
+    void setBluetoothOutput(bool enabled) { bluetoothOutput_.store(enabled, std::memory_order_release); }
+
     double getSampleRate() const { return sampleRate_; }
 
 private:
@@ -257,6 +263,7 @@ private:
     // Master peak level (for metering, read from UI thread)
     std::atomic<float> masterPeak_{0.0f};
     float masterPeakDecayFactor_ = 0.99977f;
+    std::atomic<bool> bluetoothOutput_{false};
 
     // ---- Offline render state ----
     std::atomic<bool> offlineRenderActive_{false};
