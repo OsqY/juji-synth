@@ -7,6 +7,7 @@ import com.jujidaw.audio.AudioEngineManager
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.amb.AmbModuleBackend
 import com.jujidaw.audio.dxsloop.DxsloopModuleBackend
+import com.jujidaw.audio.fmini.FminiModuleBackend
 import com.jujidaw.audio.fimba.FimbaModuleBackend
 import com.jujidaw.audio.hortator.HortatorModuleBackend
 import com.jujidaw.audio.jiant.JiantModuleBackend
@@ -78,6 +79,7 @@ class JujiDawApp : Application() {
         TrackInstrumentRegistry.registerModule(HortatorModuleBackend)
         TrackInstrumentRegistry.registerModule(DxsloopModuleBackend)
         TrackInstrumentRegistry.registerModule(AmbModuleBackend)
+        TrackInstrumentRegistry.registerModule(FminiModuleBackend)
 
         // Hydrate persisted app settings, MIDI banks, and factory presets on startup.
         midiRouter
