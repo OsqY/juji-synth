@@ -63,6 +63,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/hortator/hortator.cmake)
 # sloopDX (GPL-3.0-only): 3x DX7 + 16-sound FM drums isolated into libdxsloop_core.a
 include(${CMAKE_CURRENT_SOURCE_DIR}/dxsloop/dxsloop.cmake)
 
+# AMB-1 (MPL-2.0): generative ambient machine isolated into libamb_core.a
+include(${CMAKE_CURRENT_SOURCE_DIR}/amb/amb.cmake)
+
 set(SOURCES
     AudioEngine.cpp
     Oscillator.cpp
@@ -100,6 +103,7 @@ set(SOURCES
     x0x/X0xModuleHost.cpp
     hortator/HortatorModuleHost.cpp
     dxsloop/DxsloopModuleHost.cpp
+    amb/AmbModuleHost.cpp
 )
 
 set(HEADERS
@@ -148,6 +152,8 @@ set(HEADERS
     hortator/hortator_bridge.h
     dxsloop/DxsloopModuleHost.h
     dxsloop/dxsloop_bridge.h
+    amb/AmbModuleHost.h
+    amb/amb_bridge.h
     modules/MidiEventRing.h
     modules/RateAdapter.h
     modules/SoundModuleHost.h
@@ -161,7 +167,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core)
+target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)

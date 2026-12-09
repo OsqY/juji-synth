@@ -17,6 +17,7 @@
 #include "AudioClipPlayer.h"
 #include "Filter.h"
 #include "dxsloop/DxsloopModuleHost.h"
+#include "amb/AmbModuleHost.h"
 #include "felucca/FeluccaSynthHost.h"
 #include "fimba/FimbaModuleHost.h"
 #include "fm1/Fm1ModuleHost.h"
@@ -162,7 +163,7 @@ public:
     const jujidaw::felucca::FeluccaSynthHost& getFelucca() const { return feluccaHost_; }
     jujidaw::jiant::JiantModuleHost& getJiant() { return jiantHost_; }
     const jujidaw::jiant::JiantModuleHost& getJiant() const { return jiantHost_; }
-    static constexpr int MAX_SOUND_MODULES = 8;
+    static constexpr int MAX_SOUND_MODULES = 16;
     bool registerSoundModule(jujidaw::modules::SoundModuleHost* host);
     jujidaw::modules::SoundModuleHost* findSoundModuleForTrack(int trackIndex) const noexcept;
     bool registerFm1Module(jujidaw::fm1::Fm1ModuleHost* host);
@@ -227,6 +228,7 @@ private:
     jujidaw::x0x::X0xModuleHost x0xHost_;
     jujidaw::hortator::HortatorModuleHost hortatorHost_;
     jujidaw::dxsloop::DxsloopModuleHost dxsloopHost_;
+    jujidaw::amb::AmbModuleHost ambHost_;
     std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
     std::atomic<int> soundModuleCount_{0};
     std::array<jujidaw::fm1::Fm1ModuleHost*, MAX_SOUND_MODULES> fm1Modules_{};

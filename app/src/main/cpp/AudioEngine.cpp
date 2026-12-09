@@ -22,6 +22,7 @@ AudioEngine::AudioEngine() {
     registerFm1Module(&x0xHost_);
     registerFm1Module(&hortatorHost_);
     registerFm1Module(&dxsloopHost_);
+    registerFm1Module(&ambHost_);
 }
 
 bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {

@@ -9,6 +9,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/fimba/fimba.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/x0x/x0x.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/hortator/hortator.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/dxsloop/dxsloop.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/amb/amb.cmake)
 
 option(FELUCCA_SANITIZE "Build the bank and tests with ASan + UBSan" OFF)
 
@@ -134,6 +135,7 @@ if(FELUCCA_SANITIZE)
     target_compile_options(x0x_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(hortator_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(dxsloop_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_compile_options(amb_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
 endif()
 
 add_executable(jiant_module_host_test
@@ -274,3 +276,25 @@ endif()
 add_test(NAME dxsloop_module_host COMMAND dxsloop_module_host_test)
 add_test(NAME dxsloop_symbol_hygiene
     COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_dxsloop_symbols.sh $<TARGET_FILE:dxsloop_core>)
+
+add_executable(amb_module_host_test
+    AmbModuleHostTest.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
+    ../../main/cpp/amb/AmbModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+)
+target_include_directories(amb_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1 ../../main/cpp/amb)
+target_link_libraries(amb_module_host_test PRIVATE amb_core soundtouch_host Threads::Threads)
+set_target_properties(amb_module_host_test PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+target_compile_options(amb_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(amb_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(amb_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME amb_module_host COMMAND amb_module_host_test)
+add_test(NAME amb_symbol_hygiene
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_amb_symbols.sh $<TARGET_FILE:amb_core>)
