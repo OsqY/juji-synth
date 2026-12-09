@@ -107,6 +107,7 @@ class BoxesFullscreenAndMidiUiTest {
             )
         }
 
+        composeRule.onNodeWithTag("x0x-tab-panel").performScrollTo().performClick()
         composeRule.onNodeWithTag("x0x-btn-play").performScrollTo().performClick()
         composeRule.runOnIdle {
             assertEquals(MidiTarget.Fm1ButtonTarget("x0x", Fm1NativeBridge.BTN_PLAY), router.learnTarget)

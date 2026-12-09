@@ -115,9 +115,7 @@ class JiantGrooveboxUiTest {
                 "jiant-enc-select",
                 "jiant-enc-k1",
                 "jiant-enc-k4",
-                "jiant-btn-home",
-                "jiant-btn-play",
-                "jiant-btn-rec",
+                "jiant-tab-panel",
                 "jiant-keys-scroll-left",
                 "jiant-keys-scroll-right",
                 "jiant-keys-toggle",
@@ -144,6 +142,7 @@ class JiantGrooveboxUiTest {
             swipeUp()
             swipeLeft()
         }
+        composeRule.onNodeWithTag("jiant-tab-panel").performScrollTo().performClick()
         composeRule.onNodeWithTag("jiant-btn-play").performScrollTo().performTouchInput { click() }
         composeRule.onNodeWithTag("jiant-mini-keyboard").performScrollTo()
         composeRule.onNodeWithTag("jiant-key-0").performScrollTo().performTouchInput { click() }

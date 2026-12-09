@@ -294,6 +294,7 @@ fun Fm1GrooveboxView(
     fullscreenMode: Boolean = false,
     onFullscreenChange: ((Boolean) -> Unit)? = null,
     midiRouter: MidiRouter? = null,
+    showChannelStrip: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
@@ -383,6 +384,7 @@ fun Fm1GrooveboxView(
     var uiHeldKeys by remember(config.moduleId) { mutableIntStateOf(0) }
     var keysExpanded by rememberSaveable(config.moduleId) { mutableStateOf(true) }
     var pinOledTop by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+    var deckTab by rememberSaveable(config.moduleId) { mutableIntStateOf(0) } // 0 = ENCODERS, 1 = PANEL
 
     var showGeneDialog by rememberSaveable(config.moduleId) { mutableStateOf(false) }
     var showResampleDialog by rememberSaveable(config.moduleId) { mutableStateOf(false) }
@@ -817,6 +819,7 @@ fun Fm1GrooveboxView(
                             isSavingResample = isSavingResample,
                             resampleProgress = resampleProgress,
                             resampleTarget = resampleTarget,
+                            showChannelStrip = showChannelStrip,
                             onAssignChannel = onAssignChannel,
                             onToggleClockSync = {
                                 val next = !clockSyncEnabled
@@ -836,7 +839,6 @@ fun Fm1GrooveboxView(
                                     showResampleDialog = true
                                 }
                             },
-                            onEnterFullscreen = { setFullscreen(true) },
                         )
 
                         if (effectiveLearnMode) {
@@ -899,22 +901,158 @@ fun Fm1GrooveboxView(
                                 }
                             }
                         } else {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                            ) {
-                                if (!pinnedPortraitOled) {
-                                    Fm1OledFrame(
+                            val heroOledSide = if (oledSide < 220.dp) 204.dp else 220.dp
+                            if (!pinnedPortraitOled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier =
+                                            Modifier
+                                                .weight(1f)
+                                                .height(heroOledSide),
+                                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                    ) {
+                                        Fm1SideRailPad(
+                                            label = if (clockSyncEnabled) "SYNC ON" else "SYNC",
+                                            ledActive = clockSyncEnabled,
+                                            ledColor = colors.amber,
+                                            enabled = config.supportsClockSync,
+                                            testTag = "$tagPrefix-clock-sync-toggle",
+                                            onClick = {
+                                                val next = !clockSyncEnabled
+                                                if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
+                                                    clockSyncEnabled = next
+                                                } else {
+                                                    Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        )
+                                        val resampleLabel =
+                                            when {
+                                                isSavingResample -> "SAVING"
+                                                isResampling -> {
+                                                    val pct =
+                                                        if (resampleTarget > 0) {
+                                                            ((resampleProgress * 100L) / resampleTarget).coerceIn(0, 100)
+                                                        } else {
+                                                            0
+                                                        }
+                                                    "STOP $pct%"
+                                                }
+                                                else -> "RESAMPLE"
+                                            }
+                                        Fm1SideRailPad(
+                                            label = resampleLabel,
+                                            ledActive = config.supportsResample,
+                                            ledColor = if (isResampling) colors.stateRecord else colors.signalTeal,
+                                            enabled = config.supportsResample && !isSavingResample,
+                                            testTag = if (isResampling) "$tagPrefix-resample-stop" else "$tagPrefix-resample-button",
+                                            onClick = {
+                                                val activeDest = pendingDestination
+                                                if (isResampling && activeDest != null) {
+                                                    launchFinalizeResample(activeDest, resampleProgress)
+                                                } else {
+                                                    showResampleDialog = true
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        )
+                                    }
+
+                                    Fm1OledDisplay(
                                         config = config,
                                         bitmap = oledBitmap,
                                         frameTickState = frameTickState,
-                                        oledSide = oledSide,
-                                        showPinButton = true,
-                                        pinned = false,
-                                        onTogglePin = { pinOledTop = true },
+                                        size = heroOledSide,
                                     )
+
+                                    Column(
+                                        modifier =
+                                            Modifier
+                                                .weight(1f)
+                                                .height(heroOledSide),
+                                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                    ) {
+                                        Fm1SideRailPad(
+                                            label = "FULL",
+                                            ledActive = false,
+                                            ledColor = colors.amber,
+                                            enabled = true,
+                                            testTag = "$tagPrefix-fullscreen-toggle",
+                                            onClick = { setFullscreen(true) },
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        )
+                                        Fm1SideRailPad(
+                                            label = if (pinOledTop) "UNPIN" else "PIN",
+                                            ledActive = pinOledTop,
+                                            ledColor = colors.amber,
+                                            enabled = true,
+                                            testTag = "$tagPrefix-oled-pin",
+                                            onClick = { pinOledTop = !pinOledTop },
+                                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        )
+                                    }
                                 }
+                            }
+                        }
+
+                        // Unified Tabbed ENCODERS | PANEL Hardware Deck
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(ControlShape)
+                                    .background(colors.soot1)
+                                    .border(BorderHairline, colors.hairline, ControlShape)
+                                    .padding(Spacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(ControlShape)
+                                        .background(colors.soot0)
+                                        .border(BorderHairline, colors.hairline, ControlShape),
+                            ) {
+                                listOf(
+                                    0 to "ENCODERS",
+                                    1 to "PANEL",
+                                ).forEach { (tabIdx, label) ->
+                                    val selected = deckTab == tabIdx
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = TouchTargetMin)
+                                                .background(if (selected) colors.soot2 else colors.soot0)
+                                                .then(
+                                                    if (selected) {
+                                                        Modifier.border(BorderHairline, colors.amber, ControlShape)
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .clickable(role = Role.Tab) { deckTab = tabIdx }
+                                                .testTag(
+                                                    if (tabIdx == 0) "$tagPrefix-tab-encoders" else "$tagPrefix-tab-panel",
+                                                ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = LabelSmall,
+                                            color = if (selected) colors.amber else colors.textSecondary,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (deckTab == 0) {
                                 Fm1EncoderRack(
                                     config = config,
                                     midiLearnMode = effectiveLearnMode,
@@ -928,23 +1066,23 @@ fun Fm1GrooveboxView(
                                         armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))
                                     },
                                 )
+                            } else {
+                                Fm1PanelButtonGrid(
+                                    config = config,
+                                    ledButtons = telemetry.ledButtons,
+                                    heldButtons = combinedHeldButtons,
+                                    playing = telemetry.playing,
+                                    midiLearnMode = effectiveLearnMode,
+                                    armedLearnBit = armedLearnBit,
+                                    buttonBadgeByBit = buttonBadgeByBit,
+                                    pulseScope = uiScope,
+                                    onPressChange = updateButtonMask,
+                                    onSelectLearnButton = { spec ->
+                                        armLearnTarget(MidiTarget.Fm1ButtonTarget(config.moduleId, spec.bit))
+                                    },
+                                )
                             }
                         }
-
-                        Fm1PanelButtonGrid(
-                            config = config,
-                            ledButtons = telemetry.ledButtons,
-                            heldButtons = combinedHeldButtons,
-                            playing = telemetry.playing,
-                            midiLearnMode = effectiveLearnMode,
-                            armedLearnBit = armedLearnBit,
-                            buttonBadgeByBit = buttonBadgeByBit,
-                            pulseScope = uiScope,
-                            onPressChange = updateButtonMask,
-                            onSelectLearnButton = { spec ->
-                                armLearnTarget(MidiTarget.Fm1ButtonTarget(config.moduleId, spec.bit))
-                            },
-                        )
 
                         Fm1MiniKeyboard(
                             config = config,
@@ -1117,6 +1255,50 @@ private suspend fun persistFm1ResampledClip(
     }
 
 @Composable
+private fun Fm1SideRailPad(
+    label: String,
+    ledActive: Boolean,
+    ledColor: Color,
+    enabled: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    Column(
+        modifier =
+            modifier
+                .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                .clip(ControlShape)
+                .background(colors.soot1)
+                .border(BorderHairline, if (ledActive) ledColor.copy(alpha = 0.7f) else colors.hairline, ControlShape)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 10.dp)
+                .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .width(28.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(if (ledActive) ledColor else colors.soot3),
+        )
+        Text(
+            text = label,
+            style = LabelSmall,
+            color = if (enabled) colors.textPrimary else colors.textDisabled,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+    }
+}
+
+@Composable
 private fun Fm1DawBridgeBar(
     config: Fm1DeviceConfig,
     trackIndex: Int,
@@ -1128,42 +1310,39 @@ private fun Fm1DawBridgeBar(
     isSavingResample: Boolean,
     resampleProgress: Int,
     resampleTarget: Int,
+    showChannelStrip: Boolean,
     onAssignChannel: (Int) -> Unit,
     onToggleClockSync: () -> Unit,
     onOpenGene: () -> Unit,
     onCustomAction: (() -> Unit)?,
     onResampleClick: () -> Unit,
-    onEnterFullscreen: () -> Unit,
 ) {
     val colors = SootTheme.colors
     val p = config.testTagPrefix
     val maxChannels = config.channelCount.coerceAtLeast(1)
-    val chBadge = config.channelBadgeLabel(assignedChannel)
-    val title =
-        if (config.supportsTrackSelect &&
-            SynthEngine.isLoaded &&
-            telemetry.selectedTrack in 0 until maxChannels &&
-            telemetry.selectedTrack != assignedChannel
-        ) {
-            "${config.displayName} · $chBadge (OLED T${telemetry.selectedTrack + 1})"
-        } else {
-            "${config.displayName} · $chBadge"
-        }
-    SootSectionCard(
-        title = title,
-        modifier = Modifier.testTag("$p-daw-bridge"),
+    val hasUtilityActions = config.supportsGene || (config.customActionLabel != null && onCustomAction != null)
+    if (!showChannelStrip && !hasUtilityActions) {
+        return
+    }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(ControlShape)
+                .background(colors.soot1)
+                .border(BorderHairline, colors.hairline, ControlShape)
+                .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
+                .testTag("$p-daw-bridge"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
+        if (showChannelStrip && maxChannels > 1) {
             Row(
                 modifier =
                     Modifier
                         .weight(1f)
                         .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 for (ch in 0 until maxChannels) {
                     val selected = ch == assignedChannel
@@ -1206,91 +1385,36 @@ private fun Fm1DawBridgeBar(
                     }
                 }
             }
+        } else {
             Text(
                 text = "${telemetry.bpm} BPM · ${telemetry.voicesSounding}v",
                 style = MonoMedium,
                 color = colors.textSecondary,
                 maxLines = 1,
-                modifier = Modifier.testTag("$p-telemetry"),
+                modifier = Modifier.weight(1f).testTag("$p-telemetry"),
             )
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-        ) {
-            if (config.supportsClockSync) {
-                Fm1BridgeActionButton(
-                    label = if (clockSyncEnabled) "SYNC ON" else "SYNC",
-                    active = clockSyncEnabled,
-                    activeFill = colors.signalTeal.copy(alpha = 0.22f),
-                    activeBorder = colors.signalTeal,
-                    activeText = colors.signalTeal,
-                    testTag = "$p-clock-sync-toggle",
-                    onClick = onToggleClockSync,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (config.supportsGene) {
-                Fm1BridgeActionButton(
-                    label = "GENE",
-                    active = false,
-                    activeFill = colors.amberSubtle,
-                    activeBorder = colors.amber,
-                    activeText = colors.amber,
-                    testTag = "$p-gene-button",
-                    onClick = onOpenGene,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            val customLabel = config.customActionLabel
-            if (customLabel != null && onCustomAction != null) {
-                Fm1BridgeActionButton(
-                    label = customLabel,
-                    active = false,
-                    activeFill = colors.amberSubtle,
-                    activeBorder = colors.amber,
-                    activeText = colors.amber,
-                    testTag = "$p-custom-button",
-                    onClick = onCustomAction,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (config.supportsResample) {
-                val resampleLabel =
-                    when {
-                        isSavingResample -> "SAVING"
-                        isResampling -> {
-                            val pct =
-                                if (resampleTarget > 0) {
-                                    ((resampleProgress * 100L) / resampleTarget).coerceIn(0, 100)
-                                } else {
-                                    0
-                                }
-                            "STOP $pct%"
-                        }
-                        else -> "RESAMPLE"
-                    }
-                Fm1BridgeActionButton(
-                    label = resampleLabel,
-                    active = isResampling,
-                    activeFill = colors.stateRecord.copy(alpha = 0.24f),
-                    activeBorder = colors.stateRecord,
-                    activeText = colors.stateRecord,
-                    testTag = if (isResampling) "$p-resample-stop" else "$p-resample-button",
-                    enabled = !isSavingResample,
-                    onClick = onResampleClick,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+        if (config.supportsGene) {
             Fm1BridgeActionButton(
-                label = "FULL",
+                label = "GENE",
                 active = false,
                 activeFill = colors.amberSubtle,
                 activeBorder = colors.amber,
                 activeText = colors.amber,
-                testTag = "$p-fullscreen-toggle",
-                onClick = onEnterFullscreen,
+                testTag = "$p-gene-button",
+                onClick = onOpenGene,
+            )
+        }
+        val customLabel = config.customActionLabel
+        if (customLabel != null && onCustomAction != null) {
+            Fm1BridgeActionButton(
+                label = customLabel,
+                active = false,
+                activeFill = colors.amberSubtle,
+                activeBorder = colors.amber,
+                activeText = colors.amber,
+                testTag = "$p-custom-button",
+                onClick = onCustomAction,
             )
         }
     }
@@ -1769,6 +1893,8 @@ private fun Fm1EncoderControl(
     val stepPx = with(density) { 14.dp.toPx() }.coerceAtLeast(12f)
     val latestOnSelectLearn by rememberUpdatedState(onSelectLearn)
     val latestOnStep by rememberUpdatedState(onStep)
+    var isDragging by remember(moduleId, spec.role) { mutableStateOf(false) }
+    var dragSteps by remember(moduleId, spec.role) { mutableIntStateOf(0) }
     val activeRingColor =
         when {
             isArmedLearn -> colors.midiLearn
@@ -1786,6 +1912,10 @@ private fun Fm1EncoderControl(
                         Modifier
                             .background(colors.midiLearn.copy(alpha = 0.14f))
                             .border(BorderHairline, colors.midiLearn, ControlShape)
+                    } else if (isDragging) {
+                        Modifier
+                            .background(colors.signalTeal.copy(alpha = 0.14f))
+                            .border(BorderHairline, colors.signalTeal.copy(alpha = 0.7f), ControlShape)
                     } else if (midiLearnMode && mappedBadge != null) {
                         Modifier.border(BorderHairline, colors.signalTeal.copy(alpha = 0.6f), ControlShape)
                     } else {
@@ -1822,6 +1952,8 @@ private fun Fm1EncoderControl(
                                             val delta = if (down.position.x < size.width / 2f) -1 else 1
                                             latestOnStep(delta)
                                         }
+                                        isDragging = false
+                                        dragSteps = 0
                                         break
                                     }
                                     val dxTotal = abs(change.position.x - down.position.x)
@@ -1830,12 +1962,14 @@ private fun Fm1EncoderControl(
                                         movedPastSlop = true
                                     }
                                     if (movedPastSlop && dyTotal >= dxTotal) {
+                                        isDragging = true
                                         change.consume()
                                         val dy = prevY - change.position.y
                                         accumY += dy
                                         val steps = (accumY / stepPx).toInt()
                                         if (steps != 0) {
                                             accumY -= steps * stepPx
+                                            dragSteps += steps
                                             latestOnStep(steps)
                                         }
                                     }
@@ -1850,33 +1984,48 @@ private fun Fm1EncoderControl(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Canvas(modifier = Modifier.size(34.dp)) {
-            val radius = size.minDimension / 2f - 2.dp.toPx()
-            val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(
-                color = colors.soot0,
-                radius = radius,
-                center = center,
-            )
-            drawCircle(
-                color = activeRingColor.copy(alpha = if (isArmedLearn) 1f else 0.65f),
-                radius = radius,
-                center = center,
-                style = Stroke(width = if (isArmedLearn) 2.5.dp.toPx() else 1.5.dp.toPx()),
-            )
-            val rad = (dialAngleDeg * PI / 180.0).toFloat()
-            val end =
-                Offset(
-                    x = center.x + cos(rad) * (radius - 2.dp.toPx()),
-                    y = center.y + sin(rad) * (radius - 2.dp.toPx()),
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.size(38.dp)) {
+                val radius = size.minDimension / 2f - 2.dp.toPx()
+                val center = Offset(size.width / 2f, size.height / 2f)
+                drawCircle(
+                    color = colors.soot0,
+                    radius = radius,
+                    center = center,
                 )
-            drawLine(
-                color = activeRingColor,
-                start = center,
-                end = end,
-                strokeWidth = 2.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
+                drawCircle(
+                    color = activeRingColor.copy(alpha = if (isArmedLearn || isDragging) 1f else 0.72f),
+                    radius = radius,
+                    center = center,
+                    style = Stroke(width = if (isArmedLearn || isDragging) 2.5.dp.toPx() else 2.dp.toPx()),
+                )
+                val rad = (dialAngleDeg * PI / 180.0).toFloat()
+                val end =
+                    Offset(
+                        x = center.x + cos(rad) * (radius - 2.dp.toPx()),
+                        y = center.y + sin(rad) * (radius - 2.dp.toPx()),
+                    )
+                drawLine(
+                    color = activeRingColor,
+                    start = center,
+                    end = end,
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+            if (isDragging && dragSteps != 0) {
+                Text(
+                    text = if (dragSteps > 0) "↕+$dragSteps" else "↕$dragSteps",
+                    style = CaptionSmall,
+                    color = colors.signalTeal,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.soot0.copy(alpha = 0.92f))
+                            .padding(horizontal = 3.dp, vertical = 1.dp),
+                )
+            }
         }
         Text(
             text = if (midiLearnMode && mappedBadge != null) "${spec.label} · $mappedBadge" else spec.label,

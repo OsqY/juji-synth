@@ -21,6 +21,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -191,123 +193,207 @@ fun BoxesScreen(
         }
 
         if (!showingFullscreen) {
+            val currentCfg = currentPair.second
+            val currentBackend = currentPair.first
+            val currentBoundTrack = boundEntry?.first
+            val currentBoundSource = boundEntry?.second
+            val currentPresetName =
+                remember(currentBoundTrack, currentBoundSource?.channel, currentBackend) {
+                    if (currentBoundTrack != null && currentBoundSource != null) {
+                        val prog = currentBackend.currentProgram(currentBoundTrack, currentBoundSource.channel)
+                        currentBackend.descriptor().presets.firstOrNull { it.program == prog }?.name
+                    } else {
+                        null
+                    }
+                }
+            var boxMenuExpanded by remember { mutableStateOf(false) }
+
             Column(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .background(colors.soot1)
-                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        .background(colors.soot1),
             ) {
+                // Row 1: Compact active summary + dropdown box picker pill
                 Row(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .selectableGroup()
-                            .horizontalScroll(rememberScrollState())
-                            .testTag("boxes-module-selector"),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    fm1Modules.forEach { (_, cfg) ->
-                        val isSelected = cfg.moduleId == currentPair.second.moduleId
-                        val isRunning = playingMap[cfg.moduleId] == true
-                        val boundTrack =
-                            trackSources.entries
-                                .firstOrNull { (_, src) ->
-                                    src is TrackSoundSource.FirmwareModule && src.moduleId == cfg.moduleId
-                                }?.key
-                        Box(
+                    val summaryPrefix =
+                        if (currentBoundTrack != null) "T${currentBoundTrack + 1}" else currentCfg.shortName
+                    val summaryDetail =
+                        buildString {
+                            append(" · ")
+                            append(currentCfg.displayName)
+                            if (currentBoundSource != null) {
+                                append(" ")
+                                append(currentCfg.channelBadgeLabel(currentBoundSource.channel))
+                            }
+                            if (!currentPresetName.isNullOrBlank()) {
+                                append(": ")
+                                append(currentPresetName)
+                            }
+                        }
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = summaryPrefix,
+                            style = LabelSmall,
+                            color = colors.amber,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = summaryDetail,
+                            style = BodyMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Box {
+                        val isRunning = playingMap[currentCfg.moduleId] == true
+                        val pillDotColor =
+                            when {
+                                isRunning -> colors.statePlay
+                                currentBoundTrack != null -> colors.amber
+                                else -> colors.textSecondary
+                            }
+                        val pillText =
+                            if (currentBoundTrack != null) {
+                                "${currentCfg.shortName} · T${currentBoundTrack + 1} ▾"
+                            } else {
+                                "${currentCfg.shortName} ▾"
+                            }
+                        Row(
                             modifier =
                                 Modifier
-                                    .defaultMinSize(minWidth = TouchTargetMin, minHeight = TouchTargetMin)
+                                    .defaultMinSize(minHeight = TouchTargetMin)
                                     .clip(BoxPillShape)
-                                    .background(if (isSelected) colors.amberSubtle else colors.soot0)
-                                    .border(
-                                        BorderHairline,
-                                        if (isSelected) colors.amber else colors.hairlineSubtle,
-                                        BoxPillShape,
-                                    )
-                                    .selectable(
-                                        selected = isSelected,
-                                        role = Role.Tab,
-                                        onClick = { selectedModuleId = cfg.moduleId },
-                                    )
-                                    .semantics { this.selected = isSelected }
+                                    .background(colors.soot2)
+                                    .border(BorderHairline, colors.hairline, BoxPillShape)
+                                    .clickable(role = Role.Button) { boxMenuExpanded = true }
                                     .padding(horizontal = Spacing.sm)
-                                    .testTag("boxes-tab-${cfg.moduleId}"),
-                            contentAlignment = Alignment.Center,
+                                    .testTag("boxes-module-selector"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                            ) {
-                                if (isRunning || boundTrack != null) {
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(if (isRunning) colors.statePlay else colors.amber),
-                                    )
-                                }
-                                Text(
-                                    text =
-                                        if (boundTrack != null) {
-                                            "${cfg.shortName} · T${boundTrack + 1}"
-                                        } else {
-                                            cfg.shortName
-                                        },
-                                    style = LabelSmall,
-                                    color = if (isSelected) colors.amber else colors.textPrimary,
-                                    maxLines = 1,
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(pillDotColor),
+                            )
+                            Text(
+                                text = pillText,
+                                style = LabelSmall,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = boxMenuExpanded,
+                            onDismissRequest = { boxMenuExpanded = false },
+                            modifier = Modifier.background(colors.soot1),
+                        ) {
+                            fm1Modules.forEach { (_, cfg) ->
+                                val isSelected = cfg.moduleId == currentCfg.moduleId
+                                val modRunning = playingMap[cfg.moduleId] == true
+                                val modBoundTrack =
+                                    trackSources.entries
+                                        .firstOrNull { (_, src) ->
+                                            src is TrackSoundSource.FirmwareModule && src.moduleId == cfg.moduleId
+                                        }?.key
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                        ) {
+                                            Box(
+                                                modifier =
+                                                    Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            when {
+                                                                modRunning -> colors.statePlay
+                                                                modBoundTrack != null -> colors.amber
+                                                                else -> colors.soot3
+                                                            },
+                                                        ),
+                                            )
+                                            Text(
+                                                text = cfg.displayName,
+                                                style = LabelSmall,
+                                                color = if (isSelected) colors.amber else colors.textPrimary,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = if (modBoundTrack != null) "T${modBoundTrack + 1}" else "IDLE",
+                                                style = CaptionSmall,
+                                                color = if (modBoundTrack != null) colors.amber else colors.textSecondary,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        selectedModuleId = cfg.moduleId
+                                        boxMenuExpanded = false
+                                    },
+                                    modifier = Modifier.testTag("boxes-tab-${cfg.moduleId}"),
+                                )
+                            }
+                            if (resolvedController != null) {
+                                val hasMidi = connectedMidiNames.isNotEmpty()
+                                val midiLabel =
+                                    if (hasMidi) {
+                                        "MIDI: ${connectedMidiNames.joinToString(", ")}"
+                                    } else {
+                                        "USB MIDI: SCAN"
+                                    }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = midiLabel,
+                                            style = CaptionSmall,
+                                            color = if (hasMidi) colors.signalTeal else colors.textSecondary,
+                                        )
+                                    },
+                                    onClick = {
+                                        resolvedController.rescanAndConnect()
+                                        val openNames = resolvedController.connectedDeviceNames.value
+                                        val attached = resolvedController.connectedDevices.value.size
+                                        val message =
+                                            when {
+                                                openNames.isNotEmpty() -> "Connected: ${openNames.joinToString()}"
+                                                attached > 0 -> "Opening USB MIDI device..."
+                                                else -> "No USB MIDI input device detected"
+                                            }
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        boxMenuExpanded = false
+                                    },
+                                    modifier = Modifier.testTag("boxes-usb-midi-status"),
                                 )
                             }
                         }
                     }
                 }
-                if (resolvedController != null) {
-                    val hasMidi = connectedMidiNames.isNotEmpty()
-                    val midiBadge =
-                        if (hasMidi) {
-                            connectedMidiNames.joinToString(", ")
-                        } else {
-                            "USB MIDI: SCAN"
-                        }
-                    Fm1BridgeActionButton(
-                        label = midiBadge,
-                        active = hasMidi,
-                        activeFill = colors.signalTeal.copy(alpha = 0.18f),
-                        activeBorder = colors.signalTeal,
-                        activeText = colors.signalTeal,
-                        testTag = "boxes-usb-midi-status",
-                        onClick = {
-                            resolvedController.rescanAndConnect()
-                            val openNames = resolvedController.connectedDeviceNames.value
-                            val attached = resolvedController.connectedDevices.value.size
-                            val message =
-                                when {
-                                    openNames.isNotEmpty() -> "Connected: ${openNames.joinToString()}"
-                                    attached > 0 -> "Opening USB MIDI device..."
-                                    else -> "No USB MIDI input device detected"
-                                }
-                            Toast.makeText(
-                                context,
-                                message,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
-                    )
-                }
-            }
 
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(BorderHairline)
-                        .background(colors.hairline),
-            )
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(BorderHairline)
+                            .background(colors.hairline),
+                )
+            }
         }
 
         val (selectedBackend, selectedConfig) = currentPair
@@ -394,6 +480,8 @@ fun BoxesScreen(
         } else {
             val (boundTrack, boundSource) = boundEntry
             if (!showingFullscreen) {
+                val p = selectedConfig.testTagPrefix
+                val maxChannels = selectedConfig.channelCount.coerceAtLeast(1)
                 Row(
                     modifier =
                         Modifier
@@ -403,55 +491,152 @@ fun BoxesScreen(
                     horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "T${boundTrack + 1}",
-                        style = LabelSmall,
-                        color = colors.amber,
-                    )
-                    listOf(
-                        JiantSurfaceMode.GROOVEBOX to "Groovebox",
-                        JiantSurfaceMode.QUICK_CCS to "Quick CCs",
-                    ).forEach { (candidate, label) ->
-                        val isSelected = candidate == surfaceMode
+                    Row(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (ch in 0 until maxChannels) {
+                            val selected = ch == boundSource.channel
+                            val occupied = selectedBackend.isChannelOccupied(ch, excludingTrackIndex = boundTrack)
+                            val chLabel =
+                                if (maxChannels == 1) {
+                                    "T${boundTrack + 1}"
+                                } else {
+                                    selectedConfig.channelBadgeLabel(ch)
+                                }
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .defaultMinSize(minWidth = 36.dp, minHeight = TouchTargetMin)
+                                        .clip(BoxPillShape)
+                                        .background(
+                                            when {
+                                                selected -> colors.amber
+                                                occupied -> colors.soot0
+                                                else -> colors.soot2
+                                            },
+                                        )
+                                        .border(
+                                            BorderHairline,
+                                            if (selected) colors.amber else colors.hairline,
+                                            BoxPillShape,
+                                        )
+                                        .clickable(enabled = !occupied && !selected, role = Role.Button) {
+                                            if (ch != boundSource.channel) {
+                                                val updated =
+                                                    TrackInstrumentRegistry.setTrackSource(
+                                                        boundTrack,
+                                                        TrackSoundSource.FirmwareModule(boundSource.moduleId, ch),
+                                                    )
+                                                if (!updated) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Channel ${selectedConfig.channelBadgeLabel(ch)} unavailable",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                } else if (selectedConfig.supportsTrackSelect) {
+                                                    Fm1NativeBridge.selectTrack(selectedConfig.moduleId, ch)
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("$p-ch-${ch + 1}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = if (occupied && !selected) "$chLabel*" else chLabel,
+                                    style = LabelSmall,
+                                    color =
+                                        when {
+                                            selected -> colors.onAmber
+                                            occupied -> colors.textDisabled
+                                            else -> colors.textPrimary
+                                        },
+                                    maxLines = 1,
+                                )
+                                if (selected) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .padding(top = 2.dp)
+                                                .size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.onAmber),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier =
+                            Modifier
+                                .clip(BoxPillShape)
+                                .background(colors.soot0)
+                                .border(BorderHairline, colors.hairline, BoxPillShape),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(
+                            JiantSurfaceMode.GROOVEBOX to "Groovebox",
+                            JiantSurfaceMode.QUICK_CCS to "Quick CCs",
+                        ).forEach { (candidate, label) ->
+                            val isSelected = candidate == surfaceMode
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .defaultMinSize(minHeight = TouchTargetMin)
+                                        .background(if (isSelected) colors.soot2 else colors.soot0)
+                                        .clickable(role = Role.Button) { surfaceMode = candidate }
+                                        .padding(horizontal = Spacing.sm)
+                                        .testTag(
+                                            if (candidate == JiantSurfaceMode.GROOVEBOX) {
+                                                "boxes-mode-groovebox"
+                                            } else {
+                                                "boxes-mode-ccs"
+                                            },
+                                        ),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = LabelSmall,
+                                    color = if (isSelected) colors.amber else colors.textSecondary,
+                                    maxLines = 1,
+                                )
+                                if (isSelected) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .padding(top = 2.dp)
+                                                .size(width = 24.dp, height = 2.dp)
+                                                .background(colors.amber),
+                                    )
+                                }
+                            }
+                        }
                         Box(
                             modifier =
                                 Modifier
-                                    .weight(1f)
                                     .defaultMinSize(minHeight = TouchTargetMin)
-                                    .clip(BoxPillShape)
-                                    .background(if (isSelected) colors.amberSubtle else colors.soot0)
-                                    .border(
-                                        BorderHairline,
-                                        if (isSelected) colors.amber else colors.hairlineSubtle,
-                                        BoxPillShape,
-                                    )
-                                    .clickable(role = Role.Button) { surfaceMode = candidate }
+                                    .background(if (midiLearnMode) colors.midiLearn.copy(alpha = 0.22f) else colors.soot0)
+                                    .clickable(role = Role.Button) { midiLearnMode = !midiLearnMode }
                                     .padding(horizontal = Spacing.sm)
-                                    .testTag(
-                                        if (candidate == JiantSurfaceMode.GROOVEBOX) {
-                                            "boxes-mode-groovebox"
-                                        } else {
-                                            "boxes-mode-ccs"
-                                        },
-                                    ),
+                                    .testTag("boxes-midi-learn-toggle"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = label,
+                                text = "MIDI",
                                 style = LabelSmall,
-                                color = if (isSelected) colors.amber else colors.textPrimary,
+                                color = if (midiLearnMode) colors.midiLearn else colors.textPrimary,
+                                maxLines = 1,
                             )
                         }
                     }
-                    Fm1BridgeActionButton(
-                        label = "MIDI",
-                        active = midiLearnMode,
-                        activeFill = colors.midiLearn.copy(alpha = 0.22f),
-                        activeBorder = colors.midiLearn,
-                        activeText = colors.midiLearn,
-                        testTag = "boxes-midi-learn-toggle",
-                        onClick = { midiLearnMode = !midiLearnMode },
-                    )
                 }
             }
 
@@ -486,6 +671,7 @@ fun BoxesScreen(
                     fullscreenMode = fullscreenMode,
                     onFullscreenChange = { fullscreenMode = it },
                     midiRouter = resolvedRouter,
+                    showChannelStrip = false,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
