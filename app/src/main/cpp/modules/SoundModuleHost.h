@@ -49,6 +49,28 @@ public:
     /** Render/accumulate one audio sample across `outputs[0..trackCount-1]`. */
     virtual void processToTracks(float* outputs, int trackCount) noexcept = 0;
 
+    /**
+     * Render/accumulate one stereo audio frame across `leftOutputs[0..trackCount-1]`
+     * and `rightOutputs[0..trackCount-1]`. Default fallback snaps `leftOutputs` on the
+     * stack (zero heap allocations) and mirrors the mono delta into `rightOutputs`.
+     */
+    virtual void processToTracksStereo(
+        float* leftOutputs, float* rightOutputs, int trackCount) noexcept {
+        if (leftOutputs == nullptr || trackCount <= 0) return;
+        constexpr int kMaxFallbackTracks = 32;
+        const int limit = (trackCount < kMaxFallbackTracks) ? trackCount : kMaxFallbackTracks;
+        float before[kMaxFallbackTracks];
+        for (int i = 0; i < limit; ++i) {
+            before[i] = leftOutputs[i];
+        }
+        processToTracks(leftOutputs, limit);
+        if (rightOutputs != nullptr) {
+            for (int i = 0; i < limit; ++i) {
+                rightOutputs[i] += (leftOutputs[i] - before[i]);
+            }
+        }
+    }
+
     /** Arm an immediate silence/panic reset to execute on the next audio block. */
     virtual void requestPanic() noexcept = 0;
 };

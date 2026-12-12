@@ -31,6 +31,50 @@ void AudioClipPlayer::stop() {
     active_.store(false, std::memory_order_release);
 }
 
+void AudioClipPlayer::processStereo(float& outL, float& outR) {
+    outL = 0.0f;
+    outR = 0.0f;
+    if (!active_.load(std::memory_order_acquire) || !buffer_) return;
+
+    int frames = buffer_->getNumFrames();
+    int channels = buffer_->getChannels();
+    if (readPos_ >= frames) {
+        active_.store(false, std::memory_order_release);
+        return;
+    }
+
+    int readIdx = static_cast<int>(readPos_);
+    float left = 0.0f;
+    float right = 0.0f;
+    if (channels == 1) {
+        left = buffer_->getSampleInterpolated(static_cast<float>(readPos_), 0);
+        right = left;
+    } else {
+        left = buffer_->getSampleInterpolated(static_cast<float>(readPos_), 0);
+        right = buffer_->getSampleInterpolated(static_cast<float>(readPos_), 1);
+    }
+
+    int remaining = frames - readIdx - 1;
+    float ramp = 1.0f;
+    if (fadeInSamples_ > 0 && samplesPlayed_ < fadeInSamples_) {
+        ramp *= static_cast<float>(samplesPlayed_) / static_cast<float>(fadeInSamples_);
+    }
+    if (fadeOutSamples_ > 0 && remaining <= fadeOutSamples_) {
+        ramp *= static_cast<float>(remaining) / static_cast<float>(fadeOutSamples_);
+    }
+
+    constexpr float kClipHeadroom = 0.5f;
+    const float scale = ramp * gain_ * kClipHeadroom;
+    outL = left * scale;
+    outR = right * scale;
+    readPos_ += speed_;
+    samplesPlayed_++;
+
+    if (readPos_ >= frames) {
+        active_.store(false, std::memory_order_release);
+    }
+}
+
 float AudioClipPlayer::process() {
     if (!active_.load(std::memory_order_acquire) || !buffer_) return 0.0f;
 

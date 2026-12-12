@@ -218,8 +218,10 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
                 filterSweepCutoff_ = 1.0f;
                 filterSweepTarget_ = 0.02f;
                 filterSweepCounter_ = 0;
-                performFilter_.init(sampleRate_);
-                performFilter_.setResonance(0.7);
+                performFilterL_.init(sampleRate_);
+                performFilterL_.setResonance(0.7);
+                performFilterR_.init(sampleRate_);
+                performFilterR_.setResonance(0.7);
                 break;
         }
     }
@@ -272,16 +274,18 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
     const bool btCeiling = bluetoothOutput_.load(std::memory_order_acquire);
 
     for (int i = 0; i < numFrames; i++) {
-        instrumentSources_.fill(0.0f);
+        instrumentSourcesL_.fill(0.0f);
         if (synthInstrument_) {
-            synthInstrument_->processToTracks(instrumentSources_.data(), activeTracks);
+            synthInstrument_->processToTracks(instrumentSourcesL_.data(), activeTracks);
         }
         if (sampler_) {
-            sampler_->processToTracks(instrumentSources_.data(), activeTracks);
+            sampler_->processToTracks(instrumentSourcesL_.data(), activeTracks);
         }
+        instrumentSourcesR_ = instrumentSourcesL_;
         for (int m = 0; m < moduleCount; ++m) {
             if ((activeModuleMask & (1u << m)) != 0u) {
-                soundModules_[m]->processToTracks(instrumentSources_.data(), activeTracks);
+                soundModules_[m]->processToTracksStereo(
+                    instrumentSourcesL_.data(), instrumentSourcesR_.data(), activeTracks);
             }
         }
 
@@ -294,95 +298,117 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
             }
         }
 
-        // Sum channel outputs and sends
-        float mainSum = 0.0f;
-        float busASum = 0.0f;
-        float busBSum = 0.0f;
+        // Sum stereo channel outputs and sends
+        float mainSumL = 0.0f;
+        float mainSumR = 0.0f;
+        float busASumL = 0.0f;
+        float busASumR = 0.0f;
+        float busBSumL = 0.0f;
+        float busBSumR = 0.0f;
 
         for (int t = 0; t < activeTracks; t++) {
-            float sendA = 0.0f;
-            float sendB = 0.0f;
-            float out = channels_[t].processInput(instrumentSources_[t], sendA, sendB);
+            float sendAL = 0.0f, sendAR = 0.0f;
+            float sendBL = 0.0f, sendBR = 0.0f;
+            float outL = 0.0f, outR = 0.0f;
+            channels_[t].processInputStereo(
+                instrumentSourcesL_[t], instrumentSourcesR_[t],
+                outL, outR, sendAL, sendAR, sendBL, sendBR);
 
             bool soloed = channels_[t].isSolo();
             bool muted = channels_[t].isMute();
 
             if (anySolo && !soloed) {
-                out = 0.0f;
-                sendA = 0.0f;
-                sendB = 0.0f;
+                outL = outR = 0.0f;
+                sendAL = sendAR = 0.0f;
+                sendBL = sendBR = 0.0f;
             } else if (muted) {
-                out = 0.0f;
+                outL = outR = 0.0f;
             }
 
-            mainSum += out;
-            busASum += sendA;
-            busBSum += sendB;
+            mainSumL += outL;
+            mainSumR += outR;
+            busASumL += sendAL;
+            busASumR += sendAR;
+            busBSumL += sendBL;
+            busBSumR += sendBR;
         }
 
-        float busAOut = buses_[0].process(busASum);
-        float busBOut = buses_[1].process(busBSum);
+        float busAOutL = 0.0f, busAOutR = 0.0f;
+        float busBOutL = 0.0f, busBOutR = 0.0f;
+        buses_[0].processStereo(busASumL, busASumR, busAOutL, busAOutR);
+        buses_[1].processStereo(busBSumL, busBSumR, busBOutL, busBOutR);
 
-        float masterInput = mainSum + busAOut + busBOut;
-        float sample = masterBus_.process(masterInput);
+        float sampleL = 0.0f, sampleR = 0.0f;
+        masterBus_.processStereo(
+            mainSumL + busAOutL + busBOutL,
+            mainSumR + busAOutR + busBOutR,
+            sampleL,
+            sampleR);
 
         if (btCeiling) {
             constexpr float kBtKnee = 0.78f;
             constexpr float kBtHeadroom = 0.08f; // Ceiling ~0.86 (-1.3 dBFS) prevents BT SBC/AAC inter-sample clipping
-            const float absS = std::abs(sample);
-            if (absS > kBtKnee) {
-                const float shaped = kBtKnee + kBtHeadroom * std::tanh((absS - kBtKnee) / kBtHeadroom);
-                sample = (sample < 0.0f) ? -shaped : shaped;
+            const float absPeak = std::max(std::abs(sampleL), std::abs(sampleR));
+            if (absPeak > kBtKnee) {
+                const float shaped = kBtKnee + kBtHeadroom * std::tanh((absPeak - kBtKnee) / kBtHeadroom);
+                const float gain = shaped / absPeak;
+                sampleL *= gain;
+                sampleR *= gain;
             }
         }
-        sample = std::clamp(sample, -1.0f, 1.0f);
+        sampleL = std::clamp(sampleL, -1.0f, 1.0f);
+        sampleR = std::clamp(sampleR, -1.0f, 1.0f);
 
-        // ---- Perform FX processing ----
+        // ---- Stereo Perform FX processing ----
         if (tapeStopActive_) {
             tapeStopRamp_ *= 0.995f; // rapid fade over ~200ms at 48kHz
-            sample *= tapeStopRamp_;
+            sampleL *= tapeStopRamp_;
+            sampleR *= tapeStopRamp_;
             if (tapeStopRamp_ < 0.001f) {
-                sample = 0.0f;
+                sampleL = 0.0f;
+                sampleR = 0.0f;
                 tapeStopActive_ = false;
                 tapeStopRamp_ = 1.0f;
             }
         }
         if (bitcrushEnabled_) {
-            // Simple sample-and-hold bitcrush
             bitcrushSampleHold_++;
             if (bitcrushSampleHold_ >= 8) {
                 bitcrushSampleHold_ = 0;
-                bitcrushPhase_ = static_cast<int>(sample * 127.0f);
+                bitcrushPhaseL_ = static_cast<int>(sampleL * 127.0f);
+                bitcrushPhaseR_ = static_cast<int>(sampleR * 127.0f);
             }
-            sample = static_cast<float>(bitcrushPhase_) / 127.0f;
+            sampleL = static_cast<float>(bitcrushPhaseL_) / 127.0f;
+            sampleR = static_cast<float>(bitcrushPhaseR_) / 127.0f;
         }
         if (filterSweepActive_) {
             filterSweepCounter_++;
-            // Sweep cutoff from 1.0 to 0.02 over ~500ms
             filterSweepCutoff_ += (filterSweepTarget_ - filterSweepCutoff_) * 0.01f;
-            performFilter_.setCutoff(filterSweepCutoff_);
-            sample = performFilter_.process(sample);
+            performFilterL_.setCutoff(filterSweepCutoff_);
+            performFilterR_.setCutoff(filterSweepCutoff_);
+            sampleL = performFilterL_.process(sampleL);
+            sampleR = performFilterR_.process(sampleR);
             if (filterSweepCounter_ > 8000) { // ~166ms at 48kHz
                 filterSweepActive_ = false;
                 filterSweepCutoff_ = 1.0f;
             }
         }
 
-        outputBuffer[i] = sample;
+        outputBuffer[2 * i] = sampleL;
+        outputBuffer[2 * i + 1] = sampleR;
 
-        // Capture for offline render (lock-free single-producer via atomic guard)
+        // Capture stereo for offline render (lock-free single-producer via atomic guard)
         if (offlineRenderActive_.load(std::memory_order_acquire)) {
-            // Only the audio thread pushes; stopOfflineRender is called after
-            // the stream is stopped, so no concurrent pop/write occurs.
-            offlineRenderBuffer_.push_back(sample);
+            offlineRenderBuffer_.push_back(sampleL);
+            offlineRenderBuffer_.push_back(sampleR);
         }
 
         // Master peak with immediate attack / ~10ms exponential decay
-        float absSample = std::abs(sample);
+        float absSample = std::max(std::abs(sampleL), std::abs(sampleR));
         float decay = masterPeak_.load(std::memory_order_relaxed) * masterPeakDecayFactor_;
         masterPeak_.store(std::max(absSample, decay), std::memory_order_relaxed);
 
-        scopeBuffer_[scopeWriteIndex_] = sample;
+        scopeBuffer_[scopeWriteIndex_] = 0.5f * (sampleL + sampleR);
         scopeWriteIndex_ = (scopeWriteIndex_ + 1) % SCOPE_SIZE;
     }
 
@@ -582,7 +608,7 @@ bool AudioEngine::startOfflineRender(const std::string& outputPath, int64_t tota
         return false;
     }
     offlineRenderBuffer_.clear();
-    offlineRenderBuffer_.reserve(static_cast<size_t>(totalSamples));
+    offlineRenderBuffer_.reserve(static_cast<size_t>(totalSamples) * 2u);
     offlineRenderPath_ = outputPath;
     offlineRenderTrack_ = -1;
     offlineRenderCancel_.store(false, std::memory_order_release);
@@ -622,7 +648,7 @@ void AudioEngine::stopOfflineRender() {
     if (!offlineRenderBuffer_.empty() && !offlineRenderPath_.empty()) {
         int rate = static_cast<int>(sampleRate_);
         auto buffer = std::make_shared<SampleBuffer>(
-            std::move(offlineRenderBuffer_), rate, 1);
+            std::move(offlineRenderBuffer_), rate, 2);
         bool ok = WavWriter::write(*buffer, offlineRenderPath_.c_str());
         LOGI("Offline render %s: %d frames to %s",
              ok ? "succeeded" : "FAILED",

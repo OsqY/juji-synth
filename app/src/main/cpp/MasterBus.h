@@ -29,6 +29,7 @@ public:
 
     // Process summed input and return final output.
     float process(float input);
+    void processStereo(float inL, float inR, float& outL, float& outR);
 
 private:
     double sampleRate_ = 48000.0;
@@ -44,12 +45,19 @@ private:
         Delay delay;
         Distortion distortion;
         Chorus chorus;
+        Filter filterR;
+        Reverb reverbR;
+        Delay delayR;
+        Distortion distortionR;
+        Chorus chorusR;
     };
     std::array<InsertSlot, MAX_INSERTS> inserts_;
 
     void resetInserts();
     float applyInserts(float sample);
+    void applyInsertsStereo(float& sampleL, float& sampleR);
     float limit(float sample);
+    void limitStereo(float& sampleL, float& sampleR);
     static float dbToLinear(float db);
 };
 

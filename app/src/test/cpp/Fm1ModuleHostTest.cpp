@@ -1,4 +1,5 @@
 #include "Fm1ModuleHost.h"
+#include "../SampleBuffer.h"
 
 #include <algorithm>
 #include <array>
@@ -42,6 +43,9 @@ struct FakeCoreState {
     uint32_t stateLoadCalls = 0;
     uint8_t patchByte = 0x11;
     float signalLevel = 0.4f;
+    float signalLevelL = 0.4f;
+    float signalLevelR = 0.4f;
+    bool useDistinctStereo = false;
     uint32_t drawCount = 1;
     std::array<uint16_t, Fm1ModuleHost::kScreenPixels> oled{};
     std::array<int, 16> programs{};
@@ -63,10 +67,12 @@ struct FakeCore {
     static const char* version() { return "fake-1.0"; }
     static void render(float* left, float* right, uint32_t frames) {
         S->renderCalls++;
-        const float amp = (S->playing || S->midiNotesOn > 0) ? S->signalLevel : 0.0f;
+        const bool active = (S->playing || S->midiNotesOn > 0);
+        const float ampL = active ? (S->useDistinctStereo ? S->signalLevelL : S->signalLevel) : 0.0f;
+        const float ampR = active ? (S->useDistinctStereo ? S->signalLevelR : S->signalLevel) : 0.0f;
         for (uint32_t i = 0; i < frames; ++i) {
-            left[i] = amp;
-            right[i] = amp;
+            left[i] = ampL;
+            right[i] = ampR;
         }
     }
     static void dispatchMidiNow(uint8_t status, uint8_t /*d1*/, uint8_t d2) {
@@ -572,6 +578,87 @@ void testDualConcurrentBoxesAndIsolation() {
     CHECK(gStateB.midiNotesOn == 0);
 }
 
+void testStereoSeparationAndRateAdapter() {
+    for (double hostRate : {44100.0, 48000.0}) {
+        gStateA = FakeCoreState{};
+        gStateA.playing = true;
+        gStateA.useDistinctStereo = true;
+        Fm1ModuleHost host(CoreA::makeOps("box-a", 1, /*bigEndian=*/true), /*eagerBootOnInit=*/false);
+        host.init(hostRate);
+        CHECK(host.attachTrack(0, 0));
+        host.prepareForBlock();
+
+        std::array<float, 4> outL{};
+        std::array<float, 4> outR{};
+
+        // 1. L-only signal (0.6f L, 0.0f R) -> outL settles near 0.30f, outR stays 0.0f.
+        gStateA.signalLevelL = 0.6f;
+        gStateA.signalLevelR = 0.0f;
+        for (int f = 0; f < 256; ++f) {
+            outL.fill(0.0f);
+            outR.fill(0.0f);
+            host.processToTracksStereo(outL.data(), outR.data(), 4);
+        }
+        CHECK(std::fabs(outL[0] - 0.30f) < 0.02f);
+        CHECK(std::fabs(outR[0]) < 1e-6f);
+
+        // 2. R-only signal (0.0f L, -0.6f R) -> outR settles near -0.30f, outL settles to 0.0f.
+        gStateA.signalLevelL = 0.0f;
+        gStateA.signalLevelR = -0.6f;
+        for (int f = 0; f < 256; ++f) {
+            outL.fill(0.0f);
+            outR.fill(0.0f);
+            host.processToTracksStereo(outL.data(), outR.data(), 4);
+        }
+        CHECK(std::fabs(outL[0]) < 1e-6f);
+        CHECK(std::fabs(outR[0] - (-0.30f)) < 0.02f);
+
+        // 3. Simultaneous distinct L (+0.5f) and R (-0.3f) -> outL ≈ +0.25f, outR ≈ -0.15f.
+        gStateA.signalLevelL = 0.5f;
+        gStateA.signalLevelR = -0.3f;
+        for (int f = 0; f < 256; ++f) {
+            outL.fill(0.0f);
+            outR.fill(0.0f);
+            host.processToTracksStereo(outL.data(), outR.data(), 4);
+        }
+        CHECK(std::fabs(outL[0] - 0.25f) < 0.02f);
+        CHECK(std::fabs(outR[0] - (-0.15f)) < 0.02f);
+    }
+
+    // 4. Stereo WAV resample capture writes 2 channels with distinct L (+0.30f) / R (-0.10f).
+    gStateA = FakeCoreState{};
+    gStateA.playing = true;
+    gStateA.useDistinctStereo = true;
+    gStateA.signalLevelL = 0.6f;
+    gStateA.signalLevelR = -0.2f;
+    Fm1ModuleHost host(CoreA::makeOps("box-a", 1, /*bigEndian=*/true), /*eagerBootOnInit=*/false);
+    host.init(48000.0);
+    CHECK(host.attachTrack(0, 0));
+    host.prepareForBlock();
+    std::array<float, 4> outL{};
+    std::array<float, 4> outR{};
+    for (int f = 0; f < 128; ++f) {
+        outL.fill(0.0f);
+        outR.fill(0.0f);
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    const std::string wavPath = "/tmp/fm1_stereo_resample_" + std::to_string(getpid()) + ".wav";
+    CHECK(host.startResample(128));
+    for (int f = 0; f < 160; ++f) {
+        outL.fill(0.0f);
+        outR.fill(0.0f);
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    CHECK(host.finishResampleToWav(wavPath));
+    SampleBuffer loaded;
+    CHECK(loaded.loadFromWav(wavPath.c_str()));
+    CHECK(loaded.getChannels() == 2);
+    CHECK(loaded.getNumFrames() == 128);
+    CHECK(std::fabs(loaded.getSample(64, 0) - 0.30f) < 0.02f);
+    CHECK(std::fabs(loaded.getSample(64, 1) - (-0.10f)) < 0.02f);
+    std::remove(wavPath.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -580,6 +667,7 @@ int main() {
     testThreadedStateSaveLoadHandshake();
     testOffThreadCrcAndEnvelopeRejection();
     testDualConcurrentBoxesAndIsolation();
+    testStereoSeparationAndRateAdapter();
     std::printf("Fm1ModuleHostTest passed\n");
     return 0;
 }

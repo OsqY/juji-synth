@@ -31,8 +31,8 @@ public:
     static constexpr int kMaxTracks = 16;
     static constexpr int kMaxChannelsCap = 16;
     static constexpr int kRateBlockFrames = 64;
-    /** Stereo-to-mono sum (`0.5 * (L + R)`) scaled by `-6 dB` (`0.5`) = `0.25f`. */
-    static constexpr float kOutputGain = 0.25f;
+    /** `-6 dB` headroom (`0.5f`) per stereo channel, matching centered unity loudness. */
+    static constexpr float kStereoOutputGain = 0.5f;
 
     static constexpr int kScreenW = 240;
     static constexpr int kScreenH = 240;
@@ -97,6 +97,8 @@ public:
     bool handlesTrack(int trackIndex) const noexcept override;
     void onMidiFromAudioThread(int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept override;
     void processToTracks(float* outputs, int trackCount) noexcept override;
+    void processToTracksStereo(
+        float* leftOutputs, float* rightOutputs, int trackCount) noexcept override;
     void requestPanic() noexcept override;
 
     // ---- Producer thread API: Lifecycle & Capabilities ----

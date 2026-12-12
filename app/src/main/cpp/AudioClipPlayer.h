@@ -19,6 +19,7 @@ public:
 
     void init(double sampleRate) override;
     float process() override;
+    void processStereo(float& outL, float& outR);
     void noteOn(int midiNote, int velocity) override { (void)midiNote; (void)velocity; }
     void noteOff(int midiNote) override { (void)midiNote; }
     void panic() override { stop(); }

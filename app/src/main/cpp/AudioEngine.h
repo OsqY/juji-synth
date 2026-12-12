@@ -257,7 +257,8 @@ private:
     std::atomic<int> activeTrackCount_{2}; // Channel 0 synth, channel 1 sampler
     // Reused per-sample source buses. Instruments render once into these;
     // channels then apply their own mixer/effect state to the requested row.
-    std::array<float, MAX_TRACKS> instrumentSources_{};
+    std::array<float, MAX_TRACKS> instrumentSourcesL_{};
+    std::array<float, MAX_TRACKS> instrumentSourcesR_{};
 
     // Lock-free mixer command queue
     // Project restore can enqueue a remove/add/parameter sequence for every
@@ -286,14 +287,16 @@ private:
     std::atomic<int> performFxTrigger_{0};
     float tapeStopRamp_ = 1.0f;
     bool tapeStopActive_ = false;
-    int bitcrushPhase_ = 0;
+    int bitcrushPhaseL_ = 0;
+    int bitcrushPhaseR_ = 0;
     int bitcrushSampleHold_ = 0;
     bool bitcrushEnabled_ = false;
     float filterSweepCutoff_ = 1.0f;
     float filterSweepTarget_ = 1.0f;
     int filterSweepCounter_ = 0;
     bool filterSweepActive_ = false;
-    Filter performFilter_; // temporary filter for sweep
+    Filter performFilterL_; // temporary stereo filter for sweep
+    Filter performFilterR_;
 };
 
 #endif // JUJIDAW_AUDIOENGINE_H

@@ -34,7 +34,7 @@ StartResult SynthEngine::tryOpenStream(bool lowLatency, bool exclusive) {
     builder.setPerformanceMode(lowLatency ? oboe::PerformanceMode::LowLatency : oboe::PerformanceMode::None);
     builder.setSharingMode(exclusive ? oboe::SharingMode::Exclusive : oboe::SharingMode::Shared);
     builder.setFormat(oboe::AudioFormat::Float);
-    builder.setChannelCount(oboe::ChannelCount::Mono);
+    builder.setChannelCount(oboe::ChannelCount::Stereo);
     builder.setCallback(this);
 
     if (!exclusive) {

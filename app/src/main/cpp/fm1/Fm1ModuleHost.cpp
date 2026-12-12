@@ -588,8 +588,9 @@ void Fm1ModuleHost::onMidiFromAudioThread(
         static_cast<uint8_t>(d2 & 0x7Fu));
 }
 
-void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
-    if (!outputs || trackCount <= 0 ||
+void Fm1ModuleHost::processToTracksStereo(
+    float* leftOutputs, float* rightOutputs, int trackCount) noexcept {
+    if (!leftOutputs || !rightOutputs || trackCount <= 0 ||
         lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE) ||
         ops_.render == nullptr) {
         return;
@@ -609,14 +610,22 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
         return;
     }
 
-    float sample = rateAdapter_.nextSample([this](float* dst, int frames) {
-        ops_.render(renderL_.data(), renderR_.data(), static_cast<uint32_t>(frames));
-        for (int i = 0; i < frames; ++i) {
-            const float mono = kOutputGain * (renderL_[i] + renderR_[i]);
-            dst[i] = std::isfinite(mono) ? mono : 0.0f;
-        }
-        publishTelemetryAndScreenLockedOnAudio();
-    });
+    float sampleL = 0.0f;
+    float sampleR = 0.0f;
+    rateAdapter_.nextStereoSample(
+        [this](float* dstL, float* dstR, int frames) {
+            ops_.render(renderL_.data(), renderR_.data(), static_cast<uint32_t>(frames));
+            for (int i = 0; i < frames; ++i) {
+                const float l = kStereoOutputGain * renderL_[i];
+                const float r = kStereoOutputGain * renderR_[i];
+                dstL[i] = std::isfinite(l) ? l : 0.0f;
+                dstR[i] = std::isfinite(r) ? r : 0.0f;
+            }
+            publishTelemetryAndScreenLockedOnAudio();
+        },
+        sampleL,
+        sampleR);
+
     if (loadFadePhase_ != LoadFadePhase::None) {
         constexpr float kStep = 1.0f / static_cast<float>(kStateFadeSamples);
         switch (loadFadePhase_) {
@@ -640,10 +649,13 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
             case LoadFadePhase::None:
                 break;
         }
-        sample *= loadFadeGain_;
+        sampleL *= loadFadeGain_;
+        sampleR *= loadFadeGain_;
     }
+
     if (primaryTrack >= 0) {
-        outputs[primaryTrack] += sample;
+        leftOutputs[primaryTrack] += sampleL;
+        rightOutputs[primaryTrack] += sampleR;
     }
 
     if (resampleActive_.load(std::memory_order_seq_cst)) {
@@ -651,8 +663,11 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
         if (resampleActive_.load(std::memory_order_seq_cst)) {
             const int w = resampleWrittenFrames_.load(std::memory_order_relaxed);
             const int cap = resampleTargetFrames_.load(std::memory_order_relaxed);
-            if (w < cap && w < static_cast<int>(resampleBuf_.size())) {
-                resampleBuf_[static_cast<size_t>(w)] = sample;
+            const size_t idxL = static_cast<size_t>(w) * 2u;
+            const size_t idxR = idxL + 1u;
+            if (w < cap && idxR < resampleBuf_.size()) {
+                resampleBuf_[idxL] = sampleL;
+                resampleBuf_[idxR] = sampleR;
                 const int next = w + 1;
                 resampleWrittenFrames_.store(next, std::memory_order_release);
                 if (next >= cap) {
@@ -663,6 +678,19 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
             }
         }
         audioInResample_.store(false, std::memory_order_seq_cst);
+    }
+}
+
+void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
+    if (!outputs || trackCount <= 0) {
+        return;
+    }
+    const int limit = std::min(trackCount, kMaxTracks);
+    float tmpL[kMaxTracks]{};
+    float tmpR[kMaxTracks]{};
+    processToTracksStereo(tmpL, tmpR, limit);
+    for (int t = 0; t < limit; ++t) {
+        outputs[t] += 0.5f * (tmpL[t] + tmpR[t]);
     }
 }
 
@@ -1152,7 +1180,7 @@ bool Fm1ModuleHost::startResample(int targetFrames) {
     const int rate = std::max(8000, static_cast<int>(std::lround(hostSampleRate_.load(std::memory_order_acquire))));
     const int maxFrames = rate * kMaxResampleSeconds;
     const int clampedFrames = std::clamp(targetFrames, 1, maxFrames);
-    resampleBuf_.assign(static_cast<size_t>(clampedFrames), 0.0f);
+    resampleBuf_.assign(static_cast<size_t>(clampedFrames) * 2u, 0.0f);
     resampleWrittenFrames_.store(0, std::memory_order_release);
     resampleTargetFrames_.store(clampedFrames, std::memory_order_release);
     resampleActive_.store(true, std::memory_order_seq_cst);
@@ -1170,16 +1198,17 @@ bool Fm1ModuleHost::finishResampleToWav(const std::string& wavPath) {
         return false;
     }
 
+    const int maxAvailableFrames = static_cast<int>(resampleBuf_.size() / 2u);
     const int written =
-        std::min(resampleWrittenFrames_.load(std::memory_order_acquire), static_cast<int>(resampleBuf_.size()));
+        std::min(resampleWrittenFrames_.load(std::memory_order_acquire), maxAvailableFrames);
     if (written <= 0 || wavPath.empty()) {
         return false;
     }
     const int rate = std::max(8000, static_cast<int>(std::lround(hostSampleRate_.load(std::memory_order_acquire))));
     std::vector<float> pcm(
         resampleBuf_.begin(),
-        resampleBuf_.begin() + static_cast<std::ptrdiff_t>(written));
-    SampleBuffer buffer(std::move(pcm), rate, 1);
+        resampleBuf_.begin() + static_cast<std::ptrdiff_t>(written) * 2);
+    SampleBuffer buffer(std::move(pcm), rate, 2);
     return WavWriter::write(buffer, wavPath.c_str());
 }
 

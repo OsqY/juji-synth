@@ -55,6 +55,11 @@ public:
     // timeline event on its requested mixer row without re-rendering an
     // instrument once per row.
     float processInput(float input, float& sendA, float& sendB);
+    void processInputStereo(
+        float inL, float inR,
+        float& outL, float& outR,
+        float& sendAL, float& sendAR,
+        float& sendBL, float& sendBR);
 
     // Insert reorder: swap two insert slots
     void reorderInserts(int fromSlot, int toSlot);
@@ -98,11 +103,17 @@ private:
         Delay delay;
         Distortion distortion;
         Chorus chorus;
+        Filter filterR;
+        Reverb reverbR;
+        Delay delayR;
+        Distortion distortionR;
+        Chorus chorusR;
     };
     std::array<InsertSlot, MAX_INSERTS> inserts_;
 
     void resetInserts();
     float applyInserts(float sample);
+    void applyInsertsStereo(float& sampleL, float& sampleR);
     static float dbToLinear(float db);
     static void panLaw(float pan, float& left, float& right);
 

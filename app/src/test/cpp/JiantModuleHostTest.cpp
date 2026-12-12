@@ -315,7 +315,7 @@ int main() {
     CHECK(std::fread(hdr, 1, sizeof(hdr), wf) == sizeof(hdr));
     std::fclose(wf);
     std::remove(wavPath.c_str());
-    CHECK(wavSize == 44L + 4800L * 2L);
+    CHECK(wavSize == 44L + 4800L * 4L);
     CHECK(hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F');
     CHECK(hdr[8] == 'W' && hdr[9] == 'A' && hdr[10] == 'V' && hdr[11] == 'E');
 

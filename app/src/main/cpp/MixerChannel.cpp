@@ -15,6 +15,10 @@ void MixerChannel::init(double sampleRate) {
         slot.reverb.init(sampleRate);
         slot.delay.init(sampleRate);
         slot.chorus.init(sampleRate);
+        slot.filterR.init(sampleRate);
+        slot.reverbR.init(sampleRate);
+        slot.delayR.init(sampleRate);
+        slot.chorusR.init(sampleRate);
     }
 }
 
@@ -58,26 +62,31 @@ void MixerChannel::setInsertParam(int slot, int paramId, float value) {
     if (!s.active || s.bypass) return;
     switch (s.type) {
         case EffectType::Filter:
-            if (paramId == 0) s.filter.setCutoff(static_cast<double>(value));
-            else if (paramId == 1) s.filter.setResonance(static_cast<double>(value));
+            if (paramId == 0) {
+                s.filter.setCutoff(static_cast<double>(value));
+                s.filterR.setCutoff(static_cast<double>(value));
+            } else if (paramId == 1) {
+                s.filter.setResonance(static_cast<double>(value));
+                s.filterR.setResonance(static_cast<double>(value));
+            }
             break;
         case EffectType::Reverb:
-            if (paramId == 0) s.reverb.setMix(value);
-            else if (paramId == 1) s.reverb.setDecay(value);
+            if (paramId == 0) { s.reverb.setMix(value); s.reverbR.setMix(value); }
+            else if (paramId == 1) { s.reverb.setDecay(value); s.reverbR.setDecay(value); }
             break;
         case EffectType::Delay:
-            if (paramId == 0) s.delay.setMix(value);
-            else if (paramId == 1) s.delay.setTime(value);
-            else if (paramId == 2) s.delay.setFeedback(value);
+            if (paramId == 0) { s.delay.setMix(value); s.delayR.setMix(value); }
+            else if (paramId == 1) { s.delay.setTime(value); s.delayR.setTime(value); }
+            else if (paramId == 2) { s.delay.setFeedback(value); s.delayR.setFeedback(value); }
             break;
         case EffectType::Distortion:
-            if (paramId == 0) s.distortion.setDrive(value);
-            else if (paramId == 1) s.distortion.setMix(value);
+            if (paramId == 0) { s.distortion.setDrive(value); s.distortionR.setDrive(value); }
+            else if (paramId == 1) { s.distortion.setMix(value); s.distortionR.setMix(value); }
             break;
         case EffectType::Chorus:
-            if (paramId == 0) s.chorus.setRate(value);
-            else if (paramId == 1) s.chorus.setDepth(value);
-            else if (paramId == 2) s.chorus.setMix(value);
+            if (paramId == 0) { s.chorus.setRate(value); s.chorusR.setRate(value); }
+            else if (paramId == 1) { s.chorus.setDepth(value); s.chorusR.setDepth(value); }
+            else if (paramId == 2) { s.chorus.setMix(value); s.chorusR.setMix(value); }
             break;
         default:
             break;
@@ -148,6 +157,54 @@ float MixerChannel::processInput(float input, float& sendA, float& sendB) {
     return mainOut;
 }
 
+void MixerChannel::processInputStereo(
+    float inL, float inR,
+    float& outL, float& outR,
+    float& sendAL, float& sendAR,
+    float& sendBL, float& sendBR) {
+    outL = 0.0f;
+    outR = 0.0f;
+    sendAL = 0.0f;
+    sendAR = 0.0f;
+    sendBL = 0.0f;
+    sendBR = 0.0f;
+
+    if (mute_) return;
+
+    float sampleL = inL;
+    float sampleR = inR;
+    if (clipPlayer_ != nullptr) {
+        float clipL = 0.0f;
+        float clipR = 0.0f;
+        clipPlayer_->processStereo(clipL, clipR);
+        sampleL += clipL;
+        sampleR += clipR;
+    }
+
+    applyInsertsStereo(sampleL, sampleR);
+
+    const float linear = dbToLinear(faderDb_);
+    float panL = 1.0f;
+    float panR = 1.0f;
+    panLaw(pan_, panL, panR);
+
+    // Center (pan == 0) has panL = panR = 1/sqrt(2); multiply by sqrt(2) for unity stereo gain.
+    constexpr float kCenterNorm = 1.41421356f;
+    const float postL = sampleL * linear;
+    const float postR = sampleR * linear;
+    outL = postL * panL * kCenterNorm;
+    outR = postR * panR * kCenterNorm;
+
+    sendAL = postL * sendALevel_;
+    sendAR = postR * sendALevel_;
+    sendBL = postL * sendBLevel_;
+    sendBR = postR * sendBLevel_;
+
+    const float absSample = std::max(std::abs(outL), std::abs(outR));
+    const float decay = peakLevel_.load(std::memory_order_relaxed) * peakDecayFactor_;
+    peakLevel_.store(std::max(absSample, decay), std::memory_order_relaxed);
+}
+
 void MixerChannel::reorderInserts(int fromSlot, int toSlot) {
     if (fromSlot < 0 || fromSlot >= MAX_INSERTS) return;
     if (toSlot < 0 || toSlot >= MAX_INSERTS) return;
@@ -176,6 +233,36 @@ float MixerChannel::applyInserts(float sample) {
         }
     }
     return sample;
+}
+
+void MixerChannel::applyInsertsStereo(float& sampleL, float& sampleR) {
+    for (auto& slot : inserts_) {
+        if (!slot.active || slot.bypass) continue;
+        switch (slot.type) {
+            case EffectType::Filter:
+                sampleL = slot.filter.process(sampleL);
+                sampleR = slot.filterR.process(sampleR);
+                break;
+            case EffectType::Reverb:
+                sampleL = slot.reverb.process(sampleL);
+                sampleR = slot.reverbR.process(sampleR);
+                break;
+            case EffectType::Delay:
+                sampleL = slot.delay.process(sampleL);
+                sampleR = slot.delayR.process(sampleR);
+                break;
+            case EffectType::Distortion:
+                sampleL = slot.distortion.process(sampleL);
+                sampleR = slot.distortionR.process(sampleR);
+                break;
+            case EffectType::Chorus:
+                sampleL = slot.chorus.process(sampleL);
+                sampleR = slot.chorusR.process(sampleR);
+                break;
+            default:
+                break;
+        }
+    }
 }
 
 float MixerChannel::dbToLinear(float db) {
