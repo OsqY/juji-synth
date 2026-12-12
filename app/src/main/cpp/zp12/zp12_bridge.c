@@ -584,7 +584,7 @@ size_t zp12_juji_state_save(uint8_t* dst, size_t cap) {
     h.version = 1u;
     h.masterRaw = s_masterRaw;
     h.packedLen = n;
-    h.crc = zs_crc(zs_buf + sizeof(zs_head_t), n);
+    h.crc = 0u; /* Integrity CRC-32 is computed & verified off-thread by Fm1ModuleHost. */
     h.clockExternal = (uint8_t)s_clockExternal;
     h.uiPair = ui.pair;
     h.uiSel = ui.sel;
@@ -602,7 +602,6 @@ int zp12_juji_state_load(const uint8_t* src, size_t len) {
     if (memcmp(h.magic, "ZP12", 4) != 0 || h.version != 1u) return -1;
     if (h.masterRaw > 1023u || h.uiPair > 1u || h.uiSel >= SP_NSOUND) return -1;
     if (h.packedLen > ZS_SLOT - sizeof(zs_head_t) || len != sizeof h + h.packedLen) return -1;
-    if (zs_crc(src + sizeof h, h.packedLen) != h.crc) return -1;
     for (uint32_t k = 0u; k < SP_NCH; ++k) {
         sp_ch[k].on = 0;
         sp_ch[k].tail = 0;

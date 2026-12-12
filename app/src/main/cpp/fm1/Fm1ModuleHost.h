@@ -37,6 +37,15 @@ public:
     static constexpr int kScreenH = 240;
     static constexpr int kScreenPixels = kScreenW * kScreenH;
     static constexpr int kMaxResampleSeconds = 60;
+    static constexpr size_t kStateEnvelopeSize = 20u;
+    static constexpr int kStateFadeSamples = kRateBlockFrames;
+
+    enum class StateHandoff : int {
+        IDLE = 0,
+        SAVE_REQUESTED = 1,
+        SAVE_READY = 2,
+        LOAD_READY = 3,
+    };
 
     struct PresetEntry {
         std::string name;
@@ -134,6 +143,9 @@ public:
     // ---- Producer thread API: Binary state save/load ----
     bool saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback = false);
     bool loadBinaryState(const uint8_t* data, size_t len, bool allowDirectFallback = false);
+    StateHandoff stateHandoff() const noexcept {
+        return static_cast<StateHandoff>(stateHandoff_.load(std::memory_order_acquire));
+    }
 
     // ---- Producer thread API: Lock-free audio resample capture ----
     bool startResample(int targetFrames);
@@ -154,18 +166,23 @@ public:
     uint64_t droppedEventCount() const noexcept { return midiRing_.droppedCount(); }
 
 private:
-    enum class StateReq : int {
-        Idle = 0,
-        SavePending = 1,
-        LoadPending = 2,
-        InFlight = 3,
-        Done = 4,
+    enum class LoadFadePhase : uint8_t {
+        None = 0,
+        FadeOut = 1,
+        MutedApplyPending = 2,
+        FadeIn = 3,
     };
 
     void bootCoreLocked(double hostSampleRate);
     void publishTelemetryAndScreenLockedOnAudio() noexcept;
     bool servicePendingStateRequestOnAudio() noexcept;
+    bool waitStateAudioQuiescent() const noexcept;
     bool waitResampleQuiescent() const noexcept;
+    static uint32_t computeCrc32(const uint8_t* data, size_t len) noexcept;
+    static uint32_t computeModuleTag(const char* moduleId) noexcept;
+    bool encodeEnvelope(const uint8_t* raw, size_t rawLen, std::vector<uint8_t>& out) const;
+    bool decodeAndVerifyEnvelope(
+        const uint8_t* data, size_t len, const uint8_t*& outPayload, size_t& outPayloadLen) const noexcept;
 
     Fm1CoreOps ops_;
     bool eagerBootOnInit_ = false;
@@ -216,9 +233,12 @@ private:
     // Audio-thread binary state save/load handshake (pre-allocated in bootCoreLocked)
     mutable std::mutex stateOpMutex_;
     std::vector<uint8_t> stateBuf_;
-    std::atomic<int> stateReq_{static_cast<int>(StateReq::Idle)};
+    std::atomic<int> stateHandoff_{static_cast<int>(StateHandoff::IDLE)};
+    std::atomic<bool> stateAudioInFlight_{false};
     std::atomic<size_t> stateLen_{0};
     std::atomic<int> stateResult_{0};
+    LoadFadePhase loadFadePhase_ = LoadFadePhase::None;
+    float loadFadeGain_ = 1.0f;
 
     // Audio resample capture (pre-allocated in startResample)
     std::mutex resampleMutex_;

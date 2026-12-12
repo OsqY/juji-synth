@@ -11,6 +11,93 @@
 
 namespace jujidaw::fm1 {
 
+namespace {
+
+inline void writeLe32(uint8_t* dst, uint32_t v) noexcept {
+    dst[0] = static_cast<uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    dst[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    dst[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+}
+
+inline uint32_t readLe32(const uint8_t* src) noexcept {
+    return static_cast<uint32_t>(src[0]) |
+           (static_cast<uint32_t>(src[1]) << 8) |
+           (static_cast<uint32_t>(src[2]) << 16) |
+           (static_cast<uint32_t>(src[3]) << 24);
+}
+
+}  // namespace
+
+uint32_t Fm1ModuleHost::computeCrc32(const uint8_t* data, size_t len) noexcept {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<uint32_t>(data[i]);
+        for (int b = 0; b < 8; ++b) {
+            const uint32_t mask = static_cast<uint32_t>(-(static_cast<int32_t>(crc & 1u)));
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+uint32_t Fm1ModuleHost::computeModuleTag(const char* moduleId) noexcept {
+    const char* s = (moduleId != nullptr) ? moduleId : "";
+    uint32_t hash = 2166136261u;
+    for (; *s != '\0'; ++s) {
+        hash ^= static_cast<uint8_t>(*s);
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+bool Fm1ModuleHost::encodeEnvelope(
+    const uint8_t* raw, size_t rawLen, std::vector<uint8_t>& out) const {
+    if (raw == nullptr || rawLen == 0u || rawLen > 0xFFFFFFFFu) {
+        return false;
+    }
+    out.resize(kStateEnvelopeSize + rawLen);
+    out[0] = 'F';
+    out[1] = 'M';
+    out[2] = '1';
+    out[3] = 'S';
+    writeLe32(out.data() + 4, 1u);
+    writeLe32(out.data() + 8, computeModuleTag(ops_.moduleId));
+    writeLe32(out.data() + 12, static_cast<uint32_t>(rawLen));
+    writeLe32(out.data() + 16, computeCrc32(raw, rawLen));
+    std::memcpy(out.data() + kStateEnvelopeSize, raw, rawLen);
+    return true;
+}
+
+bool Fm1ModuleHost::decodeAndVerifyEnvelope(
+    const uint8_t* data, size_t len, const uint8_t*& outPayload, size_t& outPayloadLen) const noexcept {
+    if (data == nullptr || len <= kStateEnvelopeSize) {
+        return false;
+    }
+    if (data[0] != 'F' || data[1] != 'M' || data[2] != '1' || data[3] != 'S') {
+        return false;
+    }
+    const uint32_t version = readLe32(data + 4);
+    const uint32_t moduleTag = readLe32(data + 8);
+    const uint32_t payloadSize = readLe32(data + 12);
+    const uint32_t expectedCrc = readLe32(data + 16);
+    if (version != 1u || moduleTag != computeModuleTag(ops_.moduleId)) {
+        return false;
+    }
+    if (payloadSize == 0u ||
+        static_cast<size_t>(payloadSize) != (len - kStateEnvelopeSize) ||
+        static_cast<size_t>(payloadSize) > stateBuf_.size()) {
+        return false;
+    }
+    const uint8_t* payload = data + kStateEnvelopeSize;
+    if (computeCrc32(payload, payloadSize) != expectedCrc) {
+        return false;
+    }
+    outPayload = payload;
+    outPayloadLen = static_cast<size_t>(payloadSize);
+    return true;
+}
+
 Fm1ModuleHost::Fm1ModuleHost(Fm1CoreOps ops, bool eagerBootOnInit) noexcept
     : ops_(std::move(ops)), eagerBootOnInit_(eagerBootOnInit) {
     for (auto& ch : trackChannel_) {
@@ -79,7 +166,10 @@ void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
         }
     }
     panicPending_.store(false, std::memory_order_release);
-    stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
+    stateHandoff_.store(static_cast<int>(StateHandoff::IDLE), std::memory_order_release);
+    stateAudioInFlight_.store(false, std::memory_order_release);
+    loadFadePhase_ = LoadFadePhase::None;
+    loadFadeGain_ = 1.0f;
     prevTransportPlaying_ = false;
     prevClockSyncEnabled_ = clockSyncEnabled_.load(std::memory_order_acquire);
     if (ops_.setClockExternal != nullptr) {
@@ -144,21 +234,30 @@ bool Fm1ModuleHost::ensureBooted() {
 }
 
 bool Fm1ModuleHost::servicePendingStateRequestOnAudio() noexcept {
-    int saveReq = static_cast<int>(StateReq::SavePending);
-    if (stateReq_.compare_exchange_strong(
-            saveReq, static_cast<int>(StateReq::InFlight), std::memory_order_acq_rel)) {
+    stateAudioInFlight_.store(true, std::memory_order_seq_cst);
+    const int handoff = stateHandoff_.load(std::memory_order_seq_cst);
+    if (handoff == static_cast<int>(StateHandoff::SAVE_REQUESTED)) {
         const size_t n =
             (ops_.stateSave != nullptr && !stateBuf_.empty())
                 ? ops_.stateSave(stateBuf_.data(), stateBuf_.size())
                 : 0u;
         stateLen_.store(n, std::memory_order_release);
         stateResult_.store((n > 0u && n <= stateBuf_.size()) ? 0 : -1, std::memory_order_release);
-        stateReq_.store(static_cast<int>(StateReq::Done), std::memory_order_release);
+        stateHandoff_.store(static_cast<int>(StateHandoff::SAVE_READY), std::memory_order_seq_cst);
+        stateAudioInFlight_.store(false, std::memory_order_seq_cst);
         return false;
     }
-    int loadReq = static_cast<int>(StateReq::LoadPending);
-    if (stateReq_.compare_exchange_strong(
-            loadReq, static_cast<int>(StateReq::InFlight), std::memory_order_acq_rel)) {
+    if (handoff == static_cast<int>(StateHandoff::LOAD_READY)) {
+        const bool hasAttached = attachedCount_.load(std::memory_order_acquire) > 0;
+        if (hasAttached && loadFadePhase_ == LoadFadePhase::None) {
+            loadFadePhase_ = LoadFadePhase::FadeOut;
+            stateAudioInFlight_.store(false, std::memory_order_seq_cst);
+            return false;
+        }
+        if (hasAttached && loadFadePhase_ == LoadFadePhase::FadeOut) {
+            stateAudioInFlight_.store(false, std::memory_order_seq_cst);
+            return false;
+        }
         const size_t len = stateLen_.load(std::memory_order_acquire);
         const int rc =
             (ops_.stateLoad != nullptr && len > 0u && len <= stateBuf_.size())
@@ -173,9 +272,17 @@ bool Fm1ModuleHost::servicePendingStateRequestOnAudio() noexcept {
             }
         }
         stateResult_.store(rc, std::memory_order_release);
-        stateReq_.store(static_cast<int>(StateReq::Done), std::memory_order_release);
+        stateHandoff_.store(static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
+        loadFadeGain_ = 0.0f;
+        loadFadePhase_ = LoadFadePhase::FadeIn;
+        stateAudioInFlight_.store(false, std::memory_order_seq_cst);
         return rc == 0;
     }
+    if (loadFadePhase_ == LoadFadePhase::FadeOut ||
+        loadFadePhase_ == LoadFadePhase::MutedApplyPending) {
+        loadFadePhase_ = LoadFadePhase::FadeIn;
+    }
+    stateAudioInFlight_.store(false, std::memory_order_seq_cst);
     return false;
 }
 
@@ -462,7 +569,7 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
         return;
     }
 
-    const float sample = rateAdapter_.nextSample([this](float* dst, int frames) {
+    float sample = rateAdapter_.nextSample([this](float* dst, int frames) {
         ops_.render(renderL_.data(), renderR_.data(), static_cast<uint32_t>(frames));
         for (int i = 0; i < frames; ++i) {
             const float mono = kOutputGain * (renderL_[i] + renderR_[i]);
@@ -470,6 +577,31 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
         }
         publishTelemetryAndScreenLockedOnAudio();
     });
+    if (loadFadePhase_ != LoadFadePhase::None) {
+        constexpr float kStep = 1.0f / static_cast<float>(kStateFadeSamples);
+        switch (loadFadePhase_) {
+            case LoadFadePhase::FadeOut:
+                loadFadeGain_ = std::max(0.0f, loadFadeGain_ - kStep);
+                if (loadFadeGain_ <= 0.0f) {
+                    loadFadeGain_ = 0.0f;
+                    loadFadePhase_ = LoadFadePhase::MutedApplyPending;
+                }
+                break;
+            case LoadFadePhase::MutedApplyPending:
+                loadFadeGain_ = 0.0f;
+                break;
+            case LoadFadePhase::FadeIn:
+                loadFadeGain_ = std::min(1.0f, loadFadeGain_ + kStep);
+                if (loadFadeGain_ >= 1.0f) {
+                    loadFadeGain_ = 1.0f;
+                    loadFadePhase_ = LoadFadePhase::None;
+                }
+                break;
+            case LoadFadePhase::None:
+                break;
+        }
+        sample *= loadFadeGain_;
+    }
     outputs[primaryTrack] += sample;
 
     if (resampleActive_.load(std::memory_order_seq_cst)) {
@@ -824,6 +956,16 @@ uint32_t Fm1ModuleHost::copyScreenArgb(
     return 0u;
 }
 
+bool Fm1ModuleHost::waitStateAudioQuiescent() const noexcept {
+    for (int i = 0; i < 2000; ++i) {
+        if (!stateAudioInFlight_.load(std::memory_order_seq_cst)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    return !stateAudioInFlight_.load(std::memory_order_seq_cst);
+}
+
 bool Fm1ModuleHost::saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback) {
     if (!ensureBooted()) {
         return false;
@@ -838,37 +980,38 @@ bool Fm1ModuleHost::saveBinaryState(std::vector<uint8_t>& out, bool allowDirectF
         if (n == 0u || n > stateBuf_.size()) {
             return false;
         }
-        out.assign(stateBuf_.begin(), stateBuf_.begin() + static_cast<std::ptrdiff_t>(n));
-        return true;
+        return encodeEnvelope(stateBuf_.data(), n, out);
     }
 
     stateLen_.store(0, std::memory_order_release);
     stateResult_.store(-1, std::memory_order_release);
-    stateReq_.store(static_cast<int>(StateReq::SavePending), std::memory_order_release);
+    stateHandoff_.store(static_cast<int>(StateHandoff::SAVE_REQUESTED), std::memory_order_seq_cst);
 
     for (int i = 0; i < 125; ++i) {
-        if (stateReq_.load(std::memory_order_acquire) == static_cast<int>(StateReq::Done)) {
+        if (stateHandoff_.load(std::memory_order_acquire) == static_cast<int>(StateHandoff::SAVE_READY)) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
-    int expected = static_cast<int>(StateReq::SavePending);
-    if (stateReq_.compare_exchange_strong(
-            expected, static_cast<int>(StateReq::Idle), std::memory_order_acq_rel)) {
-        return false;
-    }
-    while (stateReq_.load(std::memory_order_acquire) != static_cast<int>(StateReq::Done)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (stateHandoff_.load(std::memory_order_acquire) != static_cast<int>(StateHandoff::SAVE_READY)) {
+        int expected = static_cast<int>(StateHandoff::SAVE_REQUESTED);
+        stateHandoff_.compare_exchange_strong(
+            expected, static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
+        waitStateAudioQuiescent();
+        if (stateHandoff_.load(std::memory_order_acquire) != static_cast<int>(StateHandoff::SAVE_READY)) {
+            stateHandoff_.store(static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
+            return false;
+        }
     }
 
     const int rc = stateResult_.load(std::memory_order_acquire);
     const size_t len = stateLen_.load(std::memory_order_acquire);
     bool ok = (rc == 0 && len > 0u && len <= stateBuf_.size());
     if (ok) {
-        out.assign(stateBuf_.begin(), stateBuf_.begin() + static_cast<std::ptrdiff_t>(len));
+        ok = encodeEnvelope(stateBuf_.data(), len, out);
     }
-    stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
+    stateHandoff_.store(static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
     return ok;
 }
 
@@ -878,11 +1021,19 @@ bool Fm1ModuleHost::loadBinaryState(
         return false;
     }
     std::lock_guard<std::mutex> lock(stateOpMutex_);
-    if (len > stateBuf_.size() || ops_.stateLoad == nullptr) {
+    if (stateBuf_.empty() || ops_.stateLoad == nullptr) {
         return false;
     }
 
-    std::memcpy(stateBuf_.data(), data, len);
+    // Strictly validate envelope, module tag, bounds, and CRC-32 off-thread
+    // before touching stateBuf_ or interrupting the audio thread.
+    const uint8_t* payload = nullptr;
+    size_t payloadLen = 0u;
+    if (!decodeAndVerifyEnvelope(data, len, payload, payloadLen)) {
+        return false;
+    }
+
+    std::memcpy(stateBuf_.data(), payload, payloadLen);
 
     if (allowDirectFallback) {
         {
@@ -893,7 +1044,7 @@ bool Fm1ModuleHost::loadBinaryState(
         jujidaw::modules::MidiPacket staleMidi{};
         while (midiRing_.pop(staleMidi)) {}
 
-        const int rc = ops_.stateLoad(stateBuf_.data(), len);
+        const int rc = ops_.stateLoad(stateBuf_.data(), payloadLen);
         if (rc == 0) {
             for (auto& pack : pendingProgramPack_) {
                 pack.store(0u, std::memory_order_release);
@@ -910,29 +1061,28 @@ bool Fm1ModuleHost::loadBinaryState(
         return rc == 0;
     }
 
-    stateLen_.store(len, std::memory_order_release);
+    stateLen_.store(payloadLen, std::memory_order_release);
     stateResult_.store(-1, std::memory_order_release);
-    stateReq_.store(static_cast<int>(StateReq::LoadPending), std::memory_order_release);
+    stateHandoff_.store(static_cast<int>(StateHandoff::LOAD_READY), std::memory_order_seq_cst);
 
-    for (int i = 0; i < 125; ++i) {
-        if (stateReq_.load(std::memory_order_acquire) == static_cast<int>(StateReq::Done)) {
+    for (int i = 0; i < 150; ++i) {
+        if (stateHandoff_.load(std::memory_order_acquire) == static_cast<int>(StateHandoff::IDLE)) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
-    int expected = static_cast<int>(StateReq::LoadPending);
-    if (stateReq_.compare_exchange_strong(
-            expected, static_cast<int>(StateReq::Idle), std::memory_order_acq_rel)) {
-        return false;
-    }
-    while (stateReq_.load(std::memory_order_acquire) != static_cast<int>(StateReq::Done)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (stateHandoff_.load(std::memory_order_acquire) != static_cast<int>(StateHandoff::IDLE)) {
+        int expected = static_cast<int>(StateHandoff::LOAD_READY);
+        const bool cancelled = stateHandoff_.compare_exchange_strong(
+            expected, static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
+        waitStateAudioQuiescent();
+        if (cancelled) {
+            return false;
+        }
     }
 
-    const int rc = stateResult_.load(std::memory_order_acquire);
-    stateReq_.store(static_cast<int>(StateReq::Idle), std::memory_order_release);
-    return rc == 0;
+    return stateResult_.load(std::memory_order_acquire) == 0;
 }
 
 bool Fm1ModuleHost::waitResampleQuiescent() const noexcept {

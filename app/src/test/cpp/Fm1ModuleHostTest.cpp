@@ -37,6 +37,8 @@ struct FakeCoreState {
     uint32_t clockTicks = 0;
     uint32_t midiNotesOn = 0;
     uint32_t allNotesOffCalls = 0;
+    uint32_t stateSaveCalls = 0;
+    uint32_t stateLoadCalls = 0;
     uint8_t patchByte = 0x11;
     float signalLevel = 0.4f;
     uint32_t drawCount = 1;
@@ -117,6 +119,7 @@ struct FakeCore {
     static size_t stateMax() { return 4; }
     static size_t stateSave(uint8_t* dst, size_t cap) {
         if (cap < 4) return 0;
+        S->stateSaveCalls++;
         dst[0] = Tag;
         dst[1] = S->patchByte;
         dst[2] = static_cast<uint8_t>(S->selected);
@@ -124,6 +127,7 @@ struct FakeCore {
         return 4;
     }
     static int stateLoad(const uint8_t* src, size_t len) {
+        S->stateLoadCalls++;
         if (len < 4 || src[0] != Tag) return -1;
         S->patchByte = src[1];
         S->selected = src[2];
@@ -229,17 +233,28 @@ void testLazyBootZeroIdleCpu() {
 void testThreadedStateSaveLoadHandshake() {
     gStateA = FakeCoreState{};
     gStateA.patchByte = 0x5Au;
+    gStateA.playing = true;
+    gStateA.signalLevel = 0.4f;
     Fm1ModuleHost host(CoreA::makeOps("box-a", 1, /*bigEndian=*/true), /*eagerBootOnInit=*/false);
     host.init(44100.0);
 
     std::atomic<bool> running{true};
+    std::atomic<bool> observeFade{false};
+    std::atomic<bool> sawMutedOrFadedSample{false};
+    std::atomic<float> lastSample{0.0f};
     std::thread audioThread([&]() {
         std::array<float, 4> outputs{};
         while (running.load(std::memory_order_acquire)) {
             host.prepareForBlock();
             host.onTransportClock(true, 120.0f, 1, 44100.0);
-            outputs.fill(0.0f);
-            host.processToTracks(outputs.data(), 4);
+            for (int s = 0; s < 16; ++s) {
+                outputs.fill(0.0f);
+                host.processToTracks(outputs.data(), 4);
+                lastSample.store(outputs[0], std::memory_order_relaxed);
+                if (observeFade.load(std::memory_order_acquire) && std::fabs(outputs[0]) < 0.15f) {
+                    sawMutedOrFadedSample.store(true, std::memory_order_release);
+                }
+            }
             std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
     });
@@ -248,18 +263,102 @@ void testThreadedStateSaveLoadHandshake() {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
     CHECK(host.attachTrack(0, 0));
     CHECK(host.isBooted());
+    CHECK(host.stateHandoff() == Fm1ModuleHost::StateHandoff::IDLE);
 
     std::vector<uint8_t> snapshot;
     CHECK(host.saveBinaryState(snapshot, /*allowDirectFallback=*/false));
-    CHECK(snapshot.size() == 4 && snapshot[0] == 0xAAu && snapshot[1] == 0x5Au);
+    CHECK(host.stateHandoff() == Fm1ModuleHost::StateHandoff::IDLE);
+    CHECK(snapshot.size() == Fm1ModuleHost::kStateEnvelopeSize + 4u);
+    CHECK(std::memcmp(snapshot.data(), "FM1S", 4) == 0);
+    CHECK(snapshot[Fm1ModuleHost::kStateEnvelopeSize] == 0xAAu);
+    CHECK(snapshot[Fm1ModuleHost::kStateEnvelopeSize + 1u] == 0x5Au);
 
     CHECK(host.enqueueGenerate(0x12, 0, 0, 0));
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    observeFade.store(true, std::memory_order_release);
     CHECK(host.loadBinaryState(snapshot.data(), snapshot.size(), /*allowDirectFallback=*/false));
+    CHECK(host.stateHandoff() == Fm1ModuleHost::StateHandoff::IDLE);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
     running.store(false, std::memory_order_release);
     audioThread.join();
     CHECK(gStateA.patchByte == 0x5Au);
+    CHECK(sawMutedOrFadedSample.load(std::memory_order_acquire));
+    CHECK(std::fabs(lastSample.load(std::memory_order_relaxed) - 0.20f) < 0.01f);
+}
+
+void testOffThreadCrcAndEnvelopeRejection() {
+    gStateA = FakeCoreState{};
+    gStateA.patchByte = 0x5Au;
+    gStateB = FakeCoreState{};
+    gStateB.patchByte = 0x77u;
+    Fm1ModuleHost hostA(CoreA::makeOps("box-a", 1, /*bigEndian=*/true), /*eagerBootOnInit=*/false);
+    Fm1ModuleHost hostB(CoreB::makeOps("box-b", 1, /*bigEndian=*/false), /*eagerBootOnInit=*/false);
+    hostA.init(44100.0);
+    hostB.init(44100.0);
+    CHECK(hostB.ensureBooted());
+
+    std::atomic<bool> running{true};
+    std::thread audioThread([&]() {
+        std::array<float, 4> outputs{};
+        while (running.load(std::memory_order_acquire)) {
+            hostA.prepareForBlock();
+            outputs.fill(0.0f);
+            hostA.processToTracks(outputs.data(), 4);
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+        }
+    });
+
+    CHECK(hostA.attachTrack(0, 0));
+    std::vector<uint8_t> validA;
+    CHECK(hostA.saveBinaryState(validA, /*allowDirectFallback=*/false));
+    std::vector<uint8_t> validB;
+    CHECK(hostB.saveBinaryState(validB, /*allowDirectFallback=*/true));
+
+    // Mutate live state and record stateLoad call count before testing rejections.
+    CHECK(hostA.enqueueGenerate(0x99u, 0, 0, 0));
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    const uint32_t loadCallsBefore = gStateA.stateLoadCalls;
+
+    // 1. Corrupted payload byte (CRC mismatch).
+    std::vector<uint8_t> badPayload = validA;
+    badPayload.back() ^= 0x01u;
+    CHECK(!hostA.loadBinaryState(badPayload.data(), badPayload.size(), /*allowDirectFallback=*/false));
+
+    // 2. Corrupted CRC field in header.
+    std::vector<uint8_t> badCrc = validA;
+    badCrc[16] ^= 0xFFu;
+    CHECK(!hostA.loadBinaryState(badCrc.data(), badCrc.size(), /*allowDirectFallback=*/false));
+
+    // 3. Legacy un-enveloped raw payload (no "FM1S" header) must be strictly rejected.
+    const std::array<uint8_t, 4> legacyRaw = {0xAAu, 0x5Au, 0x00u, 0x00u};
+    CHECK(!hostA.loadBinaryState(legacyRaw.data(), legacyRaw.size(), /*allowDirectFallback=*/false));
+
+    // 4. Bad magic, bad version, truncated, and oversized envelope.
+    std::vector<uint8_t> badMagic = validA;
+    badMagic[0] = 'B';
+    CHECK(!hostA.loadBinaryState(badMagic.data(), badMagic.size(), /*allowDirectFallback=*/false));
+
+    std::vector<uint8_t> badVersion = validA;
+    badVersion[4] = 2u;
+    CHECK(!hostA.loadBinaryState(badVersion.data(), badVersion.size(), /*allowDirectFallback=*/false));
+
+    CHECK(!hostA.loadBinaryState(validA.data(), validA.size() - 1u, /*allowDirectFallback=*/false));
+
+    std::vector<uint8_t> trailingByte = validA;
+    trailingByte.push_back(0x00u);
+    CHECK(!hostA.loadBinaryState(trailingByte.data(), trailingByte.size(), /*allowDirectFallback=*/false));
+
+    // 5. Cross-module envelope (valid "FM1S" for box-b rejected by box-a).
+    CHECK(!hostA.loadBinaryState(validB.data(), validB.size(), /*allowDirectFallback=*/false));
+
+    running.store(false, std::memory_order_release);
+    audioThread.join();
+
+    // Every invalid payload was rejected off-thread without ever calling ops_.stateLoad or mutating live state.
+    CHECK(gStateA.stateLoadCalls == loadCallsBefore);
+    CHECK(gStateA.patchByte == 0x99u);
+    CHECK(hostA.stateHandoff() == Fm1ModuleHost::StateHandoff::IDLE);
 }
 
 void testDualConcurrentBoxesAndIsolation() {
@@ -350,8 +449,12 @@ void testDualConcurrentBoxesAndIsolation() {
     std::vector<uint8_t> savedB;
     CHECK(hostA.saveBinaryState(savedA, /*allowDirectFallback=*/true));
     CHECK(hostB.saveBinaryState(savedB, /*allowDirectFallback=*/true));
-    CHECK(savedA.size() == 4 && savedA[0] == 0xAAu && savedA[1] == 0x33u);
-    CHECK(savedB.size() == 4 && savedB[0] == 0xBBu && savedB[1] == 0x77u);
+    CHECK(savedA.size() == Fm1ModuleHost::kStateEnvelopeSize + 4u);
+    CHECK(savedA[Fm1ModuleHost::kStateEnvelopeSize] == 0xAAu);
+    CHECK(savedA[Fm1ModuleHost::kStateEnvelopeSize + 1u] == 0x33u);
+    CHECK(savedB.size() == Fm1ModuleHost::kStateEnvelopeSize + 4u);
+    CHECK(savedB[Fm1ModuleHost::kStateEnvelopeSize] == 0xBBu);
+    CHECK(savedB[Fm1ModuleHost::kStateEnvelopeSize + 1u] == 0x77u);
     // Reject cross-loading A's blob into B.
     CHECK(!hostB.loadBinaryState(savedA.data(), savedA.size(), /*allowDirectFallback=*/true));
     gStateB.patchByte = 0x01u;
@@ -399,6 +502,7 @@ void testDualConcurrentBoxesAndIsolation() {
 int main() {
     testLazyBootZeroIdleCpu();
     testThreadedStateSaveLoadHandshake();
+    testOffThreadCrcAndEnvelopeRejection();
     testDualConcurrentBoxesAndIsolation();
     std::printf("Fm1ModuleHostTest passed\n");
     return 0;
