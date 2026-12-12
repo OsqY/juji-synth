@@ -62,7 +62,9 @@ import com.jujidaw.ui.theme.SootTheme
 import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TitleSmall
 import com.jujidaw.ui.theme.TouchTargetMin
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private val BoxPillShape = RoundedCornerShape(RadiusSm)
 
@@ -127,6 +129,26 @@ fun BoxesScreen(
     val currentPair =
         fm1Modules.firstOrNull { it.second.moduleId == selectedModuleId }
             ?: fm1Modules.firstOrNull()
+    val focusedModuleId = currentPair?.second?.moduleId.orEmpty()
+
+    DisposableEffect(focusedModuleId) {
+        if (focusedModuleId.isNotBlank()) {
+            Fm1NativeBridge.beginUiFocus(focusedModuleId)
+        }
+        onDispose {
+            if (focusedModuleId.isNotBlank()) {
+                Fm1NativeBridge.clearUiFocus(focusedModuleId)
+            }
+        }
+    }
+
+    LaunchedEffect(focusedModuleId) {
+        if (focusedModuleId.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                Fm1NativeBridge.activateUiFocusAfterBoot(focusedModuleId)
+            }
+        }
+    }
     val boundEntry =
         currentPair?.let { (_, selectedConfig) ->
             val boundForSelectedTrack =

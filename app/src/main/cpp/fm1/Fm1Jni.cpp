@@ -302,6 +302,19 @@ Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeSetScreenActive(
     }
 }
 
+JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeSetUiFocused(
+    JNIEnv* env, jclass /*clazz*/, jstring moduleId, jboolean focused) {
+    const std::string id = jstringToStdString(env, moduleId);
+    if (id.empty()) return;
+    auto& engine = SynthEngine::getInstance().getAudioEngine();
+    if (focused == JNI_TRUE) {
+        engine.setFocusedFm1Module(id.c_str());
+    } else if (auto* h = engine.findFm1Module(id.c_str())) {
+        h->setUiFocused(false);
+    }
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeCopyScreenArgb(
     JNIEnv* env, jclass /*clazz*/, jstring moduleId, jintArray outPixels, jlong lastGeneration) {

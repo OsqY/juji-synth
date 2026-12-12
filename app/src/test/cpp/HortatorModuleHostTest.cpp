@@ -77,6 +77,7 @@ void testLazyBootEightTracksAcidOledClockAndStateSaveLoad() {
     }
     CHECK(!host.attachTrack(8, 0));  // ch 0 already occupied
     CHECK(host.isBooted());
+    host.prepareForBlock();
     CHECK(host.needsProcessing());
     CHECK(host.isClockSyncEnabled());
 

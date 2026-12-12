@@ -70,10 +70,13 @@ Metrics renderHostFrames(JiantModuleHost& host, int frames, int expectedPrimaryT
 int main() {
     JiantModuleHost host;
 
-    // 1. Boot + re-init across 44.1 kHz and 48 kHz without failing on jiant_boot.
+    // 1. Lazy boot: init() stays UNINITIALIZED until ensureBooted() / attachTrack().
     host.init(44100.0);
-    CHECK(host.isBooted());
+    CHECK(!host.isBooted());
+    CHECK(host.lifecycleState() == jujidaw::fm1::Fm1ModuleHost::LifecycleState::UNINITIALIZED);
     host.init(48000.0);
+    CHECK(!host.isBooted());
+    CHECK(host.ensureBooted());
     CHECK(host.isBooted());
     CHECK(!host.needsProcessing());
     CHECK(!host.handlesTrack(0));
@@ -91,6 +94,7 @@ int main() {
 
     // 3. Channel 0 (CH1) audio + requestPanic silence check at 48 kHz.
     CHECK(host.attachTrack(0, 0));
+    host.prepareForBlock();
     CHECK(host.needsProcessing());
     CHECK(host.handlesTrack(0));
     CHECK(!host.handlesTrack(1));
@@ -385,10 +389,12 @@ int main() {
     CHECK(host.selectedTrack() == 2);
 
     // Rebind the sole attached track in place while sequencer is playing: playback must stay active.
+    host.setScreenActive(false);
     host.detachTrack(5);
     renderHostFrames(host, 128, 0);
     CHECK(!host.needsProcessing());
     CHECK(host.attachTrack(0, 0));
+    host.prepareForBlock();
     CHECK(host.needsProcessing());
     CHECK(host.enqueueClockExternal(false));
     CHECK(host.enqueuePlay(true));

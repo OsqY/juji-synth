@@ -1,5 +1,6 @@
 package com.jujidaw.audio.jiant
 
+import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.JIANT_FM1_CONFIG
 import com.jujidaw.model.PresetCategory
@@ -257,7 +258,7 @@ object JiantModuleBackend : SoundModuleBackend {
             if (attachedChannelsByTrack.any { (track, ch) -> ch == channel && track != trackIndex }) {
                 return false
             }
-            if (JiantNativeBridge.isBooted() && !JiantNativeBridge.attachTrack(trackIndex, channel)) {
+            if (SynthEngine.isLoaded && !JiantNativeBridge.attachTrack(trackIndex, channel)) {
                 return false
             }
             attachedChannelsByTrack[trackIndex] = channel

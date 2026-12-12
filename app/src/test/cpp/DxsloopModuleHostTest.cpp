@@ -79,6 +79,7 @@ void testLazyBootDx7DrumsOledClockAndStateSaveLoad() {
     }
     CHECK(!host.attachTrack(4, 0));  // channel 0 already attached to track 0
     CHECK(host.isBooted());
+    host.prepareForBlock();
     CHECK(host.needsProcessing());
     CHECK(host.isClockSyncEnabled());
 

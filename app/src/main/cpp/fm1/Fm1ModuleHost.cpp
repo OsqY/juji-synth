@@ -117,6 +117,12 @@ Fm1ModuleHost::Fm1ModuleHost(Fm1CoreOps ops, bool eagerBootOnInit) noexcept
 }
 
 void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
+    if (!screenBuffers_) {
+        const size_t totalPixels = static_cast<size_t>(kScreenPixels) * 3u;
+        screenBuffers_ = std::make_unique<uint16_t[]>(totalPixels);
+        std::memset(screenBuffers_.get(), 0, totalPixels * sizeof(uint16_t));
+    }
+
     if (ops_.booted != nullptr && ops_.booted() == 0 && ops_.boot != nullptr) {
         ops_.boot(1u, 1);
     }
@@ -188,6 +194,7 @@ void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
     // Snapshot initial OLED/telemetry state BEFORE publishing booted_=true so an already-running
     // audio thread never races concurrently on screenBuffers_ / telemetry state during lazy boot.
     publishTelemetryAndScreenLockedOnAudio();
+    lifecycleState_.store(static_cast<int>(LifecycleState::SLEEPING), std::memory_order_release);
     booted_.store(true, std::memory_order_release);
 }
 
@@ -329,6 +336,7 @@ void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
     }
 
     if (screenActive_.load(std::memory_order_acquire) &&
+        screenBuffers_ != nullptr &&
         ops_.screenDraws != nullptr && ops_.screen != nullptr) {
         const uint32_t draws = ops_.screenDraws();
         const uint32_t curGen = screenGeneration_.load(std::memory_order_relaxed);
@@ -338,7 +346,7 @@ void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
                 const int readSlot = screenReadSlot_.load(std::memory_order_relaxed);
                 const int writeSlot = (readSlot + 1) % 3;
                 std::memcpy(
-                    screenBuffers_[static_cast<size_t>(writeSlot)].data(),
+                    screenBuffers_.get() + static_cast<size_t>(writeSlot) * kScreenPixels,
                     src,
                     static_cast<size_t>(kScreenPixels) * sizeof(uint16_t));
                 lastScreenDraws_ = draws;
@@ -349,10 +357,27 @@ void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
     }
 }
 
+bool Fm1ModuleHost::isDemandActive() const noexcept {
+    return attachedCount_.load(std::memory_order_acquire) > 0 ||
+           uiFocused_.load(std::memory_order_acquire) ||
+           screenActive_.load(std::memory_order_acquire) ||
+           resampleActive_.load(std::memory_order_acquire) ||
+           stateHandoff_.load(std::memory_order_acquire) != static_cast<int>(StateHandoff::IDLE);
+}
+
+void Fm1ModuleHost::setUiFocused(bool focused) noexcept {
+    uiFocused_.store(focused, std::memory_order_release);
+}
+
 void Fm1ModuleHost::prepareForBlock() noexcept {
     if (!booted_.load(std::memory_order_acquire)) {
         return;
     }
+    if (!isDemandActive()) {
+        lifecycleState_.store(static_cast<int>(LifecycleState::SLEEPING), std::memory_order_release);
+        return;
+    }
+    lifecycleState_.store(static_cast<int>(LifecycleState::ACTIVE), std::memory_order_release);
 
     const int chCount = channelCount();
     std::array<uint64_t, kMaxChannelsCap> snapPacks{};
@@ -463,7 +488,12 @@ void Fm1ModuleHost::prepareForBlock() noexcept {
 
 void Fm1ModuleHost::onTransportClock(
     bool playing, float bpm, int numFrames, double sampleRate) noexcept {
-    if (!booted_.load(std::memory_order_acquire) || ops_.enqueueClockMidi == nullptr) {
+    if (lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE) ||
+        ops_.enqueueClockMidi == nullptr) {
+        if (prevTransportPlaying_) {
+            prevTransportPlaying_ = false;
+            clockPhaseSamples_ = 0.0;
+        }
         return;
     }
     const bool syncEnabled = clockSyncEnabled_.load(std::memory_order_acquire);
@@ -518,8 +548,13 @@ void Fm1ModuleHost::onTransportClock(
 }
 
 bool Fm1ModuleHost::needsProcessing() const noexcept {
-    return booted_.load(std::memory_order_acquire) &&
-           attachedCount_.load(std::memory_order_acquire) > 0;
+    if (lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE)) {
+        return false;
+    }
+    return attachedCount_.load(std::memory_order_acquire) > 0 ||
+           uiFocused_.load(std::memory_order_acquire) ||
+           screenActive_.load(std::memory_order_acquire) ||
+           resampleActive_.load(std::memory_order_acquire);
 }
 
 bool Fm1ModuleHost::handlesTrack(int trackIndex) const noexcept {
@@ -531,7 +566,8 @@ bool Fm1ModuleHost::handlesTrack(int trackIndex) const noexcept {
 
 void Fm1ModuleHost::onMidiFromAudioThread(
     int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept {
-    if (!booted_.load(std::memory_order_acquire) || ops_.dispatchMidiNow == nullptr) {
+    if (lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE) ||
+        ops_.dispatchMidiNow == nullptr) {
         return;
     }
     if (trackIndex < 0 || trackIndex >= kMaxTracks) {
@@ -553,7 +589,8 @@ void Fm1ModuleHost::onMidiFromAudioThread(
 }
 
 void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
-    if (!outputs || trackCount <= 0 || !booted_.load(std::memory_order_acquire) ||
+    if (!outputs || trackCount <= 0 ||
+        lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE) ||
         ops_.render == nullptr) {
         return;
     }
@@ -565,7 +602,10 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
             break;
         }
     }
-    if (primaryTrack < 0) {
+    if (primaryTrack < 0 &&
+        !uiFocused_.load(std::memory_order_acquire) &&
+        !screenActive_.load(std::memory_order_acquire) &&
+        !resampleActive_.load(std::memory_order_acquire)) {
         return;
     }
 
@@ -602,7 +642,9 @@ void Fm1ModuleHost::processToTracks(float* outputs, int trackCount) noexcept {
         }
         sample *= loadFadeGain_;
     }
-    outputs[primaryTrack] += sample;
+    if (primaryTrack >= 0) {
+        outputs[primaryTrack] += sample;
+    }
 
     if (resampleActive_.load(std::memory_order_seq_cst)) {
         audioInResample_.store(true, std::memory_order_seq_cst);
@@ -922,7 +964,9 @@ void Fm1ModuleHost::setScreenActive(bool active) noexcept {
 
 uint32_t Fm1ModuleHost::copyScreenArgb(
     uint32_t* outArgb, int maxPixels, uint32_t lastGeneration) const noexcept {
-    if (!outArgb || maxPixels < kScreenPixels || !booted_.load(std::memory_order_acquire)) {
+    if (!outArgb || maxPixels < kScreenPixels ||
+        !booted_.load(std::memory_order_acquire) ||
+        screenBuffers_ == nullptr) {
         return 0u;
     }
     const bool bigEndian = ops_.rgb565BigEndian;
@@ -935,7 +979,7 @@ uint32_t Fm1ModuleHost::copyScreenArgb(
         if (slot < 0 || slot >= 3) {
             return 0u;
         }
-        const auto& frame = screenBuffers_[static_cast<size_t>(slot)];
+        const uint16_t* frame = screenBuffers_.get() + static_cast<size_t>(slot) * kScreenPixels;
         for (int i = 0; i < kScreenPixels; ++i) {
             const uint16_t raw = frame[static_cast<size_t>(i)];
             const uint16_t rgb565 =

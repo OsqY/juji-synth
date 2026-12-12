@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -45,6 +46,12 @@ public:
         SAVE_REQUESTED = 1,
         SAVE_READY = 2,
         LOAD_READY = 3,
+    };
+
+    enum class LifecycleState : int {
+        UNINITIALIZED = 0,
+        ACTIVE = 1,
+        SLEEPING = 2,
     };
 
     struct PresetEntry {
@@ -125,6 +132,11 @@ public:
 
     // ---- Producer thread API: OLED mirror & live telemetry ----
     void setScreenActive(bool active) noexcept;
+    void setUiFocused(bool focused) noexcept;
+    bool isUiFocused() const noexcept { return uiFocused_.load(std::memory_order_acquire); }
+    LifecycleState lifecycleState() const noexcept {
+        return static_cast<LifecycleState>(lifecycleState_.load(std::memory_order_acquire));
+    }
     /**
      * Copy current 240x240 OLED frame (decoded from RGB565 into ARGB_8888)
      * if newer than [lastGeneration]. Returns updated generation, or `0` if unchanged / unavailable.
@@ -176,6 +188,7 @@ private:
     void bootCoreLocked(double hostSampleRate);
     void publishTelemetryAndScreenLockedOnAudio() noexcept;
     bool servicePendingStateRequestOnAudio() noexcept;
+    bool isDemandActive() const noexcept;
     bool waitStateAudioQuiescent() const noexcept;
     bool waitResampleQuiescent() const noexcept;
     static uint32_t computeCrc32(const uint8_t* data, size_t len) noexcept;
@@ -190,6 +203,8 @@ private:
     std::array<std::atomic<int>, kMaxTracks> trackChannel_{};
     std::atomic<int> attachedCount_{0};
     std::atomic<bool> booted_{false};
+    std::atomic<int> lifecycleState_{static_cast<int>(LifecycleState::UNINITIALIZED)};
+    std::atomic<bool> uiFocused_{false};
     std::atomic<bool> panicPending_{false};
 
     mutable std::mutex producerMutex_;
@@ -204,11 +219,11 @@ private:
     std::array<float, kRateBlockFrames> renderL_{};
     std::array<float, kRateBlockFrames> renderR_{};
 
-    // OLED triple-buffer + live telemetry (updated on audio thread, lock-free reads on UI thread)
+    // OLED triple-buffer + live telemetry (allocated lazily off audio thread in bootCoreLocked)
     std::atomic<bool> screenActive_{false};
     std::atomic<uint32_t> screenGeneration_{0};
     std::atomic<int> screenReadSlot_{0};
-    std::array<std::array<uint16_t, kScreenPixels>, 3> screenBuffers_{};
+    std::unique_ptr<uint16_t[]> screenBuffers_;
     uint32_t lastScreenDraws_ = 0;
 
     std::atomic<uint32_t> ledButtons_{0};

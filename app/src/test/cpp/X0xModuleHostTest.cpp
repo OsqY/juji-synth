@@ -75,6 +75,7 @@ void testLazyBootMultiPartAudioOledClockAndStateSaveLoad() {
     CHECK(host.attachTrack(2, 4));  // ch 4: BREAK
     CHECK(!host.attachTrack(3, 0)); // channel 0 already owned by track 0
     CHECK(host.isBooted());
+    host.prepareForBlock();
     CHECK(host.needsProcessing());
     CHECK(host.isClockSyncEnabled());
 

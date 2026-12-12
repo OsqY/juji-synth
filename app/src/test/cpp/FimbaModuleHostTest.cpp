@@ -70,6 +70,7 @@ void testLazyBootPluckPresetsClockOledAndPanic() {
     CHECK(host.enqueueClockExternal(true));
     CHECK(host.attachTrack(0, 0));
     CHECK(host.isBooted());
+    host.prepareForBlock();
     CHECK(host.needsProcessing());
     CHECK(host.isClockSyncEnabled());
 

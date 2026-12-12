@@ -69,6 +69,6 @@ jujidaw::fm1::Fm1CoreOps makeJiantCoreOps() {
 }  // namespace
 
 JiantModuleHost::JiantModuleHost() noexcept
-    : jujidaw::fm1::Fm1ModuleHost(makeJiantCoreOps(), /*eagerBootOnInit=*/true) {}
+    : jujidaw::fm1::Fm1ModuleHost(makeJiantCoreOps(), /*eagerBootOnInit=*/false) {}
 
 }  // namespace jujidaw::jiant

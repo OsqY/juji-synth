@@ -317,11 +317,51 @@ object Fm1NativeBridge {
         }
     }
 
+    private val uiFocusLock = Any()
+    @Volatile
+    private var desiredFocusedModuleId: String? = null
+
     fun setScreenActive(
         moduleId: String,
         active: Boolean,
     ) {
         if (ready && moduleId.isNotBlank()) nativeSetScreenActive(moduleId, active)
+    }
+
+    /** Synchronously claim UI focus for [moduleId] on the UI thread, clearing any prior box's focus. */
+    fun beginUiFocus(moduleId: String) {
+        if (moduleId.isBlank()) return
+        synchronized(uiFocusLock) {
+            val prev = desiredFocusedModuleId
+            desiredFocusedModuleId = moduleId
+            if (ready && prev != null && prev != moduleId) {
+                nativeSetUiFocused(prev, false)
+            }
+        }
+    }
+
+    /** Lazily boot [moduleId] off the main/audio thread, then atomically activate focus if still current. */
+    fun activateUiFocusAfterBoot(moduleId: String): Boolean {
+        if (!ready || moduleId.isBlank()) return false
+        if (!ensureBooted(moduleId)) return false
+        synchronized(uiFocusLock) {
+            if (desiredFocusedModuleId != moduleId) return false
+            nativeSetUiFocused(moduleId, true)
+            return true
+        }
+    }
+
+    /** Synchronously clear UI focus when leaving [moduleId] or disposing the Boxes screen. */
+    fun clearUiFocus(moduleId: String) {
+        if (moduleId.isBlank()) return
+        synchronized(uiFocusLock) {
+            if (desiredFocusedModuleId == moduleId) {
+                desiredFocusedModuleId = null
+            }
+            if (ready) {
+                nativeSetUiFocused(moduleId, false)
+            }
+        }
     }
 
     fun copyScreenArgb(
@@ -416,6 +456,7 @@ object Fm1NativeBridge {
     @JvmStatic private external fun nativeGenreCount(moduleId: String): Int
     @JvmStatic private external fun nativeGenreName(moduleId: String, index: Int): String?
     @JvmStatic private external fun nativeSetScreenActive(moduleId: String, active: Boolean)
+    @JvmStatic private external fun nativeSetUiFocused(moduleId: String, focused: Boolean)
     @JvmStatic private external fun nativeCopyScreenArgb(moduleId: String, outPixels: IntArray, lastGeneration: Long): Long
     @JvmStatic private external fun nativeGetTelemetry(moduleId: String, outInts: IntArray): Boolean
     @JvmStatic private external fun nativeSaveBinaryState(moduleId: String): ByteArray?

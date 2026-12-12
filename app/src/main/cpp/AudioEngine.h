@@ -171,6 +171,7 @@ public:
     jujidaw::modules::SoundModuleHost* findSoundModuleForTrack(int trackIndex) const noexcept;
     bool registerFm1Module(jujidaw::fm1::Fm1ModuleHost* host);
     jujidaw::fm1::Fm1ModuleHost* findFm1Module(const char* moduleId) const noexcept;
+    void setFocusedFm1Module(const char* moduleId) noexcept;
     float getMasterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
     AudioRecorder& getRecorder() { return recorder_; }
     TimeStretchWorker& getTimeStretchWorker() { return timeStretchWorker_; }

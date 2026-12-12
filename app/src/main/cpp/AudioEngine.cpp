@@ -76,6 +76,18 @@ jujidaw::fm1::Fm1ModuleHost* AudioEngine::findFm1Module(const char* moduleId) co
     return nullptr;
 }
 
+void AudioEngine::setFocusedFm1Module(const char* moduleId) noexcept {
+    const int count = std::min(fm1ModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int i = 0; i < count; ++i) {
+        auto* host = fm1Modules_[i];
+        if (host == nullptr) continue;
+        const bool match =
+            moduleId != nullptr && moduleId[0] != '\0' &&
+            host->moduleId() != nullptr && std::strcmp(host->moduleId(), moduleId) == 0;
+        host->setUiFocused(match);
+    }
+}
+
 void AudioEngine::init(double sampleRate) {
     sampleRate_ = sampleRate;
 

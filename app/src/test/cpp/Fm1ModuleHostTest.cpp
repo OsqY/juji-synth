@@ -37,6 +37,7 @@ struct FakeCoreState {
     uint32_t clockTicks = 0;
     uint32_t midiNotesOn = 0;
     uint32_t allNotesOffCalls = 0;
+    uint32_t renderCalls = 0;
     uint32_t stateSaveCalls = 0;
     uint32_t stateLoadCalls = 0;
     uint8_t patchByte = 0x11;
@@ -61,6 +62,7 @@ struct FakeCore {
     static void configureHost() { S->configureCalls++; }
     static const char* version() { return "fake-1.0"; }
     static void render(float* left, float* right, uint32_t frames) {
+        S->renderCalls++;
         const float amp = (S->playing || S->midiNotesOn > 0) ? S->signalLevel : 0.0f;
         for (uint32_t i = 0; i < frames; ++i) {
             left[i] = amp;
@@ -200,10 +202,14 @@ void testLazyBootZeroIdleCpu() {
     lazyHost.init(48000.0);
 
     CHECK(!lazyHost.isBooted());
+    CHECK(lazyHost.lifecycleState() == Fm1ModuleHost::LifecycleState::UNINITIALIZED);
     CHECK(!lazyHost.needsProcessing());
     CHECK(gStateA.bootCalls == 0);
+    CHECK(gStateA.renderCalls == 0);
 
     std::array<float, 4> outputs{};
+    std::vector<uint32_t> probeScreen(Fm1ModuleHost::kScreenPixels, 0u);
+    CHECK(lazyHost.copyScreenArgb(probeScreen.data(), static_cast<int>(probeScreen.size()), 0u) == 0u);
     for (int f = 0; f < 128; ++f) {
         lazyHost.prepareForBlock();
         lazyHost.onTransportClock(true, 120.0f, 1, 48000.0);
@@ -211,7 +217,9 @@ void testLazyBootZeroIdleCpu() {
         lazyHost.processToTracks(outputs.data(), 4);
     }
     CHECK(!lazyHost.isBooted());
+    CHECK(lazyHost.lifecycleState() == Fm1ModuleHost::LifecycleState::UNINITIALIZED);
     CHECK(gStateA.bootCalls == 0);
+    CHECK(gStateA.renderCalls == 0);
     for (float v : outputs) {
         CHECK(std::fabs(v) < 1e-6f);
     }
@@ -219,6 +227,9 @@ void testLazyBootZeroIdleCpu() {
     CHECK(lazyHost.enqueueClockExternal(true));
     CHECK(lazyHost.attachTrack(1, 0));
     CHECK(lazyHost.isBooted());
+    CHECK(lazyHost.lifecycleState() == Fm1ModuleHost::LifecycleState::SLEEPING);
+    lazyHost.prepareForBlock();
+    CHECK(lazyHost.lifecycleState() == Fm1ModuleHost::LifecycleState::ACTIVE);
     CHECK(lazyHost.needsProcessing());
     CHECK(gStateA.bootCalls == 1);
     CHECK(gStateA.configureCalls == 1);
@@ -227,7 +238,71 @@ void testLazyBootZeroIdleCpu() {
     CHECK(lazyHost.presetName(0) == "Preset0");
 
     lazyHost.detachTrack(1);
+    lazyHost.prepareForBlock();
+    CHECK(lazyHost.lifecycleState() == Fm1ModuleHost::LifecycleState::SLEEPING);
     CHECK(!lazyHost.needsProcessing());
+}
+
+void testAutoSleepWakePreservesState() {
+    gStateA = FakeCoreState{};
+    gStateA.playing = true;
+    gStateA.signalLevel = 0.4f;
+    Fm1ModuleHost host(CoreA::makeOps("box-a", 1, /*bigEndian=*/true), /*eagerBootOnInit=*/false);
+    host.init(48000.0);
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::UNINITIALIZED);
+
+    // Wake via UI focus (off-thread boot + focus flag; prepareForBlock is sole writer of ACTIVE).
+    CHECK(host.ensureBooted());
+    host.setUiFocused(true);
+    host.setScreenActive(true);
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::SLEEPING);
+    host.prepareForBlock();
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::ACTIVE);
+    CHECK(host.needsProcessing());
+
+    // Mutate in-memory firmware state & render audio + screen.
+    CHECK(host.enqueueGenerate(0x42u, 0, 0, 0));
+    host.prepareForBlock();
+    std::array<float, 4> outputs{};
+    host.processToTracks(outputs.data(), 4);
+    CHECK(gStateA.patchByte == 0x42u);
+    CHECK(gStateA.renderCalls > 0);
+    std::vector<uint32_t> screen(Fm1ModuleHost::kScreenPixels, 0u);
+    const uint32_t gen1 = host.copyScreenArgb(screen.data(), static_cast<int>(screen.size()), 0u);
+    CHECK(gen1 > 0u);
+
+    // Clear focus & screen -> next prepareForBlock transitions to SLEEPING and skips DSP/clock/screen.
+    host.setUiFocused(false);
+    host.setScreenActive(false);
+    host.prepareForBlock();
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::SLEEPING);
+    CHECK(!host.needsProcessing());
+
+    const uint32_t renderBeforeSleep = gStateA.renderCalls;
+    const uint32_t clockBeforeSleep = gStateA.clockTicks;
+    gStateA.drawCount++;
+    for (int b = 0; b < 64; ++b) {
+        host.prepareForBlock();
+        host.onTransportClock(true, 120.0f, 64, 48000.0);
+        outputs.fill(0.0f);
+        host.processToTracks(outputs.data(), 4);
+        CHECK(std::fabs(outputs[0]) < 1e-6f);
+    }
+    CHECK(gStateA.renderCalls == renderBeforeSleep);
+    CHECK(gStateA.clockTicks == clockBeforeSleep);
+    CHECK(host.copyScreenArgb(screen.data(), static_cast<int>(screen.size()), gen1) == 0u);
+
+    // Wake again: no re-boot, in-memory state preserved, DSP resumes.
+    host.setUiFocused(true);
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::SLEEPING);
+    host.prepareForBlock();
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::ACTIVE);
+    CHECK(gStateA.bootCalls == 1);
+    CHECK(gStateA.patchByte == 0x42u);
+    for (int s = 0; s < 128; ++s) {
+        host.processToTracks(outputs.data(), 4);
+    }
+    CHECK(gStateA.renderCalls > renderBeforeSleep);
 }
 
 void testThreadedStateSaveLoadHandshake() {
@@ -501,6 +576,7 @@ void testDualConcurrentBoxesAndIsolation() {
 
 int main() {
     testLazyBootZeroIdleCpu();
+    testAutoSleepWakePreservesState();
     testThreadedStateSaveLoadHandshake();
     testOffThreadCrcAndEnvelopeRejection();
     testDualConcurrentBoxesAndIsolation();
