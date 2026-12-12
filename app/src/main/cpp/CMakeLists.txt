@@ -72,6 +72,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/fmini/fmini.cmake)
 # CoralFlower (GPL-3.0-only): chord & botanical FM-1 instrument isolated into libcoralflower_core.a
 include(${CMAKE_CURRENT_SOURCE_DIR}/coralflower/coralflower.cmake)
 
+# ZP-12 (GPL-3.0-only): 12-bit sampling drum machine isolated into libzp12_core.a
+include(${CMAKE_CURRENT_SOURCE_DIR}/zp12/zp12.cmake)
+
 set(SOURCES
     AudioEngine.cpp
     Oscillator.cpp
@@ -112,6 +115,7 @@ set(SOURCES
     amb/AmbModuleHost.cpp
     fmini/FminiModuleHost.cpp
     coralflower/CoralflowerModuleHost.cpp
+    zp12/Zp12ModuleHost.cpp
 )
 
 set(HEADERS
@@ -166,6 +170,8 @@ set(HEADERS
     fmini/fmini_bridge.h
     coralflower/CoralflowerModuleHost.h
     coralflower/coralflower_bridge.h
+    zp12/Zp12ModuleHost.h
+    zp12/zp12_bridge.h
     modules/MidiEventRing.h
     modules/RateAdapter.h
     modules/SoundModuleHost.h
@@ -179,7 +185,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core)
+target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)

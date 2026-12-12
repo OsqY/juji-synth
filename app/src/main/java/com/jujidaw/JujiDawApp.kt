@@ -13,6 +13,7 @@ import com.jujidaw.audio.fimba.FimbaModuleBackend
 import com.jujidaw.audio.hortator.HortatorModuleBackend
 import com.jujidaw.audio.jiant.JiantModuleBackend
 import com.jujidaw.audio.x0x.X0xModuleBackend
+import com.jujidaw.audio.zp12.Zp12ModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.SettingsDataStore
@@ -82,6 +83,7 @@ class JujiDawApp : Application() {
         TrackInstrumentRegistry.registerModule(AmbModuleBackend)
         TrackInstrumentRegistry.registerModule(FminiModuleBackend)
         TrackInstrumentRegistry.registerModule(CoralflowerModuleBackend)
+        TrackInstrumentRegistry.registerModule(Zp12ModuleBackend)
 
         // Hydrate persisted app settings, MIDI banks, and factory presets on startup.
         midiRouter
