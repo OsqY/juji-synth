@@ -24,6 +24,7 @@ class FeluccaTrackManager(
     private val onClearPresetFx: (trackIndex: Int) -> Unit = { _ -> },
     private val onResetFxTracking: () -> Unit = {},
     private val onTrackInstrumentsChanged: (Map<Int, TrackInstrumentKind>) -> Unit = {},
+    private val onStateChanged: ((Map<Int, TrackInstrumentKind>, Map<Int, FeluccaTrackState>) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val controllers = mutableMapOf<Int, FeluccaController>()
@@ -84,6 +85,7 @@ class FeluccaTrackManager(
             onClearPresetFx(trackIndex)
         }
         onTrackInstrumentsChanged(instrumentsSnapshot)
+        onStateChanged?.invoke(instrumentsSnapshot, _trackStates.value)
         return result
     }
 
@@ -115,6 +117,7 @@ class FeluccaTrackManager(
         }
         if (ok) {
             fxToApply?.let { onApplyPresetFx(trackIndex, it) }
+            onStateChanged?.invoke(_trackInstruments.value, _trackStates.value)
         }
         return ok
     }
@@ -140,6 +143,7 @@ class FeluccaTrackManager(
         }
         if (ok) {
             fxToApply?.let { onApplyPresetFx(trackIndex, it) }
+            onStateChanged?.invoke(_trackInstruments.value, _trackStates.value)
         }
         return ok
     }
@@ -147,7 +151,7 @@ class FeluccaTrackManager(
     fun setParam(trackIndex: Int, param: FeluccaParam, normalized: Float): Boolean {
         if (trackIndex !in 0 until TRACK_COUNT || !normalized.isFinite()) return false
         val clamped = normalized.coerceIn(0f, 1f)
-        return synchronized(lock) {
+        val ok = synchronized(lock) {
             val controller = controllers[trackIndex] ?: return@synchronized false
             if (!controller.setParam(param, clamped)) return@synchronized false
             _trackStates.update { states ->
@@ -156,6 +160,10 @@ class FeluccaTrackManager(
             }
             true
         }
+        if (ok) {
+            onStateChanged?.invoke(_trackInstruments.value, _trackStates.value)
+        }
+        return ok
     }
 
     fun noteOn(trackIndex: Int, note: Int, velocity: Int = 100): Boolean =
@@ -217,6 +225,7 @@ class FeluccaTrackManager(
             _trackStates.value = nextStates
         }
         onTrackInstrumentsChanged(snapshotInstruments())
+        onStateChanged?.invoke(_trackInstruments.value, _trackStates.value)
     }
 
     fun clear() {
@@ -227,6 +236,7 @@ class FeluccaTrackManager(
             _trackStates.value = emptyMap()
         }
         onTrackInstrumentsChanged(emptyMap())
+        onStateChanged?.invoke(emptyMap(), emptyMap())
     }
 
     private fun defaultStateForEngine(engine: FeluccaEngine): FeluccaTrackState {
@@ -238,6 +248,47 @@ class FeluccaTrackManager(
             presetName = firstPreset?.name.orEmpty(),
             params = emptyMap(),
         )
+    }
+
+    /**
+     * Silently synchronize native Felucca controllers from a [StudioSessionDocument] transition
+     * without re-emitting [onStateChanged].
+     */
+    fun syncFromDocument(
+        prevInstruments: Map<Int, TrackInstrumentKind>,
+        prevStates: Map<Int, FeluccaTrackState>,
+        nextInstruments: Map<Int, TrackInstrumentKind>,
+        nextStates: Map<Int, FeluccaTrackState>,
+    ) {
+        val clearedTracks = mutableListOf<Int>()
+        var instrumentsSnapshot: Map<Int, TrackInstrumentKind> = emptyMap()
+        synchronized(lock) {
+            for (track in 0 until TRACK_COUNT) {
+                val prevKind = prevInstruments[track] ?: TrackInstrumentKind.SUBTRACTIVE
+                val nextKind = nextInstruments[track] ?: TrackInstrumentKind.SUBTRACTIVE
+                val prevState = prevStates[track]
+                val nextState = nextStates[track]
+                if (prevKind == nextKind && prevState == nextState) continue
+
+                if (nextKind == TrackInstrumentKind.SUBTRACTIVE) {
+                    if (controllers.remove(track)?.also { it.close() } != null || prevKind == TrackInstrumentKind.FELUCCA) {
+                        clearedTracks.add(track)
+                    }
+                } else {
+                    val controller = controllers[track] ?: FeluccaController.acquire(track, native)
+                    if (controller != null) {
+                        controllers[track] = controller
+                        val state = nextState ?: defaultStateForEngine(FeluccaEngine.ANALOG)
+                        applyStateToController(controller, state)
+                    }
+                }
+            }
+            _trackInstruments.value = nextInstruments.filterKeys { it in 0 until TRACK_COUNT }
+            _trackStates.value = nextStates.filterKeys { it in 0 until TRACK_COUNT }
+            instrumentsSnapshot = _trackInstruments.value
+        }
+        clearedTracks.forEach { onClearPresetFx(it) }
+        onTrackInstrumentsChanged(instrumentsSnapshot)
     }
 
     private fun applyStateToController(controller: FeluccaController, state: FeluccaTrackState) {
@@ -265,10 +316,15 @@ object FeluccaTrackSessionStore {
         onClearPresetFx = { trackIndex -> FeluccaPresetFxMapper.clearTrack(trackIndex) },
         onResetFxTracking = { FeluccaPresetFxMapper.resetTracking() },
         onTrackInstrumentsChanged = { instruments -> TrackInstrumentRegistry.syncFromFelucca(instruments) },
+        onStateChanged = { instruments, states ->
+            StudioSessionStore.mutateSilent { doc ->
+                doc.copy(trackFeluccaInstruments = instruments, trackFeluccaStates = states)
+            }
+        },
     )
 
-    val trackInstruments: StateFlow<Map<Int, TrackInstrumentKind>> get() = manager.trackInstruments
-    val trackStates: StateFlow<Map<Int, FeluccaTrackState>> get() = manager.trackStates
+    val trackInstruments: StateFlow<Map<Int, TrackInstrumentKind>> get() = StudioSessionStore.trackFeluccaInstruments
+    val trackStates: StateFlow<Map<Int, FeluccaTrackState>> get() = StudioSessionStore.trackFeluccaStates
 
     fun descriptors(): List<FeluccaEngineDescriptor> = manager.descriptors()
     fun instrumentForTrack(trackIndex: Int): TrackInstrumentKind = manager.instrumentForTrack(trackIndex)
@@ -291,6 +347,12 @@ object FeluccaTrackSessionStore {
         manager.snapshotPair()
     fun restore(instruments: Map<Int, TrackInstrumentKind>, states: Map<Int, FeluccaTrackState>) =
         manager.restore(instruments, states)
+    fun syncFromDocument(
+        prevInstruments: Map<Int, TrackInstrumentKind>,
+        prevStates: Map<Int, FeluccaTrackState>,
+        nextInstruments: Map<Int, TrackInstrumentKind>,
+        nextStates: Map<Int, FeluccaTrackState>,
+    ) = manager.syncFromDocument(prevInstruments, prevStates, nextInstruments, nextStates)
     fun clear() {
         manager.clear()
         FeluccaPresetFxMapper.resetTracking()

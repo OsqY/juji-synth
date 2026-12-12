@@ -14,6 +14,8 @@ import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
 import com.jujidaw.project.PadSynthSessionStore
+import com.jujidaw.project.StudioEditKind
+import com.jujidaw.project.StudioSessionStore
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.ProjectRepository
 import com.jujidaw.project.ProjectSessionEpoch
@@ -647,6 +649,22 @@ class PadsViewModel :
         value: Float,
     ) {
         val globalIndex = _uiState.value.currentBank * 16 + padIndex
+        val gestureKey = "pad:$globalIndex:$paramId"
+        val isDiscreteToggle =
+            paramId == PadParamIds.REVERSE ||
+                paramId == PadParamIds.LOOP ||
+                paramId == PadParamIds.ONE_SHOT ||
+                paramId == PadParamIds.USE_FILTER ||
+                paramId == PadParamIds.SYNTH_MODE ||
+                paramId == PadParamIds.SYNTH_ROOT_NOTE
+        val beforeDoc = if (isDiscreteToggle) StudioSessionStore.snapshot() else null
+        if (!isDiscreteToggle) {
+            StudioSessionStore.beginGesture(
+                key = gestureKey,
+                kind = StudioEditKind.PAD_SETTINGS,
+                label = "Pad ${globalIndex + 1} param",
+            )
+        }
         SynthEngine.setPadParam(globalIndex, paramId, value)
         _uiState.update { state ->
             val params = state.padParams.toMutableList()
@@ -699,6 +717,14 @@ class PadsViewModel :
             }
         }
         publishPad(globalIndex)
+        if (isDiscreteToggle && beforeDoc != null) {
+            StudioSessionStore.recordExternalEdit(
+                kind = StudioEditKind.COMPOSITE,
+                label = "Pad ${globalIndex + 1} toggle",
+                before = beforeDoc,
+                after = StudioSessionStore.snapshot(),
+            )
+        }
         // Publish the synth-mode flag before notifying Keys, so a selected
         // synth pad is immediately recognised as a chromatic target.
         if (paramId == PadParamIds.SYNTH_MODE) {
@@ -709,6 +735,19 @@ class PadsViewModel :
                 PadSelectionStore.notifySynthDisabled(globalIndex)
             }
         }
+    }
+
+    fun onPadParamDragEnd(
+        padIndex: Int,
+        paramId: Int,
+    ) {
+        val globalIndex = _uiState.value.currentBank * 16 + padIndex
+        StudioSessionStore.commitGesture("pad:$globalIndex:$paramId")
+    }
+
+    fun onSliceDragEnd(padIndex: Int) {
+        val globalIndex = _uiState.value.currentBank * 16 + padIndex
+        StudioSessionStore.commitGesture("pad:$globalIndex:slice")
     }
 
     /** Load and persist a specific [PresetEntity] snapshot for this synth pad. */

@@ -13,6 +13,8 @@ import com.jujidaw.project.InsertFxSlot
 import com.jujidaw.project.MixerSessionStore
 import com.jujidaw.project.MixerState
 import com.jujidaw.project.ProjectSessionEpoch
+import com.jujidaw.project.StudioEditKind
+import com.jujidaw.project.StudioSessionStore
 import com.jujidaw.project.TrackState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -213,7 +215,15 @@ class MixerViewModel : ViewModel() {
         val clamped = db.coerceIn(-60f, 12f)
         recordAutomationIfArmed(39, (clamped + 60f) / 72f)
         SynthEngine.setChannelFader(trackIndex, clamped)
-        updateChannel(trackIndex) { it.copy(faderDb = clamped) }
+        updateChannelGesture(
+            trackIndex = trackIndex,
+            gestureKey = faderGestureKey(trackIndex),
+            label = "Track ${trackIndex + 1} fader",
+        ) { it.copy(faderDb = clamped) }
+    }
+
+    fun onFaderDragEnd(trackIndex: Int) {
+        StudioSessionStore.commitGesture(faderGestureKey(trackIndex))
     }
 
     fun setChannelPan(
@@ -223,25 +233,33 @@ class MixerViewModel : ViewModel() {
         val clamped = pan.coerceIn(-1f, 1f)
         recordAutomationIfArmed(40, (clamped + 1f) / 2f)
         SynthEngine.setChannelPan(trackIndex, clamped)
-        updateChannel(trackIndex) { it.copy(pan = clamped) }
+        updateChannelGesture(
+            trackIndex = trackIndex,
+            gestureKey = panGestureKey(trackIndex),
+            label = "Track ${trackIndex + 1} pan",
+        ) { it.copy(pan = clamped) }
+    }
+
+    fun onPanDragEnd(trackIndex: Int) {
+        StudioSessionStore.commitGesture(panGestureKey(trackIndex))
     }
 
     fun toggleMute(trackIndex: Int) {
         val newMute = !_uiState.value.channels[trackIndex].mute
         SynthEngine.setChannelMute(trackIndex, newMute)
-        updateChannel(trackIndex) { it.copy(mute = newMute) }
+        commitChannelEdit(trackIndex, "Track ${trackIndex + 1} mute") { it.copy(mute = newMute) }
     }
 
     fun toggleSolo(trackIndex: Int) {
         val newSolo = !_uiState.value.channels[trackIndex].solo
         SynthEngine.setChannelSolo(trackIndex, newSolo)
-        updateChannel(trackIndex) { it.copy(solo = newSolo) }
+        commitChannelEdit(trackIndex, "Track ${trackIndex + 1} solo") { it.copy(solo = newSolo) }
     }
 
     fun toggleArm(trackIndex: Int) {
         val newArm = !_uiState.value.channels[trackIndex].arm
         SynthEngine.setChannelArm(trackIndex, newArm)
-        updateChannel(trackIndex) { it.copy(arm = newArm) }
+        commitChannelEdit(trackIndex, "Track ${trackIndex + 1} arm") { it.copy(arm = newArm) }
     }
 
     fun setSendLevel(
@@ -251,7 +269,11 @@ class MixerViewModel : ViewModel() {
     ) {
         val clamped = level.coerceIn(0f, 1f)
         SynthEngine.setSendLevel(trackIndex, bus, clamped)
-        updateChannel(trackIndex) {
+        updateChannelGesture(
+            trackIndex = trackIndex,
+            gestureKey = sendGestureKey(trackIndex, bus),
+            label = "Track ${trackIndex + 1} send ${if (bus == 0) "A" else "B"}",
+        ) {
             when (bus) {
                 0 -> it.copy(sendA = clamped)
                 1 -> it.copy(sendB = clamped)
@@ -260,13 +282,30 @@ class MixerViewModel : ViewModel() {
         }
     }
 
+    fun onSendDragEnd(
+        trackIndex: Int,
+        bus: Int,
+    ) {
+        StudioSessionStore.commitGesture(sendGestureKey(trackIndex, bus))
+    }
+
     // ---- Master controls ----
 
     fun setMasterFader(db: Float) {
         val clamped = db.coerceIn(-60f, 12f)
         SynthEngine.setMasterFader(clamped)
         _uiState.value = _uiState.value.copy(master = _uiState.value.master.copy(faderDb = clamped))
-        publishMixerState()
+        StudioSessionStore.updateGesture(
+            key = MASTER_FADER_GESTURE_KEY,
+            kind = StudioEditKind.MIXER,
+            label = "Master fader",
+        ) { doc ->
+            doc.copy(mixer = doc.mixer.copy(masterFaderDb = clamped))
+        }
+    }
+
+    fun onMasterFaderDragEnd() {
+        StudioSessionStore.commitGesture(MASTER_FADER_GESTURE_KEY)
     }
 
     // ---- Insert FX ----
@@ -455,20 +494,52 @@ class MixerViewModel : ViewModel() {
 
     // ---- Helpers ----
 
-    private fun updateChannel(
+    private fun updateChannelGesture(
         trackIndex: Int,
+        gestureKey: String,
+        label: String,
         transform: (ChannelState) -> ChannelState,
     ) {
         val channels = _uiState.value.channels.toMutableList()
         if (trackIndex in channels.indices) {
             channels[trackIndex] = transform(channels[trackIndex])
             _uiState.value = _uiState.value.copy(channels = channels)
-            publishMixerState()
+            StudioSessionStore.updateGesture(
+                key = gestureKey,
+                kind = StudioEditKind.MIXER,
+                label = label,
+            ) { doc ->
+                doc.copy(mixer = buildMixerState(doc.mixer))
+            }
         }
     }
 
-    private fun publishMixerState() {
-        val current = MixerSessionStore.snapshot()
+    private fun commitChannelEdit(
+        trackIndex: Int,
+        label: String,
+        transform: (ChannelState) -> ChannelState,
+    ) {
+        val channels = _uiState.value.channels.toMutableList()
+        if (trackIndex in channels.indices) {
+            channels[trackIndex] = transform(channels[trackIndex])
+            _uiState.value = _uiState.value.copy(channels = channels)
+            StudioSessionStore.commitEdit(
+                kind = StudioEditKind.MIXER,
+                label = label,
+            ) { doc ->
+                doc.copy(mixer = buildMixerState(doc.mixer))
+            }
+        }
+    }
+
+    private fun updateChannel(
+        trackIndex: Int,
+        transform: (ChannelState) -> ChannelState,
+    ) {
+        commitChannelEdit(trackIndex, "Mixer track ${trackIndex + 1} edit", transform)
+    }
+
+    private fun buildMixerState(current: MixerState): MixerState {
         val tracks = _uiState.value.channels.map { channel ->
             TrackState(
                 faderDb = channel.faderDb,
@@ -492,12 +563,20 @@ class MixerViewModel : ViewModel() {
                 },
             )
         }
-        MixerSessionStore.set(
-            current.copy(
-                tracks = tracks,
-                masterFaderDb = _uiState.value.master.faderDb,
-            ),
+        return current.copy(
+            tracks = tracks,
+            masterFaderDb = _uiState.value.master.faderDb,
         )
+    }
+
+    private fun faderGestureKey(trackIndex: Int) = "mixer:fader:$trackIndex"
+
+    private fun panGestureKey(trackIndex: Int) = "mixer:pan:$trackIndex"
+
+    private fun sendGestureKey(trackIndex: Int, bus: Int) = "mixer:send:$trackIndex:$bus"
+
+    private companion object {
+        private const val MASTER_FADER_GESTURE_KEY = "mixer:master:fader"
     }
 
     private fun showToast(msg: String) {

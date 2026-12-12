@@ -1,33 +1,26 @@
 package com.jujidaw.project
 
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 
 /** App-level bridge for mixer controls that the native engine cannot bulk-read. */
 object MixerSessionStore {
-    private val _state = MutableStateFlow(MixerState())
-    val state: StateFlow<MixerState> = _state
+    val state: StateFlow<MixerState>
+        get() = StudioSessionStore.mixer
 
-    fun snapshot(): MixerState = _state.value
+    fun snapshot(): MixerState = StudioSessionStore.snapshot().mixer
 
     fun set(state: MixerState) {
-        _state.value = state
+        StudioSessionStore.mutateSilent { it.copy(mixer = state) }
     }
 
     fun update(transform: (MixerState) -> MixerState) {
-        _state.update(transform)
+        StudioSessionStore.mutateSilent { it.copy(mixer = transform(it.mixer)) }
     }
 
-    /** Atomically updates the store via CAS and returns `(previous, next)` snapshots. */
+    /** Atomically updates the store and returns `(previous, next)` snapshots. */
     fun updateAndGetTransition(transform: (MixerState) -> MixerState): Pair<MixerState, MixerState> {
-        while (true) {
-            val prev = _state.value
-            val next = transform(prev)
-            if (_state.compareAndSet(prev, next)) {
-                return prev to next
-            }
-        }
+        val (before, after) = StudioSessionStore.mutateSilent { it.copy(mixer = transform(it.mixer)) }
+        return before.mixer to after.mixer
     }
 
     fun updateTrack(
@@ -77,6 +70,6 @@ object MixerSessionStore {
     }
 
     fun clear() {
-        _state.value = MixerState()
+        StudioSessionStore.mutateSilent { it.copy(mixer = MixerState()) }
     }
 }

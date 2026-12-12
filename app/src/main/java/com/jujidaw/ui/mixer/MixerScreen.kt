@@ -217,12 +217,16 @@ fun MixerScreen(
                             peakLevel = { peakLevelsState.value.getOrElse(index) { 0f } },
                             onSelect = { viewModel.selectChannel(index) },
                             onFaderChange = { viewModel.setChannelFader(index, it) },
+                            onFaderDragEnd = { viewModel.onFaderDragEnd(index) },
                             onPanChange = { viewModel.setChannelPan(index, it) },
+                            onPanDragEnd = { viewModel.onPanDragEnd(index) },
                             onMuteToggle = { viewModel.toggleMute(index) },
                             onSoloToggle = { viewModel.toggleSolo(index) },
                             onArmToggle = { viewModel.toggleArm(index) },
                             onSendAChange = { viewModel.setSendLevel(index, 0, it) },
+                            onSendADragEnd = { viewModel.onSendDragEnd(index, 0) },
                             onSendBChange = { viewModel.setSendLevel(index, 1, it) },
+                            onSendBDragEnd = { viewModel.onSendDragEnd(index, 1) },
                             onShowInsertSheet = {
                                 viewModel.selectChannel(index)
                                 viewModel.showInsertSheet()
@@ -245,6 +249,7 @@ fun MixerScreen(
                     masterFaderDb = state.master.faderDb,
                     peakLevel = { peakLevelsState.value.getOrElse(16) { 0f } },
                     onFaderChange = viewModel::setMasterFader,
+                    onFaderDragEnd = viewModel::onMasterFaderDragEnd,
                     modifier = Modifier.fillMaxHeight(),
                 )
             }
@@ -425,12 +430,16 @@ private fun ChannelStrip(
     peakLevel: () -> Float,
     onSelect: () -> Unit,
     onFaderChange: (Float) -> Unit,
+    onFaderDragEnd: () -> Unit = {},
     onPanChange: (Float) -> Unit,
+    onPanDragEnd: () -> Unit = {},
     onMuteToggle: () -> Unit,
     onSoloToggle: () -> Unit,
     onArmToggle: () -> Unit,
     onSendAChange: (Float) -> Unit,
+    onSendADragEnd: () -> Unit = {},
     onSendBChange: (Float) -> Unit,
+    onSendBDragEnd: () -> Unit = {},
     onShowInsertSheet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -489,6 +498,7 @@ private fun ChannelStrip(
         SootFader(
             value = faderNorm,
             onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
+            onDragEnd = onFaderDragEnd,
             defaultValue = UNITY_FADER_NORMALIZED,
             peakLevel = peakLevel,
             label = "Track ${trackIndex + 1} fader",
@@ -560,6 +570,7 @@ private fun ChannelStrip(
         SootDial(
             value = ((channel.pan + 1f) / 2f).coerceIn(0f, 1f),
             onValueChange = { onPanChange(it * 2f - 1f) },
+            onDragEnd = onPanDragEnd,
             label = "Pan",
             valueText = formatPan(channel.pan),
             defaultValue = 0.5f,
@@ -578,6 +589,7 @@ private fun ChannelStrip(
             SootDial(
                 value = channel.sendA.coerceIn(0f, 1f),
                 onValueChange = onSendAChange,
+                onDragEnd = onSendADragEnd,
                 label = "Send A",
                 valueText = "${(channel.sendA.coerceIn(0f, 1f) * 100f).roundToInt()}%",
                 defaultValue = 0f,
@@ -588,6 +600,7 @@ private fun ChannelStrip(
             SootDial(
                 value = channel.sendB.coerceIn(0f, 1f),
                 onValueChange = onSendBChange,
+                onDragEnd = onSendBDragEnd,
                 label = "Send B",
                 valueText = "${(channel.sendB.coerceIn(0f, 1f) * 100f).roundToInt()}%",
                 defaultValue = 0f,
@@ -614,6 +627,7 @@ private fun MasterStrip(
     masterFaderDb: Float,
     peakLevel: () -> Float,
     onFaderChange: (Float) -> Unit,
+    onFaderDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
@@ -662,6 +676,7 @@ private fun MasterStrip(
         SootFader(
             value = dbToNormalizedFader(masterFaderDb),
             onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
+            onDragEnd = onFaderDragEnd,
             defaultValue = UNITY_FADER_NORMALIZED,
             peakLevel = peakLevel,
             label = "Master fader",

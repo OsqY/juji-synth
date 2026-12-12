@@ -76,6 +76,7 @@ fun SootFader(
     valueText: String? = null,
     accentColor: Color = SootTheme.colors.amber,
     enabled: Boolean = true,
+    onDragEnd: () -> Unit = {},
 ) {
     val colors = SootTheme.colors
     val density = LocalDensity.current
@@ -88,6 +89,7 @@ fun SootFader(
 
     val latestValue by rememberUpdatedState(clampedValue)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
     val latestDefault by rememberUpdatedState(safeDefault)
     val latestOrientation by rememberUpdatedState(orientation)
     var canvasAxisPx by remember { mutableFloatStateOf(160f) }
@@ -157,6 +159,7 @@ fun SootFader(
                                                 if (isDoubleTap) {
                                                     lastTapUptime = -1L
                                                     latestOnValueChange(latestDefault)
+                                                    latestOnDragEnd()
                                                 } else {
                                                     lastTapUptime = upTime
                                                     lastTapPos = upPos
@@ -170,33 +173,72 @@ fun SootFader(
                                                             vertical = isVertical,
                                                         ),
                                                     )
+                                                    latestOnDragEnd()
                                                 }
                                             }
                                         }
                                     }
                                     .pointerInput(orientation) {
                                         var dragAccumulator = 0f
-                                        if (orientation == SootFaderOrientation.Vertical) {
-                                            detectVerticalDragGestures(
-                                                onDragStart = { dragAccumulator = latestValue },
-                                                onVerticalDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    val updated = applyDialDrag(dragAccumulator, dragAmount, trackSpanPx)
-                                                    dragAccumulator = updated
-                                                    latestOnValueChange(updated)
-                                                },
-                                            )
-                                        } else {
-                                            detectHorizontalDragGestures(
-                                                onDragStart = { dragAccumulator = latestValue },
-                                                onHorizontalDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    val updated =
-                                                        applyHorizontalDrag(dragAccumulator, dragAmount, trackSpanPx)
-                                                    dragAccumulator = updated
-                                                    latestOnValueChange(updated)
-                                                },
-                                            )
+                                        var isDragging = false
+                                        try {
+                                            if (orientation == SootFaderOrientation.Vertical) {
+                                                detectVerticalDragGestures(
+                                                    onDragStart = {
+                                                        isDragging = true
+                                                        dragAccumulator = latestValue
+                                                    },
+                                                    onDragEnd = {
+                                                        if (isDragging) {
+                                                            isDragging = false
+                                                            latestOnDragEnd()
+                                                        }
+                                                    },
+                                                    onDragCancel = {
+                                                        if (isDragging) {
+                                                            isDragging = false
+                                                            latestOnDragEnd()
+                                                        }
+                                                    },
+                                                    onVerticalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        val updated = applyDialDrag(dragAccumulator, dragAmount, trackSpanPx)
+                                                        dragAccumulator = updated
+                                                        latestOnValueChange(updated)
+                                                    },
+                                                )
+                                            } else {
+                                                detectHorizontalDragGestures(
+                                                    onDragStart = {
+                                                        isDragging = true
+                                                        dragAccumulator = latestValue
+                                                    },
+                                                    onDragEnd = {
+                                                        if (isDragging) {
+                                                            isDragging = false
+                                                            latestOnDragEnd()
+                                                        }
+                                                    },
+                                                    onDragCancel = {
+                                                        if (isDragging) {
+                                                            isDragging = false
+                                                            latestOnDragEnd()
+                                                        }
+                                                    },
+                                                    onHorizontalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        val updated =
+                                                            applyHorizontalDrag(dragAccumulator, dragAmount, trackSpanPx)
+                                                        dragAccumulator = updated
+                                                        latestOnValueChange(updated)
+                                                    },
+                                                )
+                                            }
+                                        } finally {
+                                            if (isDragging) {
+                                                isDragging = false
+                                                latestOnDragEnd()
+                                            }
                                         }
                                     }
                             } else {

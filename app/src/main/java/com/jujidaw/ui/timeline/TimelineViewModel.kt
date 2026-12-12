@@ -16,6 +16,9 @@ import com.jujidaw.project.PadPerformanceEvent
 import com.jujidaw.project.PadPerformanceEventBus
 import com.jujidaw.project.ProjectPathPolicy
 import com.jujidaw.project.ProjectSessionEpoch
+import com.jujidaw.project.StudioEditKind
+import com.jujidaw.project.StudioSessionStore
+import com.jujidaw.project.TimelineDocumentState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,11 +73,8 @@ class TimelineViewModel(
     private val _selectedClipIds = MutableStateFlow<Set<String>>(emptySet())
     val selectedClipIds: StateFlow<Set<String>> = _selectedClipIds.asStateFlow()
 
-    private val editHistory = TimelineEditHistory<TimelineSnapshot>(capacity = 100)
-    private val _canUndo = MutableStateFlow(false)
-    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
-    private val _canRedo = MutableStateFlow(false)
-    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+    val canUndo: StateFlow<Boolean> = StudioSessionStore.canUndo
+    val canRedo: StateFlow<Boolean> = StudioSessionStore.canRedo
 
     /** Reused by the draw tools so repeated entry does not require a resize every time. */
     private var lastPadDurationTicks: Long = TICKS_PER_STEP.toLong()
@@ -141,6 +141,31 @@ class TimelineViewModel(
     }
 
     init {
+        StudioSessionStore.registerTimelineSync { previous, next ->
+            reconcileAudioClips(previous.clips, next.clips)
+            transportController.loadArrangement(next)
+            val bpm = transportController.transportState.tempoBpm
+            SynthEngine.setLoop(
+                next.loopEnabled,
+                transportController.tickToSample(next.loopStartTick, bpm),
+                transportController.tickToSample(next.loopEndTick, bpm),
+            )
+            transportController.setRecording(transportController.transportState.recording)
+        }
+        viewModelScope.launch {
+            StudioSessionStore.timeline.collect { timelineState ->
+                if (_arrangement.value != timelineState.arrangement ||
+                    _deletedClips.value != timelineState.deletedClips ||
+                    _selectedClipIds.value != timelineState.selectedClipIds
+                ) {
+                    _arrangement.value = timelineState.arrangement
+                    _deletedClips.value = timelineState.deletedClips
+                    _selectedClipIds.value = timelineState.selectedClipIds
+                    _transportState.value = transportController.transportState
+                    refreshAutomationPoints()
+                }
+            }
+        }
         viewModelScope.launch {
             PatternSelectionStore.selectedPattern.collect { selected ->
                 _selectedPatternId.value = selected
@@ -163,8 +188,6 @@ class TimelineViewModel(
                 recordedPadStarts.clear()
                 _deletedClips.value = emptyList()
                 _selectedClipIds.value = emptySet()
-                editHistory.clear()
-                updateHistoryAvailability()
                 _selectedTrack.value = 0
                 _zoom.value = 1f
                 _followPlayhead.value = true
@@ -197,8 +220,16 @@ class TimelineViewModel(
                         _arrangement.value = controllerArrangement
                         _deletedClips.value = emptyList()
                         _selectedClipIds.value = emptySet()
-                        editHistory.clear()
-                        updateHistoryAvailability()
+                        StudioSessionStore.mutateSilent { doc ->
+                            doc.copy(
+                                timeline =
+                                    TimelineDocumentState(
+                                        arrangement = controllerArrangement,
+                                        deletedClips = emptyList(),
+                                        selectedClipIds = emptySet(),
+                                    ),
+                            )
+                        }
                         refreshAutomationPoints()
                     }
                     _patterns.value = transportController.patterns
@@ -434,15 +465,13 @@ class TimelineViewModel(
     }
 
     fun undo() {
-        val command = editHistory.undo() ?: return
-        applyTimelineSnapshot(command.before)
-        updateHistoryAvailability()
+        StudioSessionStore.undo() ?: return
+        scheduleAutosave()
     }
 
     fun redo() {
-        val command = editHistory.redo() ?: return
-        applyTimelineSnapshot(command.after)
-        updateHistoryAvailability()
+        StudioSessionStore.redo() ?: return
+        scheduleAutosave()
     }
 
     // ---- Tracks ----
@@ -463,7 +492,20 @@ class TimelineViewModel(
         val target = index.coerceIn(0, 15)
         val mute = !_trackStates.value[target].mute
         if (SynthEngine.isLoaded) SynthEngine.setChannelMute(target, mute)
-        MixerSessionStore.updateTrack(target) { it.copy(mute = mute) }
+        StudioSessionStore.commitEdit(
+            kind = StudioEditKind.MIXER,
+            label = "Toggle track ${target + 1} mute",
+        ) { doc ->
+            doc.copy(
+                mixer =
+                    doc.mixer.copy(
+                        tracks =
+                            doc.mixer.tracks.mapIndexed { i, track ->
+                                if (i == target) track.copy(mute = mute) else track
+                            },
+                    ),
+            )
+        }
         _trackStates.value =
             _trackStates.value.mapIndexed { i, s ->
                 if (i == target) s.copy(mute = mute) else s
@@ -1018,14 +1060,31 @@ class TimelineViewModel(
             { before, after -> ArrangementEditCommand("arrangement", before, after) },
     ) {
         if (newArr == _arrangement.value && historyBefore == timelineSnapshot()) return
+        val baseDoc = StudioSessionStore.snapshot()
         transportController.loadArrangement(newArr)
         _arrangement.value = transportController.arrangement
         _transportState.value = transportController.transportState
         refreshAutomationPoints()
         val after = timelineSnapshot()
         if (historyBefore == after) return
-        editHistory.record(commandFactory(historyBefore, after))
-        updateHistoryAvailability()
+        val beforeTimeline =
+            TimelineDocumentState(
+                arrangement = historyBefore.arrangement,
+                deletedClips = historyBefore.deletedClips,
+                selectedClipIds = historyBefore.selectedClipIds,
+            )
+        val afterTimeline =
+            TimelineDocumentState(
+                arrangement = after.arrangement,
+                deletedClips = after.deletedClips,
+                selectedClipIds = after.selectedClipIds,
+            )
+        StudioSessionStore.recordExternalEdit(
+            kind = StudioEditKind.TIMELINE,
+            label = commandFactory(historyBefore, after)::class.simpleName ?: "TimelineEdit",
+            before = baseDoc.copy(timeline = beforeTimeline),
+            after = baseDoc.copy(timeline = afterTimeline),
+        )
         scheduleAutosave()
     }
 
@@ -1035,24 +1094,6 @@ class TimelineViewModel(
             deletedClips = _deletedClips.value,
             selectedClipIds = _selectedClipIds.value,
         )
-
-    private fun applyTimelineSnapshot(snapshot: TimelineSnapshot) {
-        reconcileAudioClips(_arrangement.value.clips, snapshot.arrangement.clips)
-        _deletedClips.value = snapshot.deletedClips
-        _selectedClipIds.value = snapshot.selectedClipIds
-        transportController.loadArrangement(snapshot.arrangement)
-        _arrangement.value = transportController.arrangement
-        _transportState.value = transportController.transportState
-        val bpm = _transportState.value.tempoBpm
-        SynthEngine.setLoop(
-            snapshot.arrangement.loopEnabled,
-            transportController.tickToSample(snapshot.arrangement.loopStartTick, bpm),
-            transportController.tickToSample(snapshot.arrangement.loopEndTick, bpm),
-        )
-        transportController.setRecording(_transportState.value.recording)
-        refreshAutomationPoints()
-        scheduleAutosave()
-    }
 
     private fun reconcileAudioClips(
         previousClips: List<Clip>,
@@ -1070,11 +1111,6 @@ class TimelineViewModel(
                     SynthEngine.loadAudioClip(clip.id, path)
                 }
             }
-    }
-
-    private fun updateHistoryAvailability() {
-        _canUndo.value = editHistory.canUndo
-        _canRedo.value = editHistory.canRedo
     }
 
     /**

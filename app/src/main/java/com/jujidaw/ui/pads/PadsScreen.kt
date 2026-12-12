@@ -362,6 +362,8 @@ fun PadsScreen(
                 padName = state.padNames.getOrElse(globalSelectedPad) { "Pad" },
                 selectedPresetName = state.synthPresetNames.getOrElse(globalSelectedPad) { "" },
                 onParamChange = viewModel::setPadParam,
+                onParamDragEnd = viewModel::onPadParamDragEnd,
+                onSliceDragEnd = viewModel::onSliceDragEnd,
                 onSliceStartChange = viewModel::setSliceStart,
                 onSliceEndChange = viewModel::setSliceEnd,
                 onChokeGroupChange = viewModel::setChokeGroup,
@@ -886,6 +888,8 @@ private fun PadEditSheet(
     padName: String,
     selectedPresetName: String,
     onParamChange: (Int, Int, Float) -> Unit,
+    onParamDragEnd: (Int, Int) -> Unit = { _, _ -> },
+    onSliceDragEnd: (Int) -> Unit = {},
     onSliceStartChange: (Int, Float) -> Unit,
     onSliceEndChange: (Int, Float) -> Unit,
     onChokeGroupChange: (Int, Int) -> Unit,
@@ -1005,6 +1009,7 @@ private fun PadEditSheet(
                 SootDial(
                     value = params.volume.coerceIn(0f, 1f),
                     onValueChange = { onParamChange(padIndex, PadParamIds.VOLUME, it) },
+                    onDragEnd = { onParamDragEnd(padIndex, PadParamIds.VOLUME) },
                     label = "Volume",
                     valueText = "${(params.volume.coerceIn(0f, 1f) * 100f).toInt()}%",
                     defaultValue = 1f,
@@ -1021,6 +1026,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = ((params.pitch + 24f) / 48f).coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.PITCH, it * 48f - 24f) },
+                        onDragEnd = { onParamDragEnd(padIndex, PadParamIds.PITCH) },
                         label = "Tune",
                         valueText = String.format(Locale.US, "%.1f", params.pitch),
                         defaultValue = 0.5f,
@@ -1029,6 +1035,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = params.volume.coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.VOLUME, it) },
+                    onDragEnd = { onParamDragEnd(padIndex, PadParamIds.VOLUME) },
                         label = "Volume",
                         valueText = "${(params.volume.coerceIn(0f, 1f) * 100f).toInt()}%",
                         defaultValue = 0.85f,
@@ -1037,6 +1044,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = ((params.pan + 1f) / 2f).coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.PAN, it * 2f - 1f) },
+                        onDragEnd = { onParamDragEnd(padIndex, PadParamIds.PAN) },
                         label = "Pan",
                         valueText = "${(params.pan * 100f).toInt()}",
                         defaultValue = 0.5f,
@@ -1051,6 +1059,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = params.attack.coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.ATTACK, it) },
+                        onDragEnd = { onParamDragEnd(padIndex, PadParamIds.ATTACK) },
                         label = "Attack",
                         valueText = String.format(Locale.US, "%.2f", params.attack),
                         defaultValue = 0.01f,
@@ -1059,6 +1068,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = params.release.coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.RELEASE, it) },
+                        onDragEnd = { onParamDragEnd(padIndex, PadParamIds.RELEASE) },
                         label = "Release",
                         valueText = String.format(Locale.US, "%.2f", params.release),
                         defaultValue = 0.25f,
@@ -1067,6 +1077,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = params.filterCutoff.coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_CUTOFF, it) },
+                        onDragEnd = { onParamDragEnd(padIndex, PadParamIds.FILTER_CUTOFF) },
                         label = "Filter",
                         valueText = "${(params.filterCutoff.coerceIn(0f, 1f) * 100f).toInt()}%",
                         defaultValue = 1f,
@@ -1081,6 +1092,7 @@ private fun PadEditSheet(
                     SootDial(
                         value = params.filterResonance.coerceIn(0f, 1f),
                         onValueChange = { onParamChange(padIndex, PadParamIds.FILTER_RESONANCE, it) },
+                        onDragEnd = { onParamDragEnd(padIndex, PadParamIds.FILTER_RESONANCE) },
                         label = "Resonance",
                         valueText = "${(params.filterResonance.coerceIn(0f, 1f) * 100f).toInt()}%",
                         defaultValue = 0f,
@@ -1126,6 +1138,7 @@ private fun PadEditSheet(
                     Slider(
                         value = params.sliceStart,
                         onValueChange = { onSliceStartChange(padIndex, it) },
+                        onValueChangeFinished = { onSliceDragEnd(padIndex) },
                         modifier = Modifier.weight(1f),
                         colors =
                             SliderDefaults.colors(
@@ -1150,6 +1163,7 @@ private fun PadEditSheet(
                     Slider(
                         value = params.sliceEnd.coerceAtLeast(params.sliceStart),
                         onValueChange = { onSliceEndChange(padIndex, it.coerceAtLeast(params.sliceStart)) },
+                        onValueChangeFinished = { onSliceDragEnd(padIndex) },
                         modifier = Modifier.weight(1f),
                         colors =
                             SliderDefaults.colors(

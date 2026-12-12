@@ -63,35 +63,101 @@ object ProjectAutosave {
     private val loadInProgress = AtomicBoolean(false)
 
     /** Build a [MixerState] snapshot from the serializable session store. */
-    fun captureMixerState(): MixerState = MixerSessionStore.snapshot()
+    fun captureMixerState(): MixerState = StudioSessionStore.snapshot().mixer
+
+    /** Pure conversion from a persisted [Project] to a normalized [StudioSessionDocument]. */
+    fun documentFromProject(
+        project: Project,
+        existingActiveTrack: Int = 0,
+        projectDirectory: File? = null,
+    ): StudioSessionDocument {
+        val normalizedTrackSynth = project.trackSynthStates.filterKeys { it in 0 until NUM_TRACKS }
+        val effectiveTrackSynth = normalizedTrackSynth + (0 to (normalizedTrackSynth[0] ?: defaultTrackSynthState()))
+        val normalizedPads =
+            normalizePads(project.pads).map { pad ->
+                if (pad.samplePath.isBlank() || projectDirectory == null) {
+                    pad
+                } else {
+                    pad.copy(
+                        samplePath = ProjectPathPolicy.audioFile(projectDirectory, pad.samplePath)?.absolutePath.orEmpty(),
+                    )
+                }
+            }
+        val enabledPads = normalizedPads.mapIndexedNotNull { index, pad -> index.takeIf { pad.params.synthMode } }.toSet()
+        val normalizedPadSynth = project.padSynthStates.filterKeys { it in 0 until NUM_PADS && it in enabledPads }
+        return StudioSessionDocument(
+            activeTrack = existingActiveTrack.coerceIn(0, NUM_TRACKS - 1),
+            preferTrackTarget = true,
+            mixer = project.mixerState,
+            pads = normalizedPads,
+            padSynthStates = normalizedPadSynth,
+            trackSynthStates = effectiveTrackSynth,
+            trackFeluccaInstruments = project.trackInstruments,
+            trackFeluccaStates = project.trackFeluccaStates,
+            padFeluccaStates = project.padFeluccaStates,
+            timeline = TimelineDocumentState(arrangement = project.arrangement),
+        )
+    }
+
+    /** Pure conversion from a [StudioSessionDocument] snapshot into a serializable [Project]. */
+    fun buildProjectFromDocument(
+        name: String,
+        doc: StudioSessionDocument,
+        bpm: Float = 120f,
+        timeSignature: TimeSignature = TimeSignature(),
+        swing: Float = 0f,
+        patterns: List<com.jujidaw.model.Pattern> = List(16) { com.jujidaw.model.Pattern(id = it) },
+        automation: List<AutomationClip> = emptyList(),
+        midiMappings: List<com.jujidaw.data.MidiMapping> = emptyList(),
+        trackSoundSources: Map<Int, TrackSoundSource> = emptyMap(),
+        moduleChannelStates: Map<String, Map<Int, ModuleChannelState>> = emptyMap(),
+        jiantClockSync: Boolean = false,
+        moduleClockSync: Map<String, Boolean> = emptyMap(),
+    ): Project =
+        Project(
+            name = name,
+            bpm = bpm,
+            timeSignature = timeSignature,
+            swing = swing,
+            patterns = patterns,
+            arrangement = doc.timeline.arrangement,
+            mixerState = doc.mixer,
+            midiMappings = midiMappings,
+            automation = automation,
+            trackSynthStates = doc.trackSynthStates,
+            pads = normalizePads(doc.pads),
+            padSynthStates = doc.padSynthStates,
+            trackInstruments = doc.trackFeluccaInstruments,
+            trackSoundSources = trackSoundSources,
+            trackFeluccaStates = doc.trackFeluccaStates,
+            padFeluccaStates = doc.padFeluccaStates,
+            moduleChannelStates = moduleChannelStates,
+            jiantClockSync = jiantClockSync,
+            moduleClockSync = moduleClockSync,
+        )
 
     /** Build a full [Project] from the live transport + engine state. */
     fun buildProjectFromEngine(
         name: String,
         tc: TransportController,
     ): Project {
-        val (feluccaInstruments, feluccaStates) = FeluccaTrackSessionStore.snapshotPair()
-        return Project(
+        val doc = StudioSessionStore.snapshot()
+        val effectiveDoc =
+            if (doc.timeline.arrangement != tc.arrangement && tc.arrangement.clips.isNotEmpty() && doc.timeline.arrangement.clips.isEmpty()) {
+                doc.copy(timeline = doc.timeline.copy(arrangement = tc.arrangement))
+            } else {
+                doc
+            }
+        return buildProjectFromDocument(
             name = name,
+            doc = effectiveDoc,
             bpm = tc.transportState.tempoBpm,
             timeSignature = tc.transportState.timeSignature,
             swing = tc.transportState.swing,
             patterns = tc.patterns,
-            arrangement = tc.arrangement,
-            mixerState = captureMixerState(),
-            midiMappings = JujiDawApp.instance.midiRouter.mappings.value,
-            // Arrangement automation is canonical for new projects; preserve
-            // legacy clips so loading an old project then saving cannot lose them.
             automation = tc.automationClips.toList(),
-            trackSynthStates = TrackSynthSessionStore.snapshot(),
-            // Pad sample paths + cached params live in PadsViewModel; the
-            // store is the bridge that keeps them available here.
-            pads = normalizePads(PadSessionStore.snapshot()),
-            padSynthStates = PadSynthSessionStore.snapshot(),
-            trackInstruments = feluccaInstruments,
+            midiMappings = JujiDawApp.instance.midiRouter.mappings.value,
             trackSoundSources = TrackInstrumentRegistry.snapshotSources(),
-            trackFeluccaStates = feluccaStates,
-            padFeluccaStates = PadFeluccaSessionStore.snapshotStates(),
             moduleChannelStates = TrackInstrumentRegistry.snapshotModuleStates(),
             jiantClockSync = JiantNativeBridge.isClockSyncEnabled(),
             moduleClockSync =
@@ -169,6 +235,15 @@ object ProjectAutosave {
         applyPadSettings(project.pads, projectsBase)
         applyPadSynthStates(project.padSynthStates)
         PadFeluccaSessionStore.restore(project.padFeluccaStates, normalizePads(project.pads))
+        StudioSessionStore.replaceDocument(
+            document =
+                documentFromProject(
+                    project = project,
+                    existingActiveTrack = StudioSessionStore.snapshot().activeTrack,
+                    projectDirectory = projectsBase,
+                ),
+            clearHistory = true,
+        )
         ProjectSessionEpoch.bump()
     }
 

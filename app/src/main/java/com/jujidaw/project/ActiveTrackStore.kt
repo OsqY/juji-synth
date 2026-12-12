@@ -2,11 +2,9 @@ package com.jujidaw.project
 
 import com.jujidaw.ui.keyboard.KeyboardTarget
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Shared process-wide selection of the active studio instrument track (`0..15`),
@@ -14,11 +12,11 @@ import kotlinx.coroutines.flow.asStateFlow
  * actions release any stale [KeyboardTarget.SelectedPad] hijack.
  */
 object ActiveTrackStore {
-    private val _activeTrack = MutableStateFlow(0)
-    val activeTrack: StateFlow<Int> = _activeTrack.asStateFlow()
+    val activeTrack: StateFlow<Int>
+        get() = StudioSessionStore.activeTrack
 
-    private val _preferTrackTarget = MutableStateFlow(true)
-    val preferTrackTarget: StateFlow<Boolean> = _preferTrackTarget.asStateFlow()
+    val preferTrackTarget: StateFlow<Boolean>
+        get() = StudioSessionStore.preferTrackTarget
 
     private val _trackFocusEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val trackFocusEvents: SharedFlow<Int> = _trackFocusEvents.asSharedFlow()
@@ -28,20 +26,23 @@ object ActiveTrackStore {
         focusTrack: Boolean = true,
     ) {
         if (trackIndex !in 0 until 16) return
-        _activeTrack.value = trackIndex
+        StudioSessionStore.mutateSilent { doc ->
+            doc.copy(
+                activeTrack = trackIndex,
+                preferTrackTarget = if (focusTrack) true else doc.preferTrackTarget,
+            )
+        }
         if (focusTrack) {
-            _preferTrackTarget.value = true
             _trackFocusEvents.tryEmit(trackIndex)
         }
     }
 
     fun onSynthPadSelected() {
-        _preferTrackTarget.value = false
+        StudioSessionStore.mutateSilent { it.copy(preferTrackTarget = false) }
     }
 
     fun reset() {
-        _activeTrack.value = 0
-        _preferTrackTarget.value = true
+        StudioSessionStore.mutateSilent { it.copy(activeTrack = 0, preferTrackTarget = true) }
     }
 }
 

@@ -21,15 +21,14 @@ import kotlinx.coroutines.flow.update
  * (including after a fresh ViewModel is created post-autoLoad).
  */
 object PadSessionStore {
-    private val _state: MutableStateFlow<List<PadSettings>> =
-        MutableStateFlow(emptyList())
-    val state: StateFlow<List<PadSettings>> = _state
+    val state: StateFlow<List<PadSettings>>
+        get() = StudioSessionStore.pads
 
-    fun snapshot(): List<PadSettings> = _state.value
+    fun snapshot(): List<PadSettings> = StudioSessionStore.snapshot().pads
 
     /** Replace the whole 32-entry list. */
     fun set(pads: List<PadSettings>) {
-        _state.value = pads
+        StudioSessionStore.mutateSilent { it.copy(pads = normalizePadList(pads)) }
     }
 
     /** Update a single pad by global index (0..31), growing the list as needed. */
@@ -37,31 +36,19 @@ object PadSessionStore {
         globalIndex: Int,
         settings: PadSettings,
     ) {
-        _state.update { current ->
-            val size = maxOf(current.size, NUM_PADS)
-            val list = current.padTo(size) { PadSettings() }.toMutableList()
-            if (globalIndex in 0 until size) {
-                list[globalIndex] = settings
-            }
-            list
+        if (globalIndex !in 0 until NUM_PADS) return
+        StudioSessionStore.mutateSilent { doc ->
+            val list = normalizePadList(doc.pads).toMutableList()
+            list[globalIndex] = settings
+            doc.copy(pads = list)
         }
     }
 
     fun clear() {
-        _state.value = emptyList()
+        StudioSessionStore.mutateSilent { it.copy(pads = List(NUM_PADS) { PadSettings() }) }
     }
 
     private const val NUM_PADS = 32
-
-    private fun <T> List<T>.padTo(
-        size: Int,
-        fill: (Int) -> T,
-    ): List<T> {
-        if (this.size >= size) return this
-        val result = this.toMutableList()
-        for (i in this.size until size) result.add(fill(i))
-        return result
-    }
 }
 
 /**
@@ -75,35 +62,41 @@ object PadSessionStore {
 object PadSynthSessionStore {
     private const val NUM_PADS = 32
 
-    private val _state = MutableStateFlow<Map<Int, SynthState>>(emptyMap())
-    val state: StateFlow<Map<Int, SynthState>> = _state
+    val state: StateFlow<Map<Int, SynthState>>
+        get() = StudioSessionStore.padSynthStates
 
-    fun snapshot(): Map<Int, SynthState> = _state.value
+    fun snapshot(): Map<Int, SynthState> = StudioSessionStore.snapshot().padSynthStates
 
     fun setPadState(globalIndex: Int, synthState: SynthState) {
         if (globalIndex !in 0 until NUM_PADS) return
-        _state.update { it + (globalIndex to synthState) }
+        StudioSessionStore.mutateSilent { doc ->
+            doc.copy(padSynthStates = doc.padSynthStates + (globalIndex to synthState))
+        }
     }
 
     fun replace(states: Map<Int, SynthState>) {
-        _state.value = states.filterKeys { it in 0 until NUM_PADS }
+        StudioSessionStore.mutateSilent { doc ->
+            doc.copy(padSynthStates = states.filterKeys { it in 0 until NUM_PADS })
+        }
     }
 
     fun clear() {
-        _state.value = emptyMap()
+        StudioSessionStore.mutateSilent { it.copy(padSynthStates = emptyMap()) }
     }
 }
 
 /** App-level bridge for the serializable synth snapshot of each MIDI track. */
 object TrackSynthSessionStore {
-    private val _state = MutableStateFlow<Map<Int, SynthState>>(emptyMap())
-    val state: StateFlow<Map<Int, SynthState>> = _state
+    val state: StateFlow<Map<Int, SynthState>>
+        get() = StudioSessionStore.trackSynthStates
 
-    fun snapshot(): Map<Int, SynthState> = _state.value
+    fun snapshot(): Map<Int, SynthState> = StudioSessionStore.snapshot().trackSynthStates
 
     fun setState(trackIndex: Int, synthState: SynthState) {
         if (trackIndex !in 0 until 16) return
-        _state.update { it + (trackIndex to synthState) }
+        StudioSessionStore.mutateSilent { doc ->
+            doc.copy(trackSynthStates = doc.trackSynthStates + (trackIndex to synthState))
+        }
     }
 
     fun updateParam(
@@ -112,19 +105,21 @@ object TrackSynthSessionStore {
         value: Float,
     ) {
         if (trackIndex !in 0 until 16) return
-        _state.update { states ->
-            val current = states[trackIndex] ?: defaultTrackSynthState()
+        StudioSessionStore.mutateSilent { doc ->
+            val current = doc.trackSynthStates[trackIndex] ?: defaultTrackSynthState()
             val updated = current.withParamValue(paramId, value)
-            if (updated == null) states else states + (trackIndex to updated)
+            if (updated == null) doc else doc.copy(trackSynthStates = doc.trackSynthStates + (trackIndex to updated))
         }
     }
 
     fun replace(states: Map<Int, SynthState>) {
-        _state.value = states.filterKeys { it in 0 until 16 }
+        StudioSessionStore.mutateSilent { doc ->
+            doc.copy(trackSynthStates = states.filterKeys { it in 0 until 16 })
+        }
     }
 
     fun clear() {
-        _state.value = emptyMap()
+        StudioSessionStore.mutateSilent { it.copy(trackSynthStates = emptyMap()) }
     }
 }
 

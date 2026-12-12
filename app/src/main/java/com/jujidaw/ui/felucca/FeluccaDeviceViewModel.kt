@@ -15,6 +15,8 @@ import com.jujidaw.project.FeluccaTrackState
 import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
+import com.jujidaw.project.StudioEditKind
+import com.jujidaw.project.StudioSessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -197,7 +199,18 @@ class FeluccaDeviceViewModel(
 
     fun selectEngine(engine: FeluccaEngine) {
         val track = _uiState.value.trackIndex
+        val isSessionStore = store === FeluccaDeviceStore.Session || store === FeluccaDeviceStore.Pads
+        val beforeDoc = if (isSessionStore) StudioSessionStore.snapshot() else null
         if (store.selectEngine(track, engine, presetIndex = 0)) {
+            if (beforeDoc != null) {
+                val kind = if (store === FeluccaDeviceStore.Pads) StudioEditKind.COMPOSITE else StudioEditKind.FELUCCA_TRACK
+                StudioSessionStore.recordExternalEdit(
+                    kind = kind,
+                    label = "Felucca engine ${engine.displayName}",
+                    before = beforeDoc,
+                    after = StudioSessionStore.snapshot(),
+                )
+            }
             _uiState.update { prev ->
                 applyTrackState(
                     prev.copy(activePageIndex = 0, selectedLearnParam = null),
@@ -230,11 +243,33 @@ class FeluccaDeviceViewModel(
         if (!normalized.isFinite()) return
         val clamped = normalized.coerceIn(0f, 1f)
         val track = _uiState.value.trackIndex
+        if (store === FeluccaDeviceStore.Session || store === FeluccaDeviceStore.Pads) {
+            val kind = if (store === FeluccaDeviceStore.Pads) StudioEditKind.PAD_FELUCCA else StudioEditKind.FELUCCA_TRACK
+            StudioSessionStore.beginGesture(
+                key = feluccaGestureKey(track, param),
+                kind = kind,
+                label = "Felucca ${param.name}",
+            )
+        }
         if (store.setParam(track, param, clamped)) {
             _uiState.update { prev ->
                 prev.copy(paramValues = prev.paramValues + (param to clamped))
             }
         }
+    }
+
+    fun commitParamGesture(param: FeluccaParam) {
+        if (store === FeluccaDeviceStore.Session || store === FeluccaDeviceStore.Pads) {
+            StudioSessionStore.commitGesture(feluccaGestureKey(_uiState.value.trackIndex, param))
+        }
+    }
+
+    private fun feluccaGestureKey(
+        trackIndex: Int,
+        param: FeluccaParam,
+    ): String {
+        val scope = if (store === FeluccaDeviceStore.Pads) "pad" else "track"
+        return "felucca:$scope:$trackIndex:${param.name}"
     }
 
     fun setParamRaw(param: FeluccaParam, rawValue: Int) {

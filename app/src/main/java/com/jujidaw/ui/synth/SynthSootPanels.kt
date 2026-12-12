@@ -891,6 +891,9 @@ private fun SynthParamDial(
         SootDial(
             value = value,
             onValueChange = onValueChange,
+            onDragEnd = { com.jujidaw.project.StudioSessionStore.commitGesture("synth:pad:${com.jujidaw.project.PadSelectionStore.selectedPad.value}") .also {
+                com.jujidaw.project.StudioSessionStore.commitGesture("synth:track:${com.jujidaw.project.ActiveTrackStore.activeTrack.value}")
+            } },
             label = label,
             valueText = if (learnMode && mappedBadge != null) mappedBadge else valueText,
             defaultValue = defaultValue,

@@ -226,6 +226,7 @@ fun FeluccaDeviceView(
             onToggleMono = viewModel::toggleMono,
             onSelectPage = viewModel::selectPage,
             onSetParam = viewModel::setParam,
+            onParamDragEnd = viewModel::commitParamGesture,
             onSetParamRaw = viewModel::setParamRaw,
             onSelectParamForLearn = { param ->
                 if (midiLearnEnabled) {
@@ -246,6 +247,7 @@ internal fun FeluccaDeviceContent(
     onToggleMono: () -> Unit,
     onSelectPage: (Int) -> Unit,
     onSetParam: (FeluccaParam, Float) -> Unit,
+    onParamDragEnd: (FeluccaParam) -> Unit = {},
     onSetParamRaw: (FeluccaParam, Int) -> Unit,
     onSelectParamForLearn: (FeluccaParam) -> Unit,
     modifier: Modifier = Modifier,
@@ -301,6 +303,7 @@ internal fun FeluccaDeviceContent(
                     uiState = uiState,
                     knobSize = knobSize,
                     onSetParam = onSetParam,
+                    onParamDragEnd = onParamDragEnd,
                     onSelectParamForLearn = onSelectParamForLearn,
                 )
 
@@ -316,6 +319,7 @@ internal fun FeluccaDeviceContent(
                     knobSize = knobSize,
                     onSelectPage = onSelectPage,
                     onSetParam = onSetParam,
+                    onParamDragEnd = onParamDragEnd,
                     onSetParamRaw = onSetParamRaw,
                 )
 
@@ -324,6 +328,7 @@ internal fun FeluccaDeviceContent(
                     uiState = uiState,
                     isCompactWidth = isCompactWidth,
                     onSetParam = onSetParam,
+                    onParamDragEnd = onParamDragEnd,
                     onSetParamRaw = onSetParamRaw,
                 )
             }
@@ -518,6 +523,7 @@ private fun FeluccaHomeStrip(
     uiState: FeluccaDeviceUiState,
     knobSize: Dp,
     onSetParam: (FeluccaParam, Float) -> Unit,
+    onParamDragEnd: (FeluccaParam) -> Unit = {},
     onSelectParamForLearn: (FeluccaParam) -> Unit,
 ) {
     val colors = SootTheme.colors
@@ -594,6 +600,7 @@ private fun FeluccaHomeStrip(
                             enabled = true,
                             isMidiLearning = isLearnSelected,
                             onValueChange = { if (!uiState.midiLearnMode) onSetParam(param, it) },
+                            onDragEnd = { if (!uiState.midiLearnMode) onParamDragEnd(param) },
                         )
                         if (uiState.midiLearnMode) {
                             Box(
@@ -670,6 +677,7 @@ private fun FeluccaEditPageCard(
     knobSize: Dp,
     onSelectPage: (Int) -> Unit,
     onSetParam: (FeluccaParam, Float) -> Unit,
+    onParamDragEnd: (FeluccaParam) -> Unit = {},
     onSetParamRaw: (FeluccaParam, Int) -> Unit,
 ) {
     val colors = SootTheme.colors
@@ -740,6 +748,7 @@ private fun FeluccaEditPageCard(
                             uiState = uiState,
                             knobSize = knobSize,
                             onSetParam = onSetParam,
+                    onParamDragEnd = onParamDragEnd,
                             onSetParamRaw = onSetParamRaw,
                         )
                     }
@@ -763,6 +772,7 @@ private fun FeluccaEditPageCard(
                                     uiState = uiState,
                                     knobSize = knobSize,
                                     onSetParam = onSetParam,
+                    onParamDragEnd = onParamDragEnd,
                                     onSetParamRaw = onSetParamRaw,
                                 )
                             }
@@ -780,6 +790,7 @@ private fun FeluccaEnvelopeCard(
     uiState: FeluccaDeviceUiState,
     isCompactWidth: Boolean,
     onSetParam: (FeluccaParam, Float) -> Unit,
+    onParamDragEnd: (FeluccaParam) -> Unit = {},
     onSetParamRaw: (FeluccaParam, Int) -> Unit,
 ) {
     val colors = SootTheme.colors
@@ -812,6 +823,7 @@ private fun FeluccaEnvelopeCard(
                             enabled = true,
                             isMidiLearning = false,
                             onValueChange = { onSetParam(param, it) },
+                            onDragEnd = { onParamDragEnd(param) },
                         )
                     }
                 }
@@ -845,6 +857,7 @@ private fun FeluccaParamControl(
     uiState: FeluccaDeviceUiState,
     knobSize: Dp,
     onSetParam: (FeluccaParam, Float) -> Unit,
+    onParamDragEnd: (FeluccaParam) -> Unit = {},
     onSetParamRaw: (FeluccaParam, Int) -> Unit,
 ) {
     val paramDesc = engineDescriptor.params.firstOrNull { it.param == param } ?: return
@@ -902,6 +915,7 @@ private fun FeluccaDialControl(
     enabled: Boolean,
     isMidiLearning: Boolean,
     onValueChange: (Float) -> Unit,
+    onDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val defaultNorm = normalizeParamValue(descriptor.defaultValue, descriptor.min, descriptor.max)
@@ -916,6 +930,7 @@ private fun FeluccaDialControl(
         SootBipolarDial(
             value = value,
             onValueChange = onValueChange,
+            onDragEnd = onDragEnd,
             label = descriptor.label,
             valueText = valueText,
             centerValue = centerNorm,
@@ -930,6 +945,7 @@ private fun FeluccaDialControl(
         SootDial(
             value = value,
             onValueChange = onValueChange,
+            onDragEnd = onDragEnd,
             label = descriptor.label,
             valueText = valueText,
             defaultValue = defaultNorm,

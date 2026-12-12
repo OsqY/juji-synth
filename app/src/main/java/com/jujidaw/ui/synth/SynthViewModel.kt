@@ -20,6 +20,8 @@ import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.project.PadSynthSessionStore
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.ProjectSessionEpoch
+import com.jujidaw.project.StudioEditKind
+import com.jujidaw.project.StudioSessionStore
 import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.project.TrackSoundSource
 import com.jujidaw.project.TrackSynthSessionStore
@@ -216,16 +218,38 @@ class SynthViewModel(
         _uiState.value = _uiState.value.copy(synthState = newState)
         if (padIdx >= 0) {
             // Route to per-pad synth
-            PadSynthSessionStore.setPadState(padIdx, newState)
+            StudioSessionStore.updateGesture(
+                key = synthGestureKey(padIdx, _uiState.value.selectedTrack),
+                kind = StudioEditKind.PAD_SYNTH,
+                label = "Pad ${padIdx + 1} synth",
+            ) { doc ->
+                doc.copy(padSynthStates = doc.padSynthStates + (padIdx to newState))
+            }
             SynthEngine.applyPadSynthState(padIdx, newState.toParamsArray())
         } else {
             // Route to global synth (channel 0)
             val track = _uiState.value.selectedTrack
             trackStates[track] = newState
-            TrackSynthSessionStore.setState(track, newState)
+            StudioSessionStore.updateGesture(
+                key = synthGestureKey(padIdx, track),
+                kind = StudioEditKind.TRACK_SYNTH,
+                label = "Track ${track + 1} synth",
+            ) { doc ->
+                doc.copy(trackSynthStates = doc.trackSynthStates + (track to newState))
+            }
             applySynthStateToEngine(newState, resetEffects = resetEffects)
         }
     }
+
+    fun commitSynthGesture() {
+        val state = _uiState.value
+        StudioSessionStore.commitGesture(synthGestureKey(state.selectedPadIndex, state.selectedTrack))
+    }
+
+    private fun synthGestureKey(
+        padIndex: Int,
+        trackIndex: Int,
+    ): String = if (padIndex >= 0) "synth:pad:$padIndex" else "synth:track:$trackIndex"
 
     /** Load a specific [PresetEntity] by ID (collision-safe) and apply it to the engine. */
     fun loadPreset(preset: PresetEntity) {

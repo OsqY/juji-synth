@@ -65,6 +65,7 @@ fun SootBipolarDial(
     accentColor: Color = SootTheme.colors.amber,
     enabled: Boolean = true,
     isMidiLearning: Boolean = false,
+    onDragEnd: () -> Unit = {},
 ) {
     val colors = SootTheme.colors
     val safeCenter = if (centerValue.isFinite()) centerValue.coerceIn(0f, 1f) else 0.5f
@@ -92,6 +93,7 @@ fun SootBipolarDial(
     val latestValue by rememberUpdatedState(clampedValue)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestDefault by rememberUpdatedState(safeDefault)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
     Column(
         modifier =
@@ -114,20 +116,46 @@ fun SootBipolarDial(
                             Modifier
                                 .pointerInput(Unit) {
                                     detectTapGestures(
-                                        onDoubleTap = { latestOnValueChange(latestDefault) },
+                                        onDoubleTap = {
+                                            latestOnValueChange(latestDefault)
+                                            latestOnDragEnd()
+                                        },
                                     )
                                 }
                                 .pointerInput(dragSpanPx) {
                                     var dragAccumulator = 0f
-                                    detectVerticalDragGestures(
-                                        onDragStart = { dragAccumulator = latestValue },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            val updated = applyDialDrag(dragAccumulator, dragAmount, dragSpanPx)
-                                            dragAccumulator = updated
-                                            latestOnValueChange(updated)
-                                        },
-                                    )
+                                    var isDragging = false
+                                    try {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                isDragging = true
+                                                dragAccumulator = latestValue
+                                            },
+                                            onDragEnd = {
+                                                if (isDragging) {
+                                                    isDragging = false
+                                                    latestOnDragEnd()
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (isDragging) {
+                                                    isDragging = false
+                                                    latestOnDragEnd()
+                                                }
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                val updated = applyDialDrag(dragAccumulator, dragAmount, dragSpanPx)
+                                                dragAccumulator = updated
+                                                latestOnValueChange(updated)
+                                            },
+                                        )
+                                    } finally {
+                                        if (isDragging) {
+                                            isDragging = false
+                                            latestOnDragEnd()
+                                        }
+                                    }
                                 }
                         } else {
                             Modifier

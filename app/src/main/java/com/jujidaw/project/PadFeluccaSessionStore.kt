@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
  */
 class PadFeluccaManager(
     private val native: FeluccaNative = FeluccaNativeBridge,
+    private val onStateChanged: ((Map<Int, FeluccaTrackState>) -> Unit)? = null,
     private val onBindPadPart: (padIndex: Int, partIndex: Int) -> Unit = { padIndex, partIndex ->
         SynthEngine.setPadFeluccaPart(padIndex, partIndex)
     },
@@ -43,7 +44,7 @@ class PadFeluccaManager(
         outputGain: Float = 1f,
     ): Boolean {
         if (padIndex !in 0 until NUM_PADS) return false
-        return synchronized(lock) {
+        val ok = synchronized(lock) {
             val existing = controllers[padIndex]
             val controller =
                 existing
@@ -73,11 +74,15 @@ class PadFeluccaManager(
             _padStates.update { it + (padIndex to newState) }
             true
         }
+        if (ok) {
+            onStateChanged?.invoke(_padStates.value)
+        }
+        return ok
     }
 
     fun loadPreset(padIndex: Int, presetIndex: Int): Boolean {
         if (padIndex !in 0 until NUM_PADS || presetIndex < 0) return false
-        return synchronized(lock) {
+        val ok = synchronized(lock) {
             val controller = controllers[padIndex] ?: return@synchronized false
             val current = _padStates.value[padIndex] ?: return@synchronized false
             val desc = descriptors().firstOrNull { it.engine == current.engine } ?: return@synchronized false
@@ -92,12 +97,16 @@ class PadFeluccaManager(
             _padStates.update { it + (padIndex to updated) }
             true
         }
+        if (ok) {
+            onStateChanged?.invoke(_padStates.value)
+        }
+        return ok
     }
 
     fun setParam(padIndex: Int, param: FeluccaParam, normalized: Float): Boolean {
         if (padIndex !in 0 until NUM_PADS || !normalized.isFinite()) return false
         val clamped = normalized.coerceIn(0f, 1f)
-        return synchronized(lock) {
+        val ok = synchronized(lock) {
             val controller = controllers[padIndex] ?: return@synchronized false
             if (!controller.setParam(param, clamped)) return@synchronized false
             _padStates.update { states ->
@@ -106,6 +115,10 @@ class PadFeluccaManager(
             }
             true
         }
+        if (ok) {
+            onStateChanged?.invoke(_padStates.value)
+        }
+        return ok
     }
 
     fun setOutputGain(padIndex: Int, gain: Float) {
@@ -129,6 +142,7 @@ class PadFeluccaManager(
             controllers.remove(padIndex)?.close()
             _padStates.update { it - padIndex }
         }
+        onStateChanged?.invoke(_padStates.value)
     }
 
     fun clearBank(bank: Int) {
@@ -143,6 +157,7 @@ class PadFeluccaManager(
                 current.filterKeys { it !in start until (start + 16) }
             }
         }
+        onStateChanged?.invoke(_padStates.value)
     }
 
     fun snapshotStates(): Map<Int, FeluccaTrackState> =
@@ -184,6 +199,7 @@ class PadFeluccaManager(
             }
             _padStates.value = restored
         }
+        onStateChanged?.invoke(_padStates.value)
     }
 
     fun clear() {
@@ -195,6 +211,49 @@ class PadFeluccaManager(
             controllers.clear()
             _padStates.value = emptyMap()
         }
+        onStateChanged?.invoke(emptyMap())
+    }
+
+    /**
+     * Silently synchronize native pad Felucca controllers from a [StudioSessionDocument] transition
+     * without re-emitting [onStateChanged].
+     */
+    fun syncFromDocument(
+        prevStates: Map<Int, FeluccaTrackState>,
+        nextStates: Map<Int, FeluccaTrackState>,
+        pads: List<PadSettings>,
+    ) {
+        synchronized(lock) {
+            for (padIndex in 0 until NUM_PADS) {
+                val prev = prevStates[padIndex]
+                val next = nextStates[padIndex]
+                if (prev == next) continue
+                if (next == null) {
+                    onBindPadPart(padIndex, -1)
+                    controllers.remove(padIndex)?.close()
+                } else {
+                    val controller = controllers[padIndex]
+                        ?: FeluccaController.acquireDetached(outputTrack = PAD_MIXER_TRACK, native = native)
+                    if (controller != null) {
+                        controller.selectEngine(next.engine)
+                        if (next.presetIndex >= 0) {
+                            controller.loadPreset(next.presetIndex)
+                        }
+                        for ((paramId, value) in next.params) {
+                            val param = FeluccaParam.fromNativeId(paramId) ?: continue
+                            if (value.isFinite()) {
+                                controller.setParam(param, value.coerceIn(0f, 1f))
+                            }
+                        }
+                        val gain = pads.getOrNull(padIndex)?.params?.volume ?: 1f
+                        controller.setOutputGain(gain.coerceIn(0f, 1f))
+                        controllers[padIndex] = controller
+                        onBindPadPart(padIndex, controller.partIndex)
+                    }
+                }
+            }
+            _padStates.value = nextStates.filterKeys { it in 0 until NUM_PADS }
+        }
     }
 
     companion object {
@@ -205,9 +264,13 @@ class PadFeluccaManager(
 
 /** Process-wide Felucca session store for synth-mode pads (`0..31`). */
 object PadFeluccaSessionStore {
-    private val manager = PadFeluccaManager()
+    private val manager = PadFeluccaManager(
+        onStateChanged = { states ->
+            StudioSessionStore.mutateSilent { it.copy(padFeluccaStates = states) }
+        },
+    )
 
-    val padStates: StateFlow<Map<Int, FeluccaTrackState>> get() = manager.padStates
+    val padStates: StateFlow<Map<Int, FeluccaTrackState>> get() = StudioSessionStore.padFeluccaStates
 
     fun descriptors(): List<FeluccaEngineDescriptor> = manager.descriptors()
     fun hasFelucca(padIndex: Int): Boolean = manager.hasFelucca(padIndex)
@@ -230,5 +293,10 @@ object PadFeluccaSessionStore {
     fun snapshotStates(): Map<Int, FeluccaTrackState> = manager.snapshotStates()
     fun restore(states: Map<Int, FeluccaTrackState>, padSettings: List<PadSettings> = emptyList()) =
         manager.restore(states, padSettings)
+    fun syncFromDocument(
+        prevStates: Map<Int, FeluccaTrackState>,
+        nextStates: Map<Int, FeluccaTrackState>,
+        pads: List<PadSettings>,
+    ) = manager.syncFromDocument(prevStates, nextStates, pads)
     fun clear() = manager.clear()
 }
