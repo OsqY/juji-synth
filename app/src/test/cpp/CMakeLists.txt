@@ -396,3 +396,98 @@ if(FELUCCA_SANITIZE)
     target_link_options(transport_scheduler_test PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME transport_scheduler COMMAND transport_scheduler_test)
+
+add_library(audio_engine_host STATIC
+    ../../main/cpp/AudioEngine.cpp
+    ../../main/cpp/Transport.cpp
+    ../../main/cpp/EventQueue.cpp
+    ../../main/cpp/AudioRecorder.cpp
+    ../../main/cpp/TimeStretchWorker.cpp
+    ../../main/cpp/SamplerInstrument.cpp
+    ../../main/cpp/SamplerVoice.cpp
+    ../../main/cpp/SynthInstrument.cpp
+    ../../main/cpp/SynthVoice.cpp
+    ../../main/cpp/Oscillator.cpp
+    ../../main/cpp/Filter.cpp
+    ../../main/cpp/Envelope.cpp
+    ../../main/cpp/LFO.cpp
+    ../../main/cpp/Reverb.cpp
+    ../../main/cpp/Delay.cpp
+    ../../main/cpp/Distortion.cpp
+    ../../main/cpp/Chorus.cpp
+    ../../main/cpp/ModulationMatrix.cpp
+    ../../main/cpp/Sequencer.cpp
+    ../../main/cpp/MixerChannel.cpp
+    ../../main/cpp/Bus.cpp
+    ../../main/cpp/MasterBus.cpp
+    ../../main/cpp/AudioClipPlayer.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+    ../../main/cpp/midi/MidiStreamParser.cpp
+    ../../main/cpp/midi/NativeMidiRouter.cpp
+    ../../main/cpp/midi/NativeMidiInput.cpp
+    ../../main/cpp/felucca/FeluccaSynthHost.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
+    ../../main/cpp/jiant/JiantModuleHost.cpp
+    ../../main/cpp/fimba/FimbaModuleHost.cpp
+    ../../main/cpp/x0x/X0xModuleHost.cpp
+    ../../main/cpp/hortator/HortatorModuleHost.cpp
+    ../../main/cpp/dxsloop/DxsloopModuleHost.cpp
+    ../../main/cpp/amb/AmbModuleHost.cpp
+    ../../main/cpp/fmini/FminiModuleHost.cpp
+    ../../main/cpp/coralflower/CoralflowerModuleHost.cpp
+    ../../main/cpp/zp12/Zp12ModuleHost.cpp
+)
+target_include_directories(audio_engine_host PUBLIC
+    ${CMAKE_CURRENT_LIST_DIR}/host_stubs
+    ../../main/cpp
+    ../../main/cpp/felucca
+    ../../main/cpp/fm1
+    ../../main/cpp/jiant
+    ../../main/cpp/fimba
+    ../../main/cpp/x0x
+    ../../main/cpp/hortator
+    ../../main/cpp/dxsloop
+    ../../main/cpp/amb
+    ../../main/cpp/fmini
+    ../../main/cpp/coralflower
+    ../../main/cpp/zp12
+)
+target_link_libraries(audio_engine_host PUBLIC
+    soundtouch_host
+    felucca_44100 felucca_48000 felucca_96000
+    jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core
+    Threads::Threads
+)
+set_target_properties(audio_engine_host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(audio_engine_host PRIVATE -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(audio_engine_host PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+endif()
+
+add_executable(realtime_safety_test
+    RealtimeSafetyTest.cpp
+    RealtimeAllocGuard.cpp
+)
+target_link_libraries(realtime_safety_test PRIVATE audio_engine_host)
+set_target_properties(realtime_safety_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(realtime_safety_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(realtime_safety_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(realtime_safety_test PRIVATE -fsanitize=address,undefined)
+else()
+    target_link_options(realtime_safety_test PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+endif()
+add_test(NAME realtime_safety COMMAND realtime_safety_test)
+
+add_executable(golden_master_render_test
+    GoldenMasterRenderTest.cpp
+)
+target_link_libraries(golden_master_render_test PRIVATE audio_engine_host)
+set_target_properties(golden_master_render_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(golden_master_render_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(golden_master_render_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(golden_master_render_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME golden_master_render COMMAND golden_master_render_test)
