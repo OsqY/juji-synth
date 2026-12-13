@@ -782,7 +782,10 @@ private fun CreateWorkspaceHost(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
+                            .padding(
+                                horizontal = Spacing.sm,
+                                vertical = if (wideHeader) Spacing.xs else Spacing.sm,
+                            ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 ) {

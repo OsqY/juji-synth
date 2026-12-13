@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -382,7 +383,12 @@ fun Fm1GrooveboxView(
     var uiHeldButtons by remember(config.moduleId) { mutableIntStateOf(0) }
     val combinedHeldButtons = uiHeldButtons or (midiHeldButtonMasks[config.moduleId] ?: 0)
     var uiHeldKeys by remember(config.moduleId) { mutableIntStateOf(0) }
-    var keysExpanded by rememberSaveable(config.moduleId) { mutableStateOf(true) }
+    var keysExpandedPortrait by rememberSaveable(config.moduleId) {
+        mutableStateOf(defaultFm1KeysExpanded(isLandscapeRail = false))
+    }
+    var keysExpandedLandscape by rememberSaveable(config.moduleId) {
+        mutableStateOf(defaultFm1KeysExpanded(isLandscapeRail = true))
+    }
     var pinOledTop by rememberSaveable(config.moduleId) { mutableStateOf(false) }
     var deckTab by rememberSaveable(config.moduleId) { mutableIntStateOf(0) } // 0 = ENCODERS, 1 = PANEL
 
@@ -769,138 +775,345 @@ fun Fm1GrooveboxView(
                     },
                 )
             } else {
-                val wideRack = maxWidth >= 620.dp
+                val landscapeRack = useFm1LandscapeRail(maxWidth.value.toInt(), maxHeight.value.toInt())
                 val oledSide = if (maxWidth < 380.dp) 216.dp else 240.dp
-                val pinnedPortraitOled = !wideRack && pinOledTop
-
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (pinnedPortraitOled) {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.soot1)
-                                    .border(BorderHairline, colors.hairline)
-                                    .padding(Spacing.xs),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        ) {
-                            Fm1OledFrame(
-                                config = config,
-                                bitmap = oledBitmap,
-                                frameTickState = frameTickState,
-                                oledSide = 180.dp,
-                                showPinButton = true,
-                                pinned = true,
-                                onTogglePin = { pinOledTop = false },
-                            )
+                val pinnedPortraitOled = !landscapeRack && pinOledTop
+                val resampleLabel =
+                    when {
+                        isSavingResample -> "SAVING"
+                        isResampling -> {
+                            val pct =
+                                if (resampleTarget > 0) {
+                                    ((resampleProgress * 100L) / resampleTarget).coerceIn(0, 100)
+                                } else {
+                                    0
+                                }
+                            "STOP $pct%"
                         }
+                        else -> "RESAMPLE"
                     }
+                val toggleClockSync: () -> Unit = {
+                    val next = !clockSyncEnabled
+                    if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
+                        clockSyncEnabled = next
+                    } else {
+                        Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val triggerResample: () -> Unit = {
+                    val activeDest = pendingDestination
+                    if (isResampling && activeDest != null) {
+                        launchFinalizeResample(activeDest, resampleProgress)
+                    } else {
+                        showResampleDialog = true
+                    }
+                }
 
+                val hardwareDeck: @Composable () -> Unit = {
                     Column(
                         modifier =
                             Modifier
-                                .weight(1f)
                                 .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
+                                .clip(ControlShape)
+                                .background(colors.soot1)
+                                .border(BorderHairline, colors.hairline, ControlShape)
                                 .padding(Spacing.sm),
                         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
                     ) {
-                        Fm1DawBridgeBar(
-                            config = config,
-                            trackIndex = trackIndex,
-                            assignedChannel = safeChannel,
-                            backendIsChannelOccupied = { ch ->
-                                backend?.isChannelOccupied(ch, excludingTrackIndex = trackIndex) ?: false
-                            },
-                            telemetry = telemetry,
-                            clockSyncEnabled = clockSyncEnabled,
-                            isResampling = isResampling,
-                            isSavingResample = isSavingResample,
-                            resampleProgress = resampleProgress,
-                            resampleTarget = resampleTarget,
-                            showChannelStrip = showChannelStrip,
-                            onAssignChannel = onAssignChannel,
-                            onToggleClockSync = {
-                                val next = !clockSyncEnabled
-                                if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
-                                    clockSyncEnabled = next
-                                } else {
-                                    Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onOpenGene = { showGeneDialog = true },
-                            onCustomAction = onCustomAction,
-                            onResampleClick = {
-                                val activeDest = pendingDestination
-                                if (isResampling && activeDest != null) {
-                                    launchFinalizeResample(activeDest, resampleProgress)
-                                } else {
-                                    showResampleDialog = true
-                                }
-                            },
-                        )
-
-                        if (effectiveLearnMode) {
-                            Fm1MidiLearnBanner(
-                                config = config,
-                                armedLearnTarget = armedLearnTarget,
-                                armedMappedBadge = armedMappedBadge,
-                                armedButtonPulseMode = armedMapping?.pulseOnAnyCcEdge ?: false,
-                                canTogglePulse = canTogglePulseOnArmed,
-                                mappedCount = bankMappings.size,
-                                lastIncomingMidi = lastIncomingMidi,
-                                onTogglePulse = {
-                                    val btn = armedLearnTarget as? MidiTarget.Fm1ButtonTarget
-                                    if (btn != null) resolvedRouter?.toggleButtonPulseMode(btn)
-                                },
-                                onUnmapArmed = {
-                                    armedLearnTarget?.let { target ->
-                                        resolvedRouter?.removeMappingForTarget(target)
-                                        resolvedRouter?.stopLearn()
-                                        localArmedTarget = null
-                                    }
-                                },
-                                onClearBank = {
-                                    resolvedRouter?.clearBankMappings(config.moduleId)
-                                    resolvedRouter?.stopLearn()
-                                    localArmedTarget = null
-                                },
-                            )
-                        }
-
-                        if (wideRack) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Fm1OledDisplay(
-                                    config = config,
-                                    bitmap = oledBitmap,
-                                    frameTickState = frameTickState,
-                                    size = oledSide,
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(ControlShape)
+                                    .background(colors.soot0)
+                                    .border(BorderHairline, colors.hairline, ControlShape),
+                        ) {
+                            listOf(
+                                0 to "ENCODERS",
+                                1 to "PANEL",
+                            ).forEach { (tabIdx, label) ->
+                                val selected = deckTab == tabIdx
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = TouchTargetMin)
+                                            .background(if (selected) colors.soot2 else colors.soot0)
+                                            .then(
+                                                if (selected) {
+                                                    Modifier.border(BorderHairline, colors.amber, ControlShape)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clickable(role = Role.Tab) { deckTab = tabIdx }
+                                            .testTag(
+                                                if (tabIdx == 0) "$tagPrefix-tab-encoders" else "$tagPrefix-tab-panel",
+                                            ),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Fm1EncoderRack(
-                                        config = config,
-                                        midiLearnMode = effectiveLearnMode,
-                                        armedLearnRole = armedLearnRole,
-                                        encoderBadgeByRole = encoderBadgeByRole,
-                                        encoderAngles = encoderAngles,
-                                        onTurnEncoder = { role, steps ->
-                                            Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
-                                        },
-                                        onSelectLearnEncoder = { spec ->
-                                            armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))
-                                        },
+                                    Text(
+                                        text = label,
+                                        style = LabelSmall,
+                                        color = if (selected) colors.amber else colors.textSecondary,
                                     )
                                 }
                             }
+                        }
+
+                        if (deckTab == 0) {
+                            Fm1EncoderRack(
+                                config = config,
+                                midiLearnMode = effectiveLearnMode,
+                                armedLearnRole = armedLearnRole,
+                                encoderBadgeByRole = encoderBadgeByRole,
+                                encoderAngles = encoderAngles,
+                                onTurnEncoder = { role, steps ->
+                                    Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                },
+                                onSelectLearnEncoder = { spec ->
+                                    armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))
+                                },
+                            )
                         } else {
+                            Fm1PanelButtonGrid(
+                                config = config,
+                                ledButtons = telemetry.ledButtons,
+                                heldButtons = combinedHeldButtons,
+                                playing = telemetry.playing,
+                                midiLearnMode = effectiveLearnMode,
+                                armedLearnBit = armedLearnBit,
+                                buttonBadgeByBit = buttonBadgeByBit,
+                                pulseScope = uiScope,
+                                onPressChange = updateButtonMask,
+                                onSelectLearnButton = { spec ->
+                                    armLearnTarget(MidiTarget.Fm1ButtonTarget(config.moduleId, spec.bit))
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (landscapeRack) {
+                    val landscapeOledSide = computeFm1LandscapeOledDp(maxHeight.value.toInt()).dp
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .padding(Spacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        Column(
+                            modifier = Modifier.width(landscapeOledSide),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        ) {
+                            Fm1OledDisplay(
+                                config = config,
+                                bitmap = oledBitmap,
+                                frameTickState = frameTickState,
+                                size = landscapeOledSide,
+                            )
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .width(landscapeOledSide)
+                                        .height(TouchTargetMin),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Fm1BridgeActionButton(
+                                    label = if (clockSyncEnabled) "SYNC ON" else "SYNC",
+                                    active = clockSyncEnabled,
+                                    activeFill = colors.amberSubtle,
+                                    activeBorder = colors.amber,
+                                    activeText = colors.amber,
+                                    enabled = config.supportsClockSync,
+                                    testTag = "$tagPrefix-clock-sync-toggle",
+                                    onClick = toggleClockSync,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Fm1BridgeActionButton(
+                                    label = if (isResampling) resampleLabel else "REC",
+                                    active = config.supportsResample,
+                                    activeFill = if (isResampling) colors.stateRecord.copy(alpha = 0.18f) else colors.soot1,
+                                    activeBorder = if (isResampling) colors.stateRecord else colors.signalTeal,
+                                    activeText = if (isResampling) colors.stateRecord else colors.signalTeal,
+                                    enabled = config.supportsResample && !isSavingResample,
+                                    testTag = if (isResampling) "$tagPrefix-resample-stop" else "$tagPrefix-resample-button",
+                                    onClick = triggerResample,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Fm1BridgeActionButton(
+                                    label = "FULL",
+                                    active = false,
+                                    activeFill = colors.amberSubtle,
+                                    activeBorder = colors.amber,
+                                    activeText = colors.amber,
+                                    testTag = "$tagPrefix-fullscreen-toggle",
+                                    onClick = { setFullscreen(true) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (config.supportsGene) {
+                                    Fm1BridgeActionButton(
+                                        label = "GENE",
+                                        active = false,
+                                        activeFill = colors.amberSubtle,
+                                        activeBorder = colors.amber,
+                                        activeText = colors.amber,
+                                        testTag = "$tagPrefix-gene-button",
+                                        onClick = { showGeneDialog = true },
+                                    )
+                                } else if (config.customActionLabel != null && onCustomAction != null) {
+                                    Fm1BridgeActionButton(
+                                        label = config.customActionLabel,
+                                        active = false,
+                                        activeFill = colors.amberSubtle,
+                                        activeBorder = colors.amber,
+                                        activeText = colors.amber,
+                                        testTag = "$tagPrefix-custom-action",
+                                        onClick = onCustomAction,
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        ) {
+                            if (effectiveLearnMode) {
+                                Fm1MidiLearnBanner(
+                                    config = config,
+                                    armedLearnTarget = armedLearnTarget,
+                                    armedMappedBadge = armedMappedBadge,
+                                    armedButtonPulseMode = armedMapping?.pulseOnAnyCcEdge ?: false,
+                                    canTogglePulse = canTogglePulseOnArmed,
+                                    mappedCount = bankMappings.size,
+                                    lastIncomingMidi = lastIncomingMidi,
+                                    onTogglePulse = {
+                                        val btn = armedLearnTarget as? MidiTarget.Fm1ButtonTarget
+                                        if (btn != null) resolvedRouter?.toggleButtonPulseMode(btn)
+                                    },
+                                    onUnmapArmed = {
+                                        armedLearnTarget?.let { target ->
+                                            resolvedRouter?.removeMappingForTarget(target)
+                                            resolvedRouter?.stopLearn()
+                                            localArmedTarget = null
+                                        }
+                                    },
+                                    onClearBank = {
+                                        resolvedRouter?.clearBankMappings(config.moduleId)
+                                        resolvedRouter?.stopLearn()
+                                        localArmedTarget = null
+                                    },
+                                )
+                            }
+
+                            hardwareDeck()
+
+                            Fm1MiniKeyboard(
+                                config = config,
+                                expanded = keysExpandedLandscape,
+                                onToggleExpanded = {
+                                    if (keysExpandedLandscape) {
+                                        resetKeys()
+                                    }
+                                    keysExpandedLandscape = !keysExpandedLandscape
+                                },
+                                ledKeys = telemetry.ledKeys,
+                                heldKeys = uiHeldKeys,
+                                pulseScope = uiScope,
+                                onKeyPressChange = updateKeyMask,
+                            )
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (pinnedPortraitOled) {
+                            Column(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.soot1)
+                                        .border(BorderHairline, colors.hairline)
+                                        .padding(Spacing.xs),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            ) {
+                                Fm1OledFrame(
+                                    config = config,
+                                    bitmap = oledBitmap,
+                                    frameTickState = frameTickState,
+                                    oledSide = 180.dp,
+                                    showPinButton = true,
+                                    pinned = true,
+                                    onTogglePin = { pinOledTop = false },
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(Spacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            Fm1DawBridgeBar(
+                                config = config,
+                                trackIndex = trackIndex,
+                                assignedChannel = safeChannel,
+                                backendIsChannelOccupied = { ch ->
+                                    backend?.isChannelOccupied(ch, excludingTrackIndex = trackIndex) ?: false
+                                },
+                                telemetry = telemetry,
+                                clockSyncEnabled = clockSyncEnabled,
+                                isResampling = isResampling,
+                                isSavingResample = isSavingResample,
+                                resampleProgress = resampleProgress,
+                                resampleTarget = resampleTarget,
+                                showChannelStrip = showChannelStrip,
+                                onAssignChannel = onAssignChannel,
+                                onToggleClockSync = toggleClockSync,
+                                onOpenGene = { showGeneDialog = true },
+                                onCustomAction = onCustomAction,
+                                onResampleClick = triggerResample,
+                            )
+
+                            if (effectiveLearnMode) {
+                                Fm1MidiLearnBanner(
+                                    config = config,
+                                    armedLearnTarget = armedLearnTarget,
+                                    armedMappedBadge = armedMappedBadge,
+                                    armedButtonPulseMode = armedMapping?.pulseOnAnyCcEdge ?: false,
+                                    canTogglePulse = canTogglePulseOnArmed,
+                                    mappedCount = bankMappings.size,
+                                    lastIncomingMidi = lastIncomingMidi,
+                                    onTogglePulse = {
+                                        val btn = armedLearnTarget as? MidiTarget.Fm1ButtonTarget
+                                        if (btn != null) resolvedRouter?.toggleButtonPulseMode(btn)
+                                    },
+                                    onUnmapArmed = {
+                                        armedLearnTarget?.let { target ->
+                                            resolvedRouter?.removeMappingForTarget(target)
+                                            resolvedRouter?.stopLearn()
+                                            localArmedTarget = null
+                                        }
+                                    },
+                                    onClearBank = {
+                                        resolvedRouter?.clearBankMappings(config.moduleId)
+                                        resolvedRouter?.stopLearn()
+                                        localArmedTarget = null
+                                    },
+                                )
+                            }
+
                             val heroOledSide = if (oledSide < 220.dp) 204.dp else 220.dp
                             if (!pinnedPortraitOled) {
                                 Row(
@@ -921,44 +1134,16 @@ fun Fm1GrooveboxView(
                                             ledColor = colors.amber,
                                             enabled = config.supportsClockSync,
                                             testTag = "$tagPrefix-clock-sync-toggle",
-                                            onClick = {
-                                                val next = !clockSyncEnabled
-                                                if (Fm1NativeBridge.setClockSync(config.moduleId, next) || !SynthEngine.isLoaded) {
-                                                    clockSyncEnabled = next
-                                                } else {
-                                                    Toast.makeText(context, "${config.shortName} core not booted", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
+                                            onClick = toggleClockSync,
                                             modifier = Modifier.weight(1f).fillMaxWidth(),
                                         )
-                                        val resampleLabel =
-                                            when {
-                                                isSavingResample -> "SAVING"
-                                                isResampling -> {
-                                                    val pct =
-                                                        if (resampleTarget > 0) {
-                                                            ((resampleProgress * 100L) / resampleTarget).coerceIn(0, 100)
-                                                        } else {
-                                                            0
-                                                        }
-                                                    "STOP $pct%"
-                                                }
-                                                else -> "RESAMPLE"
-                                            }
                                         Fm1SideRailPad(
                                             label = resampleLabel,
                                             ledActive = config.supportsResample,
                                             ledColor = if (isResampling) colors.stateRecord else colors.signalTeal,
                                             enabled = config.supportsResample && !isSavingResample,
                                             testTag = if (isResampling) "$tagPrefix-resample-stop" else "$tagPrefix-resample-button",
-                                            onClick = {
-                                                val activeDest = pendingDestination
-                                                if (isResampling && activeDest != null) {
-                                                    launchFinalizeResample(activeDest, resampleProgress)
-                                                } else {
-                                                    showResampleDialog = true
-                                                }
-                                            },
+                                            onClick = triggerResample,
                                             modifier = Modifier.weight(1f).fillMaxWidth(),
                                         )
                                     }
@@ -998,106 +1183,24 @@ fun Fm1GrooveboxView(
                                     }
                                 }
                             }
-                        }
 
-                        // Unified Tabbed ENCODERS | PANEL Hardware Deck
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(ControlShape)
-                                    .background(colors.soot1)
-                                    .border(BorderHairline, colors.hairline, ControlShape)
-                                    .padding(Spacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                        ) {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(ControlShape)
-                                        .background(colors.soot0)
-                                        .border(BorderHairline, colors.hairline, ControlShape),
-                            ) {
-                                listOf(
-                                    0 to "ENCODERS",
-                                    1 to "PANEL",
-                                ).forEach { (tabIdx, label) ->
-                                    val selected = deckTab == tabIdx
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = TouchTargetMin)
-                                                .background(if (selected) colors.soot2 else colors.soot0)
-                                                .then(
-                                                    if (selected) {
-                                                        Modifier.border(BorderHairline, colors.amber, ControlShape)
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                )
-                                                .clickable(role = Role.Tab) { deckTab = tabIdx }
-                                                .testTag(
-                                                    if (tabIdx == 0) "$tagPrefix-tab-encoders" else "$tagPrefix-tab-panel",
-                                                ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = LabelSmall,
-                                            color = if (selected) colors.amber else colors.textSecondary,
-                                        )
+                            hardwareDeck()
+
+                            Fm1MiniKeyboard(
+                                config = config,
+                                expanded = keysExpandedPortrait,
+                                onToggleExpanded = {
+                                    if (keysExpandedPortrait) {
+                                        resetKeys()
                                     }
-                                }
-                            }
-
-                            if (deckTab == 0) {
-                                Fm1EncoderRack(
-                                    config = config,
-                                    midiLearnMode = effectiveLearnMode,
-                                    armedLearnRole = armedLearnRole,
-                                    encoderBadgeByRole = encoderBadgeByRole,
-                                    encoderAngles = encoderAngles,
-                                    onTurnEncoder = { role, steps ->
-                                        Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
-                                    },
-                                    onSelectLearnEncoder = { spec ->
-                                        armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))
-                                    },
-                                )
-                            } else {
-                                Fm1PanelButtonGrid(
-                                    config = config,
-                                    ledButtons = telemetry.ledButtons,
-                                    heldButtons = combinedHeldButtons,
-                                    playing = telemetry.playing,
-                                    midiLearnMode = effectiveLearnMode,
-                                    armedLearnBit = armedLearnBit,
-                                    buttonBadgeByBit = buttonBadgeByBit,
-                                    pulseScope = uiScope,
-                                    onPressChange = updateButtonMask,
-                                    onSelectLearnButton = { spec ->
-                                        armLearnTarget(MidiTarget.Fm1ButtonTarget(config.moduleId, spec.bit))
-                                    },
-                                )
-                            }
+                                    keysExpandedPortrait = !keysExpandedPortrait
+                                },
+                                ledKeys = telemetry.ledKeys,
+                                heldKeys = uiHeldKeys,
+                                pulseScope = uiScope,
+                                onKeyPressChange = updateKeyMask,
+                            )
                         }
-
-                        Fm1MiniKeyboard(
-                            config = config,
-                            expanded = keysExpanded,
-                            onToggleExpanded = {
-                                if (keysExpanded) {
-                                    resetKeys()
-                                }
-                                keysExpanded = !keysExpanded
-                            },
-                            ledKeys = telemetry.ledKeys,
-                            heldKeys = uiHeldKeys,
-                            pulseScope = uiScope,
-                            onKeyPressChange = updateKeyMask,
-                        )
                     }
                 }
             }

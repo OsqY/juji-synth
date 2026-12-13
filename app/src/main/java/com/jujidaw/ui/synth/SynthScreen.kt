@@ -7,9 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -37,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -75,6 +80,8 @@ import com.jujidaw.ui.create.buildModuleCatalogue
 import com.jujidaw.ui.felucca.FeluccaDeviceStore
 import com.jujidaw.ui.felucca.FeluccaDeviceView
 import com.jujidaw.ui.fm1.Fm1GrooveboxView
+import com.jujidaw.ui.fm1.Fm1LandscapeControlRail
+import com.jujidaw.ui.fm1.useFm1LandscapeRail
 import com.jujidaw.ui.jiant.JiantSurfaceMode
 import com.jujidaw.ui.modules.ModuleDeviceView
 import com.jujidaw.ui.pads.PadParamIds
@@ -328,186 +335,263 @@ fun SynthScreen(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .background(colors.soot1)
-                            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            .background(colors.soot1),
                 ) {
-                    SynthToolbar(
-                        selectedTrack = uiState.selectedTrack,
-                        selectedPadIndex = uiState.selectedPadIndex,
-                        learnMode = learnMode,
-                        targetsVisible = showTargetPicker,
-                        saveEnabled = isSubtractive,
-                        onToggleTargets = { showTargetPicker = !showTargetPicker },
-                        onToggleMidiLearn = {
-                            when {
-                                isFelucca -> {
-                                    if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                        viewModel.clearMidiLearn()
-                                    }
-                                    moduleLearnMode = false
-                                    feluccaLearnMode =
-                                        if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
+                    val onSelectSourceHandler: (TrackSoundSource) -> Unit = { nextSource ->
+                        val sameKind =
+                            (nextSource is TrackSoundSource.Subtractive && activeSource is TrackSoundSource.Subtractive) ||
+                                (nextSource is TrackSoundSource.Felucca && activeSource is TrackSoundSource.Felucca) ||
+                                (nextSource is TrackSoundSource.FirmwareModule &&
+                                    activeSource is TrackSoundSource.FirmwareModule &&
+                                    nextSource.moduleId == activeSource.moduleId)
+                        if (!sameKind) {
+                            viewModel.releaseAllPreviewNotes()
+                            val acquired =
+                                TrackInstrumentRegistry.setTrackSource(
+                                    uiState.selectedTrack,
+                                    nextSource,
+                                )
+                            if (acquired) {
+                                if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                    viewModel.clearMidiLearn()
                                 }
-                                isModule -> {
-                                    if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                        viewModel.clearMidiLearn()
-                                    }
-                                    feluccaLearnMode = false
-                                    moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
-                                    if (moduleLearnMode) {
-                                        viewModel.releaseAllPreviewNotes()
-                                        miniKeysExpanded = false
-                                    }
-                                }
-                                else -> {
-                                    feluccaLearnMode = false
-                                    moduleLearnMode = false
-                                    viewModel.toggleMidiLearn()
-                                }
-                            }
-                        },
-                    onShowPresets = {
-                        if (onOpenSoundCatalogue != null) {
-                            onOpenSoundCatalogue()
-                        } else {
-                            viewModel.showPresetBrowser(true)
-                        }
-                    },
-                    onShowSave = {
-                        if (isSubtractive) {
-                            viewModel.showSaveDialog(true)
-                        }
-                    },
-                    onPanic = {
-                        SynthEngine.panic()
-                        for (track in 0 until 16) {
-                            FeluccaTrackSessionStore.allNotesOff(track, hard = true)
-                        }
-                        TrackInstrumentRegistry.panicAll()
-                        Toast.makeText(context, "Panic! All sound stopped", Toast.LENGTH_SHORT).show()
-                    },
-                )
-
-                if (showTargetPicker) {
-                    SynthTargetPicker(
-                        selectedTrack = uiState.selectedTrack,
-                        selectedPadIndex = uiState.selectedPadIndex,
-                        onSelectTrack = viewModel::selectTrack,
-                        onSelectGlobal = { viewModel.selectTrack(uiState.selectedTrack) },
-                        onSelectPad = viewModel::selectPad,
-                    )
-                }
-
-    Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (isTrackTarget) {
-                            ShapeInstrumentSwitcher(
-                                activeSource = activeSource,
-                                selectedTrack = uiState.selectedTrack,
-                                modules = registeredModules,
-                                onModuleUnavailable = { modName ->
-                                    Toast.makeText(
-                                        context,
-                                        "No free channels on $modName",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                onSelectSource = { nextSource ->
-                                    val sameKind =
-                                        (nextSource is TrackSoundSource.Subtractive && activeSource is TrackSoundSource.Subtractive) ||
-                                            (nextSource is TrackSoundSource.Felucca && activeSource is TrackSoundSource.Felucca) ||
-                                            (nextSource is TrackSoundSource.FirmwareModule &&
-                                                activeSource is TrackSoundSource.FirmwareModule &&
-                                                nextSource.moduleId == activeSource.moduleId)
-                                    if (sameKind) return@ShapeInstrumentSwitcher
-                                    viewModel.releaseAllPreviewNotes()
-                                    val acquired =
-                                        TrackInstrumentRegistry.setTrackSource(
-                                            uiState.selectedTrack,
-                                            nextSource,
-                                        )
-                                    if (acquired) {
-                                        if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
-                                            viewModel.clearMidiLearn()
+                                feluccaLearnMode = false
+                                moduleLearnMode = false
+                                ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
+                            } else {
+                                val message =
+                                    when (nextSource) {
+                                        is TrackSoundSource.Felucca -> "All 8 Felucca slots in use"
+                                        is TrackSoundSource.FirmwareModule -> {
+                                            val modName =
+                                                TrackInstrumentRegistry
+                                                    .moduleBackend(nextSource.moduleId)
+                                                    ?.displayName ?: nextSource.moduleId
+                                            "No free channels on $modName"
                                         }
-                                        feluccaLearnMode = false
-                                        moduleLearnMode = false
-                                        ActiveTrackStore.selectTrack(uiState.selectedTrack, focusTrack = true)
-                                    } else {
-                                        val message =
-                                            when (nextSource) {
-                                                is TrackSoundSource.Felucca -> "All 8 Felucca slots in use"
-                                                is TrackSoundSource.FirmwareModule -> {
-                                                    val modName =
-                                                        TrackInstrumentRegistry
-                                                            .moduleBackend(nextSource.moduleId)
-                                                            ?.displayName ?: nextSource.moduleId
-                                                    "No free channels on $modName"
-                                                }
-                                                is TrackSoundSource.Subtractive -> "Unable to switch track source"
-                                            }
-                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        is TrackSoundSource.Subtractive -> "Unable to switch track source"
                                     }
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    BoxWithConstraints(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.xs, vertical = Spacing.xs)
+                                .testTag("synth-toolbar"),
+                    ) {
+                        val wideToolbar = maxWidth >= 600.dp
+                        val targetChipText =
+                            if (uiState.selectedPadIndex < 0) {
+                                "T${(uiState.selectedTrack + 1).toString().padStart(2, '0')}"
+                            } else {
+                                "${if (uiState.selectedPadIndex < 16) "A" else "B"}${uiState.selectedPadIndex % 16 + 1}"
+                            }
+                        val utilityCluster: @Composable () -> Unit = {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .height(TouchTargetMin)
+                                        .clip(SynthControlShape)
+                                        .background(if (showTargetPicker) colors.amberSubtle else colors.soot0)
+                                        .border(
+                                            BorderHairline,
+                                            if (showTargetPicker) colors.amber else colors.hairline,
+                                            SynthControlShape,
+                                        )
+                                        .clickable { showTargetPicker = !showTargetPicker }
+                                        .semantics {
+                                            contentDescription = "Change synth target"
+                                            stateDescription = if (showTargetPicker) "Expanded" else "Collapsed"
+                                        }
+                                        .padding(horizontal = Spacing.sm)
+                                        .testTag("synth-target-toggle"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = targetChipText,
+                                    color = if (showTargetPicker) colors.amber else colors.textPrimary,
+                                    style = LabelSmall,
+                                    maxLines = 1,
+                                )
+                            }
+                            ShapePreviewToolbarControls(
+                                miniKeysExpanded = miniKeysExpanded,
+                                onToggleMiniKeys = {
+                                    if (miniKeysExpanded) {
+                                        viewModel.releaseAllPreviewNotes()
+                                    }
+                                    miniKeysExpanded = !miniKeysExpanded
+                                },
+                                onNoteOn = { note, vel ->
+                                    viewModel.previewNoteOn(note, vel, channelOverride = resolveFm1PreviewChannel())
+                                },
+                                onNoteOff = { note ->
+                                    viewModel.previewNoteOff(note, channelOverride = resolveFm1PreviewChannel())
                                 },
                             )
-                        } else {
-                            ShapePadTargetBanner(
-                                targetLabel = targetLabel,
-                                trackIndex = uiState.selectedTrack,
-                                onBackToTrack = { viewModel.selectTrack(uiState.selectedTrack) },
+                            SynthToolbarAction(
+                                label = "MIDI",
+                                description = "MIDI learn",
+                                onClick = {
+                                    when {
+                                        isFelucca -> {
+                                            if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                                viewModel.clearMidiLearn()
+                                            }
+                                            moduleLearnMode = false
+                                            feluccaLearnMode =
+                                                if (feluccaSupportsMidiLearn) !feluccaLearnMode else false
+                                        }
+                                        isModule -> {
+                                            if (uiState.midiLearnState.mode != MidiLearnMode.IDLE) {
+                                                viewModel.clearMidiLearn()
+                                            }
+                                            feluccaLearnMode = false
+                                            moduleLearnMode = if (isTrackTarget) !moduleLearnMode else false
+                                            if (moduleLearnMode) {
+                                                viewModel.releaseAllPreviewNotes()
+                                                miniKeysExpanded = false
+                                            }
+                                        }
+                                        else -> {
+                                            feluccaLearnMode = false
+                                            moduleLearnMode = false
+                                            viewModel.toggleMidiLearn()
+                                        }
+                                    }
+                                },
+                                tag = "synth-midi",
+                                active = learnMode,
+                            )
+                            SynthToolbarAction(
+                                label = "CAT",
+                                description = "Open preset library",
+                                onClick = {
+                                    if (onOpenSoundCatalogue != null) {
+                                        onOpenSoundCatalogue()
+                                    } else {
+                                        viewModel.showPresetBrowser(true)
+                                    }
+                                },
+                                tag = "synth-presets",
+                            )
+                            SynthToolbarAction(
+                                label = "SAVE",
+                                description = "Save preset",
+                                onClick = {
+                                    if (isSubtractive) {
+                                        viewModel.showSaveDialog(true)
+                                    }
+                                },
+                                tag = "synth-save",
+                                enabled = isSubtractive,
+                            )
+                            SynthToolbarAction(
+                                label = "!",
+                                description = "Panic: stop all sound",
+                                onClick = {
+                                    SynthEngine.panic()
+                                    for (track in 0 until 16) {
+                                        FeluccaTrackSessionStore.allNotesOff(track, hard = true)
+                                    }
+                                    TrackInstrumentRegistry.panicAll()
+                                    Toast.makeText(context, "Panic! All sound stopped", Toast.LENGTH_SHORT).show()
+                                },
+                                tag = "synth-panic",
+                                danger = true,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier =
+                                    if (wideToolbar) {
+                                        Modifier.clipToBounds()
+                                    } else {
+                                        Modifier.weight(1.1f).clipToBounds()
+                                    },
+                            ) {
+                                if (isTrackTarget) {
+                                    ShapeInstrumentSwitcher(
+                                        activeSource = activeSource,
+                                        selectedTrack = uiState.selectedTrack,
+                                        modules = registeredModules,
+                                        onModuleUnavailable = { modName ->
+                                            Toast.makeText(
+                                                context,
+                                                "No free channels on $modName",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        },
+                                        onSelectSource = onSelectSourceHandler,
+                                    )
+                                } else {
+                                    ShapePadTargetBanner(
+                                        targetLabel = targetLabel,
+                                        trackIndex = uiState.selectedTrack,
+                                        onBackToTrack = { viewModel.selectTrack(uiState.selectedTrack) },
+                                    )
+                                }
+                            }
+
+                            if (wideToolbar) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            } else {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .width(BorderHairline)
+                                            .height(24.dp)
+                                            .background(colors.hairlineSubtle),
+                                )
+                            }
+
+                            Row(
+                                modifier =
+                                    if (wideToolbar) {
+                                        Modifier
+                                    } else {
+                                        Modifier
+                                            .weight(1f)
+                                            .clipToBounds()
+                                            .horizontalScroll(rememberScrollState())
+                                    },
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                utilityCluster()
+                            }
+                        }
+                    }
+
+                    if (showTargetPicker) {
+                        Box(modifier = Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs)) {
+                            SynthTargetPicker(
+                                selectedTrack = uiState.selectedTrack,
+                                selectedPadIndex = uiState.selectedPadIndex,
+                                onSelectTrack = viewModel::selectTrack,
+                                onSelectGlobal = { viewModel.selectTrack(uiState.selectedTrack) },
+                                onSelectPad = viewModel::selectPad,
                             )
                         }
                     }
-                    ShapePreviewToolbarControls(
-                        miniKeysExpanded = miniKeysExpanded,
-                        onToggleMiniKeys = {
-                            if (miniKeysExpanded) {
-                                viewModel.releaseAllPreviewNotes()
-                            }
-                            miniKeysExpanded = !miniKeysExpanded
-                        },
-                        onNoteOn = { note, vel ->
-                            viewModel.previewNoteOn(note, vel, channelOverride = resolveFm1PreviewChannel())
-                        },
-                        onNoteOff = { note ->
-                            viewModel.previewNoteOff(note, channelOverride = resolveFm1PreviewChannel())
-                        },
+
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(BorderHairline)
+                                .background(colors.hairline),
                     )
                 }
-
-                if (isSubtractive) {
-                    SynthSectionTabStrip(
-                        activeTab = activeTab,
-                        onSelectTab = { activeTab = it },
-                    )
-                } else if (isFm1Module) {
-                    JiantSurfaceModeStrip(
-                        mode = jiantSurfaceMode,
-                        onSelectMode = { nextMode ->
-                            jiantSurfaceMode = nextMode
-                            if (nextMode == JiantSurfaceMode.QUICK_CCS) {
-                                miniKeysExpanded = true
-                            } else {
-                                viewModel.releaseAllPreviewNotes()
-                                miniKeysExpanded = false
-                            }
-                        },
-                    )
-                }
-            }
-
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(BorderHairline)
-                            .background(colors.hairline),
-                )
             }
 
             if (isFelucca) {
@@ -541,23 +625,161 @@ fun SynthScreen(
                         }
                     }
                 }
-                if (showingFm1Groovebox && activeFm1Config != null) {
-                    Fm1GrooveboxView(
-                        config = activeFm1Config,
-                        trackIndex = uiState.selectedTrack,
-                        assignedChannel = activeModuleSource.channel,
-                        onAssignChannel = assignModuleChannel,
-                        onResampleToArrange = onResampleToArrange,
-                        midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
-                        onMidiLearnModeChange = { moduleLearnMode = it },
-                        fullscreenMode = moduleFullscreenMode,
-                        onFullscreenChange = { moduleFullscreenMode = it },
-                        midiRouter = midiRouter,
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                    )
+                val selectSurfaceMode: (JiantSurfaceMode) -> Unit = { nextMode ->
+                    jiantSurfaceMode = nextMode
+                    if (nextMode == JiantSurfaceMode.QUICK_CCS) {
+                        miniKeysExpanded = true
+                    } else {
+                        viewModel.releaseAllPreviewNotes()
+                        miniKeysExpanded = false
+                    }
+                }
+                if (isFm1Module && activeFm1Config != null) {
+                    val fm1Content: @Composable (Modifier) -> Unit = { contentMod ->
+                        if (showingFm1Groovebox) {
+                            Fm1GrooveboxView(
+                                config = activeFm1Config,
+                                trackIndex = uiState.selectedTrack,
+                                assignedChannel = activeModuleSource.channel,
+                                onAssignChannel = assignModuleChannel,
+                                onResampleToArrange = onResampleToArrange,
+                                midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
+                                onMidiLearnModeChange = { moduleLearnMode = it },
+                                fullscreenMode = moduleFullscreenMode,
+                                onFullscreenChange = { moduleFullscreenMode = it },
+                                midiRouter = midiRouter,
+                                showChannelStrip = false,
+                                modifier = contentMod,
+                            )
+                        } else {
+                            ModuleDeviceView(
+                                trackIndex = uiState.selectedTrack,
+                                moduleId = activeModuleSource.moduleId,
+                                assignedChannel = activeModuleSource.channel,
+                                onAssignChannel = assignModuleChannel,
+                                midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
+                                onMidiLearnModeChange = { moduleLearnMode = it },
+                                modifier = contentMod,
+                            )
+                        }
+                    }
+                    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        val landscapeRail = useFm1LandscapeRail(maxWidth.value.toInt(), maxHeight.value.toInt())
+                        if (showingGrooveboxFullscreen) {
+                            fm1Content(Modifier.fillMaxSize())
+                        } else if (landscapeRail) {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                Fm1LandscapeControlRail(
+                                    config = activeFm1Config,
+                                    boundTrack = uiState.selectedTrack,
+                                    assignedChannel = activeModuleSource.channel,
+                                    surfaceMode = jiantSurfaceMode,
+                                    onSelectSurfaceMode = selectSurfaceMode,
+                                    grooveboxTag = "jiant-mode-groovebox",
+                                    quickCcsTag = "jiant-mode-ccs",
+                                    isChannelOccupied = { ch ->
+                                        activeModuleBackend?.isChannelOccupied(ch, excludingTrackIndex = uiState.selectedTrack)
+                                            ?: false
+                                    },
+                                    onAssignChannel = assignModuleChannel,
+                                    railTestTag = "shape-fm1-landscape-rail",
+                                )
+                                fm1Content(Modifier.weight(1f).fillMaxHeight())
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .background(colors.soot1)
+                                            .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    JiantSurfaceModeStrip(
+                                        mode = jiantSurfaceMode,
+                                        onSelectMode = selectSurfaceMode,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    val maxChannels = activeFm1Config.channelCount.coerceAtLeast(1)
+                                    if (maxChannels > 1) {
+                                        Box(
+                                            modifier =
+                                                Modifier
+                                                    .width(BorderHairline)
+                                                    .height(24.dp)
+                                                    .background(colors.hairlineSubtle),
+                                        )
+                                        Row(
+                                            modifier =
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clipToBounds()
+                                                    .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            val p = activeFm1Config.testTagPrefix
+                                            for (ch in 0 until maxChannels) {
+                                                val selected = ch == activeModuleSource.channel
+                                                val occupied =
+                                                    activeModuleBackend?.isChannelOccupied(
+                                                        ch,
+                                                        excludingTrackIndex = uiState.selectedTrack,
+                                                    ) ?: false
+                                                val chLabel = activeFm1Config.channelBadgeLabel(ch)
+                                                Box(
+                                                    modifier =
+                                                        Modifier
+                                                            .defaultMinSize(minWidth = 34.dp, minHeight = TouchTargetMin)
+                                                            .clip(SynthControlShape)
+                                                            .background(
+                                                                when {
+                                                                    selected -> colors.amber
+                                                                    occupied -> colors.soot0
+                                                                    else -> colors.soot2
+                                                                },
+                                                            )
+                                                            .border(
+                                                                BorderHairline,
+                                                                if (selected) colors.amber else colors.hairline,
+                                                                SynthControlShape,
+                                                            )
+                                                            .clickable(enabled = !occupied && !selected, role = Role.Button) {
+                                                                assignModuleChannel(ch)
+                                                            }
+                                                            .padding(horizontal = 6.dp)
+                                                            .testTag("$p-ch-${ch + 1}"),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = if (occupied && !selected) "$chLabel*" else chLabel,
+                                                        style = LabelSmall,
+                                                        color =
+                                                            when {
+                                                                selected -> colors.onAmber
+                                                                occupied -> colors.textDisabled
+                                                                else -> colors.textPrimary
+                                                            },
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(BorderHairline)
+                                            .background(colors.hairline),
+                                )
+                                fm1Content(Modifier.weight(1f).fillMaxWidth())
+                            }
+                        }
+                    }
                 } else {
                     ModuleDeviceView(
                         trackIndex = uiState.selectedTrack,
@@ -573,6 +795,17 @@ fun SynthScreen(
                     )
                 }
             } else {
+                SynthSectionTabStrip(
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it },
+                )
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(BorderHairline)
+                            .background(colors.hairlineSubtle),
+                )
                 CompositionLocalProvider(LocalSynthMappedBadges provides subtractiveMappedBadges) {
                     Column(
                         modifier =
@@ -1108,6 +1341,8 @@ private fun SynthSectionTabStrip(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .background(colors.soot1)
+                .padding(horizontal = Spacing.xs, vertical = Spacing.xs)
                 .selectableGroup()
                 .horizontalScroll(rememberScrollState())
                 .testTag("synth-section-tabs"),
@@ -1147,17 +1382,17 @@ private fun SynthSectionTabStrip(
 private fun JiantSurfaceModeStrip(
     mode: JiantSurfaceMode,
     onSelectMode: (JiantSurfaceMode) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
     val options =
         listOf(
-            Triple(JiantSurfaceMode.GROOVEBOX, "Groovebox", "jiant-mode-groovebox"),
-            Triple(JiantSurfaceMode.QUICK_CCS, "Quick CCs", "jiant-mode-ccs"),
+            Triple(JiantSurfaceMode.GROOVEBOX, "Box", "jiant-mode-groovebox"),
+            Triple(JiantSurfaceMode.QUICK_CCS, "CCs", "jiant-mode-ccs"),
         )
     Row(
         modifier =
-            Modifier
-                .fillMaxWidth()
+            modifier
                 .selectableGroup()
                 .testTag("jiant-surface-mode-strip"),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -1168,7 +1403,6 @@ private fun JiantSurfaceModeStrip(
             Box(
                 modifier =
                     Modifier
-                        .weight(1f)
                         .defaultMinSize(minHeight = TouchTargetMin)
                         .clip(SynthControlShape)
                         .background(if (isSelected) colors.amberSubtle else colors.soot0)
