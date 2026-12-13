@@ -374,7 +374,6 @@ class PadsViewModel :
             velocity = clampedVelocity,
             sampleTime = SynthEngine.getPlayheadSample(),
         )
-        _uiState.update { it.copy(activePads = it.activePads + localIndex) }
     }
 
     /** Release a pad. */
@@ -386,7 +385,6 @@ class PadsViewModel :
             padIndex = globalIndex,
             sampleTime = SynthEngine.getPlayheadSample(),
         )
-        _uiState.update { it.copy(activePads = it.activePads - localIndex) }
     }
 
     /** Toggle the selected pad between sampler and synth mode from the main toolbar. */

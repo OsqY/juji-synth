@@ -47,6 +47,9 @@ object NotePerformanceEventBus {
         padIndex: Int = -1,
         sampleTime: Long,
     ) {
+        if (padIndex >= 0) {
+            PadHitVisualBus.pulse(padIndex)
+        }
         _events.tryEmit(NotePerformanceEvent.On(note, velocity, trackIndex, padIndex, sampleTime))
     }
 

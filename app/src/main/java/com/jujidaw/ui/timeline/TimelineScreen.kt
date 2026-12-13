@@ -44,11 +44,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.model.AudioClip
@@ -58,6 +60,9 @@ import com.jujidaw.model.PPQ
 import com.jujidaw.model.Pattern
 import com.jujidaw.model.PatternClip
 import com.jujidaw.model.PadClip
+import com.jujidaw.project.TrackInstrumentRegistry
+import com.jujidaw.project.TrackSoundSource
+import com.jujidaw.ui.components.formatTrackInstrumentTag
 import com.jujidaw.model.TICKS_PER_STEP
 import com.jujidaw.project.PadSelectionStore
 import com.jujidaw.project.PatternSelectionStore
@@ -113,6 +118,21 @@ fun TimelineScreen(
     val followPlayhead = viewModel.followPlayhead.collectAsState().value
     val toastMessage = viewModel.toastMessage.collectAsState().value
     val appContext = androidx.compose.ui.platform.LocalContext.current
+    val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
+    val registeredModules by TrackInstrumentRegistry.registeredModulesFlow.collectAsStateWithLifecycle()
+    val trackInstrumentTags =
+        remember(trackSources, registeredModules, arrangement.clips) {
+            List(16) { trackIdx ->
+                val source = trackSources[trackIdx] ?: TrackInstrumentRegistry.sourceForTrack(trackIdx)
+                val moduleShort =
+                    (source as? TrackSoundSource.FirmwareModule)?.let { fw ->
+                        TrackInstrumentRegistry.moduleBackend(fw.moduleId)?.descriptor()?.shortName
+                    }
+                val hasPadClips =
+                    arrangement.clips.any { it.trackIndex == trackIdx && (it is PadClip || it is PatternClip) }
+                formatTrackInstrumentTag(source, moduleShort, hasPadClips)
+            }
+        }
 
     LaunchedEffect(toastMessage) {
         toastMessage?.let { msg ->
@@ -155,7 +175,7 @@ fun TimelineScreen(
     val totalBars = 200
     val totalDurationTicks = (totalBars * PPQ * 4).toLong()
     val trackHeightPx = with(density) { 56.dp.toPx() }
-    val headerWidth = 72.dp
+    val headerWidth = 76.dp
     val rulerHeight = 24.dp
     val scrubHeight = 16.dp
     val rulerPx = with(density) { rulerHeight.toPx() }
@@ -444,6 +464,7 @@ fun TimelineScreen(
                             key(i) {
                                 TrackHeader(
                                     index = i,
+                                    instrumentTag = trackInstrumentTags.getOrElse(i) { "Synth" },
                                     state = trackStates.getOrElse(i) { TimelineViewModel.TrackUiState() },
                                     isSelected = selectedTrack == i,
                                     onSelect = { viewModel.selectTrack(i) },
@@ -1330,6 +1351,7 @@ private suspend fun PointerInputScope.detectTimelineEraseGestures(
 @Composable
 private fun TrackHeader(
     index: Int,
+    instrumentTag: String,
     state: TimelineViewModel.TrackUiState,
     isSelected: Boolean,
     onSelect: () -> Unit,
@@ -1346,7 +1368,7 @@ private fun TrackHeader(
                 .height(56.dp)
                 .background(if (isSelected) colors.amber.copy(alpha = 0.12f) else Color.Transparent)
                 .clickable { onSelect() }
-                .padding(end = Spacing.xs, top = Spacing.xs, bottom = Spacing.xs),
+                .padding(end = Spacing.xs, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
@@ -1357,29 +1379,46 @@ private fun TrackHeader(
                     .fillMaxHeight()
                     .background(if (isSelected) trackHue else trackHue.copy(alpha = 0.55f)),
         )
-        Text(
-            text = "${index + 1}",
-            color = if (isSelected) colors.amber else colors.textSecondary,
-            style = MonoMedium,
-            modifier = Modifier.width(16.dp),
-        )
         Column(
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.weight(1f),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "${index + 1}",
+                    color = if (isSelected) colors.amber else colors.textSecondary,
+                    style = CaptionSmall,
+                    maxLines = 1,
+                )
+                Text(
+                    text = instrumentTag,
+                    color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                    style = CaptionSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .testTag("timeline-track-tag-$index"),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                TrackButton("M", state.mute, colors.textSecondary, colors.soot0, onMute, Modifier.weight(1f).height(20.dp))
-                TrackButton("S", state.solo, colors.stateSolo, colors.onStateSolo, onSolo, Modifier.weight(1f).height(20.dp))
-                TrackButton("R", state.arm, colors.stateRecord, colors.onStateRecord, onArm, Modifier.weight(1f).height(20.dp))
+                TrackButton("M", state.mute, colors.textSecondary, colors.soot0, onMute, Modifier.weight(1f).height(22.dp))
+                TrackButton("S", state.solo, colors.stateSolo, colors.onStateSolo, onSolo, Modifier.weight(1f).height(22.dp))
+                TrackButton("R", state.arm, colors.stateRecord, colors.onStateRecord, onArm, Modifier.weight(1f).height(22.dp))
             }
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(RadiusXs))
                         .background(colors.soot0),
             ) {

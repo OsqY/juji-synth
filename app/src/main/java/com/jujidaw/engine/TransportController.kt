@@ -140,6 +140,7 @@ class TransportController(
      */
     fun play() {
         if (transportState.playing) return
+        lastVisualTick = -1L
         pushScheduleSnapshot()
         transportState = transportState.copy(playing = true)
         scheduler.setSequencerEnabled(false)
@@ -156,6 +157,7 @@ class TransportController(
         schedulerJob?.cancel()
         schedulerJob = null
         currentStep = 0
+        lastVisualTick = -1L
         clearScheduledEventKeys()
         stopAllHeldNotes()
         stopActiveAudioClips()
@@ -194,6 +196,7 @@ class TransportController(
             position = TransportPosition(),
         )
         currentStep = 0
+        lastVisualTick = -1L
         clearScheduledEventKeys()
         stopAllHeldNotes()
         stopActiveAudioClips()
@@ -209,7 +212,9 @@ class TransportController(
         val wasPlaying = transportState.playing
         val wasRecording = transportState.recording
         transportState = transportState.copy(position = position)
-        val sample = tickToSample(position.toTicks(transportState.timeSignature))
+        val targetTick = position.toTicks(transportState.timeSignature)
+        lastVisualTick = targetTick
+        val sample = tickToSample(targetTick)
         clearScheduledEventKeys()
         stopAllHeldNotes()
         stopActiveAudioClips()
@@ -351,8 +356,10 @@ class TransportController(
         schedulerJob =
             coroutineScope.launch {
                 while (isActive && transportState.playing) {
+                    val currentTick: Long
                     if (scheduler.isNativeAuthoritative) {
                         val tick = scheduler.getCurrentTick()
+                        currentTick = tick
                         currentStep = (tick / TICKS_PER_STEP).toInt()
                         transportState = transportState.copy(
                             position = TransportPosition.fromTicks(tick, transportState.timeSignature),
@@ -360,12 +367,35 @@ class TransportController(
                     } else {
                         val currentSample = scheduler.getPlayheadSample()
                         val tick = sampleToTick(currentSample, transportState.tempoBpm)
+                        currentTick = tick
                         currentStep = (tick / TICKS_PER_STEP).toInt()
                         transportState = transportState.copy(
                             position = TransportPosition.fromTicks(tick, transportState.timeSignature),
                         )
                         scheduleNextBlock()
                     }
+                    val snap = lastCompiledSnapshot ?: compileScheduleSnapshot().also { lastCompiledSnapshot = it }
+                    val (loopStart, loopEnd, loopOn) =
+                        if (isSequencerMode && activePatternId >= 0) {
+                            Triple(0L, snap.patternLoopLengthTicks, snap.patternLoopLengthTicks > 0L)
+                        } else {
+                            Triple(
+                                arrangement.loopStartTick,
+                                arrangement.loopEndTick,
+                                arrangement.loopEnabled && arrangement.loopEndTick > arrangement.loopStartTick,
+                            )
+                        }
+                    collectCrossedPadTriggers(
+                        snapshot = snap,
+                        prevTick = lastVisualTick,
+                        currTick = currentTick,
+                        loopStartTick = loopStart,
+                        loopEndTick = loopEnd,
+                        loopEnabled = loopOn,
+                    ) { padIndex ->
+                        com.jujidaw.project.PadHitVisualBus.pulse(padIndex)
+                    }
+                    lastVisualTick = currentTick
                     delay(schedulingIntervalMs)
                 }
             }
@@ -383,6 +413,9 @@ class TransportController(
     )
 
     private var scheduleGeneration = 0
+    @Volatile
+    private var lastCompiledSnapshot: NativeScheduleSnapshot? = null
+    private var lastVisualTick: Long = -1L
 
     fun compileScheduleSnapshot(): NativeScheduleSnapshot {
         data class RawEv(
@@ -524,6 +557,7 @@ class TransportController(
 
     fun pushScheduleSnapshot() {
         val snap = compileScheduleSnapshot()
+        lastCompiledSnapshot = snap
         scheduler.loadArrangementSchedule(
             ticks = snap.ticks,
             kinds = snap.kinds,
@@ -1033,5 +1067,34 @@ class TransportController(
         val sixteenthIndex = tick / TICKS_PER_STEP
         if (sixteenthIndex % 2L == 0L) return 0L
         return (TICKS_PER_STEP * 0.5f * transportState.swing).roundToLong()
+    }
+}
+
+internal fun collectCrossedPadTriggers(
+    snapshot: TransportController.NativeScheduleSnapshot,
+    prevTick: Long,
+    currTick: Long,
+    loopStartTick: Long,
+    loopEndTick: Long,
+    loopEnabled: Boolean,
+    onPadTrigger: (Int) -> Unit,
+) {
+    val ticks = snapshot.ticks
+    val kinds = snapshot.kinds
+    val data1s = snapshot.data1s
+    for (i in ticks.indices) {
+        if (kinds[i] != 2) continue
+        val t = ticks[i]
+        val crossed =
+            when {
+                prevTick < 0L -> t == currTick
+                currTick > prevTick -> t in (prevTick + 1L)..currTick
+                currTick < prevTick && loopEnabled && loopEndTick > loopStartTick ->
+                    (t in (prevTick + 1L) until loopEndTick) || (t in loopStartTick..currTick)
+                else -> false
+            }
+        if (crossed) {
+            onPadTrigger(data1s[i])
+        }
     }
 }

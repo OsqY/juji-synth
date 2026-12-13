@@ -4,7 +4,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,7 +60,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,12 +80,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.jujidaw.project.FeluccaTrackState
 import com.jujidaw.project.PadFeluccaSessionStore
+import com.jujidaw.project.PadHitVisualBus
+import com.jujidaw.project.PadSessionStore
+import com.jujidaw.project.PadSettings
 import com.jujidaw.ui.components.SootConfirmDialog
 import com.jujidaw.ui.components.SootDial
 import com.jujidaw.ui.components.SootSegmentedControl
 import com.jujidaw.ui.components.SootToggle
 import com.jujidaw.ui.components.SootTooltipBox
+import com.jujidaw.ui.components.padGroupColor
+import com.jujidaw.ui.components.resolvePadDisplayLabel
+import com.jujidaw.ui.components.resolvePadGroupRole
 import com.jujidaw.ui.create.SoundCatalogueHost
 import com.jujidaw.ui.create.buildFeluccaCatalogue
 import com.jujidaw.ui.keyboard.padVisualIntensityFromNormalizedY
@@ -121,6 +133,7 @@ fun PadsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val presets by viewModel.presets.collectAsStateWithLifecycle()
     val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
+    val padSessionList by PadSessionStore.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showEditTools by rememberSaveable { mutableStateOf(false) }
     var showPadCatalogue by rememberSaveable { mutableStateOf(false) }
@@ -210,12 +223,12 @@ fun PadsScreen(
                         .testTag("pads-grid"),
             ) {
                 PadsGrid(
-                    activePads = state.activePads,
                     selectedPad = state.selectedPad,
                     padNames = state.padNames,
                     padLoaded = state.padLoaded,
                     padParams = state.padParams,
-                    padFeluccaIds = padFeluccaStates.keys,
+                    padSessionList = padSessionList,
+                    padFeluccaStates = padFeluccaStates,
                     synthPresetNames = state.synthPresetNames,
                     currentBank = state.currentBank,
                     onPadDown = viewModel::onPadDown,
@@ -617,19 +630,18 @@ private fun ToolbarButton(
 
 @Composable
 private fun PadsGrid(
-    activePads: Set<Int>,
     selectedPad: Int,
     padNames: List<String>,
     padLoaded: List<Boolean>,
     padParams: List<PadParams>,
-    padFeluccaIds: Set<Int>,
+    padSessionList: List<PadSettings>,
+    padFeluccaStates: Map<Int, FeluccaTrackState>,
     synthPresetNames: List<String>,
     currentBank: Int,
     onPadDown: (Int, Float) -> Unit,
     onPadUp: (Int) -> Unit,
     onPadSelect: (Int) -> Unit,
 ) {
-    val bankHue = if (currentBank == 0) PadBankA else PadBankB
     val bankPrefix = if (currentBank == 0) "A" else "B"
 
     Column(
@@ -651,31 +663,55 @@ private fun PadsGrid(
                     val padIndex = row * 4 + col
                     val globalIndex = currentBank * 16 + padIndex
                     val name = padNames.getOrElse(globalIndex) { "Pad ${globalIndex + 1}" }
-                    val defaultName = "Pad ${globalIndex + 1}"
+                    val samplePath = padSessionList.getOrNull(globalIndex)?.samplePath.orEmpty()
                     val isSynth = padParams.getOrNull(globalIndex)?.synthMode == true
                     val isSampleLoaded = padLoaded.getOrNull(globalIndex) == true
                     val presetName = synthPresetNames.getOrElse(globalIndex) { "" }
-                    val displayLabel =
-                        when {
-                            isSynth && presetName.isNotBlank() -> presetName
-                            name != defaultName -> name
-                            else -> "$bankPrefix${padIndex + 1}"
+                    val feluccaState = padFeluccaStates[globalIndex]
+                    val feluccaLabel =
+                        feluccaState?.let {
+                            "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}"
                         }
+                    val displayLabel =
+                        resolvePadDisplayLabel(
+                            globalIndex = globalIndex,
+                            padName = name,
+                            samplePath = samplePath,
+                            isSampleLoaded = isSampleLoaded,
+                            isSynthMode = isSynth,
+                            synthPresetName = presetName,
+                            feluccaLabel = feluccaLabel,
+                        )
+                    val groupRole =
+                        resolvePadGroupRole(
+                            localPadIndex = padIndex,
+                            displayLabel = displayLabel,
+                            isSynthMode = isSynth,
+                            isFelucca = feluccaState != null,
+                        )
+                    val groupColor = padGroupColor(groupRole)
+                    val slotLabel = "$bankPrefix${padIndex + 1}"
                     val badgeText =
                         when {
-                            isSynth && globalIndex in padFeluccaIds -> "FEL"
+                            isSynth && feluccaState != null -> "FEL"
                             isSynth -> "SYN"
                             isSampleLoaded -> "WAV"
                             else -> null
                         }
                     SamplerPad(
-                        label = displayLabel,
+                        globalIndex = globalIndex,
+                        slotLabel = slotLabel,
+                        displayLabel = displayLabel,
                         badge = badgeText,
-                        description = "Bank $bankPrefix pad ${padIndex + 1}: $displayLabel",
-                        isActive = padIndex in activePads,
+                        description =
+                            if (displayLabel.isNotBlank()) {
+                                "Bank $bankPrefix pad ${padIndex + 1}: $displayLabel"
+                            } else {
+                                "Bank $bankPrefix pad ${padIndex + 1}"
+                            },
                         isSelected = padIndex == selectedPad,
                         isPopulated = isSynth || isSampleLoaded,
-                        bankHue = bankHue,
+                        groupColor = groupColor,
                         onDown = { normalizedY -> onPadDown(padIndex, normalizedY) },
                         onUp = { onPadUp(padIndex) },
                         onSelect = { onPadSelect(padIndex) },
@@ -689,54 +725,50 @@ private fun PadsGrid(
 
 @Composable
 private fun SamplerPad(
-    label: String,
+    globalIndex: Int,
+    slotLabel: String,
+    displayLabel: String,
     badge: String?,
     description: String,
-    isActive: Boolean,
     isSelected: Boolean,
     isPopulated: Boolean,
-    bankHue: Color,
+    groupColor: Color,
     onDown: (Float) -> Unit,
     onUp: () -> Unit,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
-    var lastIntensity by remember { mutableFloatStateOf(0.8f) }
-    var struckRing by remember { mutableStateOf(false) }
+    var isPressed by remember(globalIndex) { mutableStateOf(false) }
 
     val latestOnDown by rememberUpdatedState(onDown)
     val latestOnUp by rememberUpdatedState(onUp)
     val latestOnSelect by rememberUpdatedState(onSelect)
 
-    LaunchedEffect(isActive) {
-        if (isActive) {
-            struckRing = true
-            delay(120)
-            struckRing = false
-        } else {
-            struckRing = false
+    val hitCount by PadHitVisualBus.hitCountFlow(globalIndex).collectAsStateWithLifecycle()
+    val flashAlpha = remember(globalIndex) { Animatable(0f) }
+    var lastHandledHit by remember(globalIndex) { mutableLongStateOf(hitCount) }
+
+    LaunchedEffect(hitCount) {
+        if (hitCount > lastHandledHit) {
+            lastHandledHit = hitCount
+            flashAlpha.snapTo(1f)
+            flashAlpha.animateTo(0f, animationSpec = tween(durationMillis = 110))
         }
     }
 
-    val tintAlpha =
+    val surfaceTintAlpha =
         when {
-            isActive -> 0.36f + lastIntensity * 0.42f
-            isPopulated -> 0.16f
-            else -> 0.08f
+            isPressed -> 0.26f
+            isPopulated -> 0.10f
+            else -> 0.03f
         }
-    val tint by animateColorAsState(
-        targetValue = bankHue.copy(alpha = tintAlpha),
-        label = "padTint",
-    )
-
-    val (borderW, borderC) =
+    val borderColor =
         when {
-            struckRing -> BorderFocus to colors.amber
-            isSelected -> BorderHairline to colors.amber
-            isPopulated -> BorderHairline to bankHue.copy(alpha = 0.55f)
-            else -> BorderHairline to colors.hairline
+            isSelected || isPressed -> colors.amber
+            else -> colors.hairline
         }
+    val flashColor = colors.amber
 
     Box(
         modifier =
@@ -744,8 +776,25 @@ private fun SamplerPad(
                 .fillMaxSize()
                 .clip(PadTileShape)
                 .background(colors.soot2, PadTileShape)
-                .background(tint, PadTileShape)
-                .border(borderW, borderC, PadTileShape)
+                .background(groupColor.copy(alpha = surfaceTintAlpha), PadTileShape)
+                .border(BorderHairline, borderColor, PadTileShape)
+                .drawWithContent {
+                    drawContent()
+                    val f = flashAlpha.value
+                    if (f > 0.005f) {
+                        val radiusPx = RadiusSm.toPx()
+                        val strokePx = BorderFocus.toPx()
+                        drawRoundRect(
+                            color = flashColor.copy(alpha = f * 0.28f),
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        )
+                        drawRoundRect(
+                            color = flashColor.copy(alpha = f * 0.95f),
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            style = Stroke(width = strokePx),
+                        )
+                    }
+                }
                 .semantics {
                     contentDescription = description
                     selected = isSelected
@@ -757,11 +806,11 @@ private fun SamplerPad(
                         true
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(globalIndex) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val normalizedY = if (size.height > 0) (down.position.y / size.height).coerceIn(0f, 1f) else 0.5f
-                        lastIntensity = padVisualIntensityFromNormalizedY(normalizedY)
+                        isPressed = true
                         latestOnSelect()
                         latestOnDown(normalizedY)
                         down.consume()
@@ -777,43 +826,75 @@ private fun SamplerPad(
                                 change.consume()
                             }
                         } finally {
+                            isPressed = false
                             latestOnUp()
                         }
                     }
-                }
-                .padding(Spacing.xs),
+                },
     ) {
         Box(
             modifier =
                 Modifier
-                    .align(Alignment.TopEnd)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            isActive -> colors.amber
-                            isPopulated -> bankHue
-                            else -> colors.hairline
-                        },
-                    ),
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(if (isPopulated) groupColor else groupColor.copy(alpha = 0.45f)),
         )
-        if (badge != null) {
-            Text(
-                text = badge,
-                color = if (isActive) colors.amber else colors.textSecondary,
-                style = CaptionSmall,
-                maxLines = 1,
-                modifier = Modifier.align(Alignment.TopStart),
-            )
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = Spacing.xs, end = Spacing.xs, top = 6.dp, bottom = Spacing.xs),
+        ) {
+            Row(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = slotLabel,
+                    color = if (isSelected || isPressed) colors.amber else colors.textSecondary,
+                    style = MonoMedium,
+                    maxLines = 1,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (badge != null) {
+                        Text(
+                            text = badge,
+                            color = if (isPressed) colors.amber else colors.textSecondary,
+                            style = CaptionSmall,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        isPressed -> colors.amber
+                                        isPopulated -> groupColor
+                                        else -> colors.hairline
+                                    },
+                                ),
+                    )
+                }
+            }
+            if (displayLabel.isNotBlank()) {
+                Text(
+                    text = displayLabel,
+                    color = if (isSelected || isPressed) colors.textPrimary else colors.textSecondary,
+                    style = LabelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
+            }
         }
-        Text(
-            text = label,
-            color = if (isActive || isSelected) colors.textPrimary else colors.textSecondary,
-            style = LabelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.BottomStart),
-        )
     }
 }
 

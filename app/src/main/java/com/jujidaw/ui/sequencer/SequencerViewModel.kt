@@ -307,6 +307,7 @@ class SequencerViewModel(
         velocity: Int,
     ) {
         viewModelScope.launch {
+            com.jujidaw.project.PadHitVisualBus.pulse(padIndex)
             SynthEngine.triggerPad(padIndex, velocity)
             try {
                 delay(180L)

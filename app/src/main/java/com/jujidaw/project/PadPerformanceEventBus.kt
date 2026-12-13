@@ -42,6 +42,7 @@ object PadPerformanceEventBus {
         velocity: Int,
         sampleTime: Long,
     ) {
+        PadHitVisualBus.pulse(padIndex)
         _events.tryEmit(PadPerformanceEvent.On(padIndex, velocity, sampleTime))
     }
 

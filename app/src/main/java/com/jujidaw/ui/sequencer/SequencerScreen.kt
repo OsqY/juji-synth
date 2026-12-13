@@ -45,7 +45,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jujidaw.model.PianoRollNote
 import com.jujidaw.project.PadSessionStore
 import com.jujidaw.ui.components.SootConfirmDialog
+import com.jujidaw.project.FeluccaTrackState
+import com.jujidaw.project.PadFeluccaSessionStore
 import com.jujidaw.ui.components.SootStepCell
+import com.jujidaw.ui.components.padGroupColor
+import com.jujidaw.ui.components.resolvePadDisplayLabel
+import com.jujidaw.ui.components.resolvePadGroupRole
 import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.theme.*
 import kotlin.math.roundToInt
@@ -76,6 +81,7 @@ fun SequencerScreen(
     val colors = SootTheme.colors
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val padSettings by PadSessionStore.state.collectAsStateWithLifecycle()
+    val padFeluccaStates by PadFeluccaSessionStore.padStates.collectAsStateWithLifecycle()
     var showTools by rememberSaveable { mutableStateOf(false) }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     var showPasteConfirm by rememberSaveable { mutableStateOf(false) }
@@ -138,6 +144,7 @@ fun SequencerScreen(
                     StepSequencerGrid(
                         pattern = uiState.patterns[uiState.selectedPatternId],
                         padSettings = padSettings,
+                        padFeluccaStates = padFeluccaStates,
                         currentStep = uiState.currentStep,
                         isPlaying = uiState.isPlaying,
                         onStepToggle = viewModel::toggleStep,
@@ -464,6 +471,7 @@ private fun SequencerIconButton(
 private fun StepSequencerGrid(
     pattern: SequencerPattern,
     padSettings: List<com.jujidaw.project.PadSettings>,
+    padFeluccaStates: Map<Int, FeluccaTrackState>,
     currentStep: Int,
     isPlaying: Boolean,
     onStepToggle: (Int, Int) -> Unit,
@@ -474,7 +482,7 @@ private fun StepSequencerGrid(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val cellSize = StepCellSize.coerceAtLeast(TouchTargetMin)
-    val labelColWidth = 56.dp
+    val labelColWidth = 72.dp
 
     Column(
         modifier =
@@ -526,33 +534,76 @@ private fun StepSequencerGrid(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (track in 0 until 16) {
                         val pad = padSettings.getOrNull(track)
-                        val rowLabel =
-                            when {
-                                pad?.params?.synthMode == true && pad.synthPresetName.isNotBlank() -> pad.synthPresetName
-                                !pad?.name.isNullOrBlank() -> pad!!.name
-                                else -> "A${track + 1}"
+                        val isSynth = pad?.params?.synthMode == true
+                        val feluccaState = padFeluccaStates[track]
+                        val feluccaLabel =
+                            feluccaState?.let {
+                                "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}"
                             }
-                        val rowHue = clipHue(track)
+                        val displayLabel =
+                            resolvePadDisplayLabel(
+                                globalIndex = track,
+                                padName = pad?.name.orEmpty(),
+                                samplePath = pad?.samplePath.orEmpty(),
+                                isSampleLoaded = !pad?.samplePath.isNullOrBlank(),
+                                isSynthMode = isSynth,
+                                synthPresetName = pad?.synthPresetName.orEmpty(),
+                                feluccaLabel = feluccaLabel,
+                            )
+                        val rowColor =
+                            padGroupColor(
+                                resolvePadGroupRole(
+                                    localPadIndex = track,
+                                    displayLabel = displayLabel,
+                                    isSynthMode = isSynth,
+                                    isFelucca = feluccaState != null,
+                                ),
+                            )
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Box(
+                            Row(
                                 modifier =
                                     Modifier
                                         .width(labelColWidth)
                                         .height(cellSize)
-                                        .padding(end = Spacing.xs),
-                                contentAlignment = Alignment.CenterEnd,
+                                        .padding(end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = rowLabel,
-                                    color = colors.textSecondary,
-                                    style = CaptionSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .width(2.dp)
+                                            .height(cellSize - 8.dp)
+                                            .background(
+                                                if (displayLabel.isNotBlank()) rowColor else rowColor.copy(alpha = 0.45f),
+                                            ),
                                 )
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .weight(1f)
+                                            .padding(start = 5.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Text(
+                                        text = "A${track + 1}",
+                                        color = colors.textSecondary,
+                                        style = CaptionSmall,
+                                        maxLines = 1,
+                                    )
+                                    if (displayLabel.isNotBlank()) {
+                                        Text(
+                                            text = displayLabel,
+                                            color = colors.textPrimary,
+                                            style = CaptionSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
 
                             for (step in 0 until 16) {
@@ -568,7 +619,7 @@ private fun StepSequencerGrid(
                                 SootStepCell(
                                     active = isActive,
                                     isCurrentStep = isCurrent,
-                                    accentColor = rowHue,
+                                    accentColor = rowColor,
                                     velocity = velocityFraction,
                                     isBeatStart = (step / 4) % 2 == 0,
                                     onToggle = { onStepToggle(track, step) },
