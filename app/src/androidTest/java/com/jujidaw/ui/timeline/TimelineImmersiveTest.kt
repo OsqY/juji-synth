@@ -168,7 +168,7 @@ class TimelineImmersiveTest {
         assertEquals(expectedTrack, addedClip.trackIndex)
         assertEquals(0, addedClip.patternId)
 
-        composeRule.onNodeWithContentDescription("Undo (Ctrl+Z)").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { viewModel.undo() }
         composeRule.waitForIdle()
         val afterUndoClips = composeRule.runOnIdle { viewModel.arrangement.value.clips }
         assertEquals(initialClips.size, afterUndoClips.size)

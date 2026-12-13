@@ -76,3 +76,30 @@ fun useUnifiedTopBar(
     screenWidthDp: Int,
     isLandscape: Boolean,
 ): Boolean = isLandscape && screenWidthDp >= UNIFIED_TOP_BAR_MIN_WIDTH_DP
+
+const val COMPACT_TRANSPORT_MAX_WIDTH_DP = 440
+const val STUDIO_TRACK_COUNT = 16
+
+fun useCompactTransportLayout(screenWidthDp: Int): Boolean =
+    screenWidthDp <= COMPACT_TRANSPORT_MAX_WIDTH_DP
+
+fun stepActiveTrack(
+    currentTrack: Int,
+    delta: Int,
+    trackCount: Int = STUDIO_TRACK_COUNT,
+): Int {
+    if (trackCount <= 0) return 0
+    return (currentTrack + delta).coerceIn(0, trackCount - 1)
+}
+
+fun swipeDeltaToTrackStep(
+    dragAmountPx: Float,
+    thresholdPx: Float,
+): Int {
+    if (thresholdPx <= 0f) return 0
+    return when {
+        dragAmountPx <= -thresholdPx -> 1
+        dragAmountPx >= thresholdPx -> -1
+        else -> 0
+    }
+}

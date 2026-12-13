@@ -75,7 +75,7 @@ class TimelineComposeHarnessTest {
         showAdvancedControls()
         val minimumPx = 44f * composeRule.activity.resources.displayMetrics.density
 
-        listOf("Undo (Ctrl+Z)", "Redo (Ctrl+Y)", "Zoom out", "Zoom in").forEach { description ->
+        listOf("Show automation", "Open source drawer", "Zoom out", "Zoom in").forEach { description ->
             val bounds = composeRule.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInRoot
             assertTrue("$description width was ${bounds.width}px", bounds.width >= minimumPx)
             assertTrue("$description height was ${bounds.height}px", bounds.height >= minimumPx)

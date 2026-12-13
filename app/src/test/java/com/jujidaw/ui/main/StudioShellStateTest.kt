@@ -1,7 +1,12 @@
 package com.jujidaw.ui.main
 
+import com.jujidaw.project.ActiveTrackStore
+import com.jujidaw.project.StudioEditKind
+import com.jujidaw.project.StudioSessionDocument
+import com.jujidaw.project.StudioSessionStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,5 +59,72 @@ class StudioShellStateTest {
         assertFalse(useUnifiedTopBar(screenWidthDp = 639, isLandscape = true))
         assertFalse(useUnifiedTopBar(screenWidthDp = 720, isLandscape = false))
         assertFalse(useUnifiedTopBar(screenWidthDp = 412, isLandscape = false))
+    }
+
+    @Test
+    fun `useCompactTransportLayout activates at or below 440dp`() {
+        assertTrue(useCompactTransportLayout(screenWidthDp = 412))
+        assertTrue(useCompactTransportLayout(screenWidthDp = COMPACT_TRANSPORT_MAX_WIDTH_DP))
+        assertFalse(useCompactTransportLayout(screenWidthDp = COMPACT_TRANSPORT_MAX_WIDTH_DP + 1))
+    }
+
+    @Test
+    fun `stepActiveTrack clamps to valid track range and swipeDeltaToTrackStep caps to one step`() {
+        assertEquals(0, stepActiveTrack(currentTrack = 0, delta = -1))
+        assertEquals(1, stepActiveTrack(currentTrack = 0, delta = 1))
+        assertEquals(STUDIO_TRACK_COUNT - 1, stepActiveTrack(currentTrack = STUDIO_TRACK_COUNT - 1, delta = 1))
+        assertEquals(STUDIO_TRACK_COUNT - 2, stepActiveTrack(currentTrack = STUDIO_TRACK_COUNT - 1, delta = -1))
+
+        assertEquals(0, swipeDeltaToTrackStep(dragAmountPx = 10f, thresholdPx = 40f))
+        assertEquals(1, swipeDeltaToTrackStep(dragAmountPx = -40f, thresholdPx = 40f))
+        assertEquals(-1, swipeDeltaToTrackStep(dragAmountPx = 120f, thresholdPx = 40f))
+        assertEquals(0, swipeDeltaToTrackStep(dragAmountPx = -50f, thresholdPx = 0f))
+    }
+
+    @Test
+    fun `StudioSessionStore undo and redo update canUndo canRedo and mixer state`() {
+        StudioSessionStore.replaceDocument(StudioSessionDocument(), clearHistory = true)
+        assertFalse(StudioSessionStore.canUndo.value)
+        assertFalse(StudioSessionStore.canRedo.value)
+
+        val beforeMute = StudioSessionStore.document.value.mixer.tracks[0].mute
+        assertTrue(
+            StudioSessionStore.commitEdit(
+                kind = StudioEditKind.MIXER,
+                label = "Mute T1",
+            ) { doc ->
+                val updatedTracks =
+                    doc.mixer.tracks.mapIndexed { index, track ->
+                        if (index == 0) track.copy(mute = !beforeMute) else track
+                    }
+                doc.copy(mixer = doc.mixer.copy(tracks = updatedTracks))
+            },
+        )
+        assertTrue(StudioSessionStore.canUndo.value)
+        assertFalse(StudioSessionStore.canRedo.value)
+        assertEquals(!beforeMute, StudioSessionStore.document.value.mixer.tracks[0].mute)
+
+        assertNotNull(StudioSessionStore.undo())
+        assertFalse(StudioSessionStore.canUndo.value)
+        assertTrue(StudioSessionStore.canRedo.value)
+        assertEquals(beforeMute, StudioSessionStore.document.value.mixer.tracks[0].mute)
+
+        assertNotNull(StudioSessionStore.redo())
+        assertTrue(StudioSessionStore.canUndo.value)
+        assertFalse(StudioSessionStore.canRedo.value)
+        assertEquals(!beforeMute, StudioSessionStore.document.value.mixer.tracks[0].mute)
+
+        StudioSessionStore.replaceDocument(StudioSessionDocument(), clearHistory = true)
+    }
+
+    @Test
+    fun `ActiveTrackStore selectTrack updates StudioSessionStore activeTrack`() {
+        StudioSessionStore.replaceDocument(StudioSessionDocument(), clearHistory = true)
+        ActiveTrackStore.selectTrack(5, focusTrack = true)
+        assertEquals(5, ActiveTrackStore.activeTrack.value)
+        assertEquals(5, StudioSessionStore.activeTrack.value)
+        assertEquals(5, StudioSessionStore.document.value.activeTrack)
+        assertTrue(StudioSessionStore.document.value.preferTrackTarget)
+        StudioSessionStore.replaceDocument(StudioSessionDocument(), clearHistory = true)
     }
 }

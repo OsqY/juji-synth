@@ -25,9 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
-import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -94,8 +92,6 @@ internal fun TimelineActionChrome(
     tool: TimelineTool,
     padIndex: Int,
     patternId: Int,
-    canUndo: Boolean,
-    canRedo: Boolean,
     showControls: Boolean,
     allowControls: Boolean,
     showAutomation: Boolean,
@@ -104,8 +100,6 @@ internal fun TimelineActionChrome(
     onPatternSelect: (Int) -> Unit,
     onPadPreviewStart: (Int) -> Unit,
     onPadPreviewEnd: (Int) -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
     onToggleControls: () -> Unit,
     onToggleAutomation: () -> Unit,
     onOpenSourceDrawer: () -> Unit,
@@ -219,23 +213,6 @@ internal fun TimelineActionChrome(
                         onClick = onToggleAutomation,
                     )
                 }
-
-                ActionIconButton(
-                    icon = Icons.AutoMirrored.Outlined.Undo,
-                    description = "Undo (Ctrl+Z)",
-                    selected = false,
-                    accent = colors.textPrimary,
-                    enabled = canUndo,
-                    onClick = onUndo,
-                )
-                ActionIconButton(
-                    icon = Icons.AutoMirrored.Outlined.Redo,
-                    description = "Redo (Ctrl+Y)",
-                    selected = false,
-                    accent = colors.textPrimary,
-                    enabled = canRedo,
-                    onClick = onRedo,
-                )
 
                 if (allowControls) {
                     ActionIconButton(

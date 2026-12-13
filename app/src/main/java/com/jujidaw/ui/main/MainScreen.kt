@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,9 +38,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -57,8 +61,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -281,6 +287,31 @@ fun MainScreen(modifier: Modifier = Modifier) {
                             synthViewModel = synthViewModel,
                             synthUiState = synthUiState,
                             activeSoundName = activeSoundName,
+                            trackLabels =
+                                remember(trackSources, registeredModules, moduleStateRevision, trackFeluccaStates) {
+                                    List(STUDIO_TRACK_COUNT) { index ->
+                                        val source = trackSources[index] ?: TrackInstrumentRegistry.sourceForTrack(index)
+                                        when (source) {
+                                            is TrackSoundSource.FirmwareModule -> {
+                                                val displayName =
+                                                    TrackInstrumentRegistry.moduleBackend(source.moduleId)
+                                                        ?.descriptor()
+                                                        ?.displayName
+                                                        ?: source.moduleId
+                                                "$displayName CH${source.channel + 1}"
+                                            }
+                                            is TrackSoundSource.Felucca ->
+                                                trackFeluccaStates[index]?.let {
+                                                    "${it.engine.displayName}: ${it.presetName.ifBlank { "INIT" }}"
+                                                } ?: "Felucca"
+                                            else -> "Synth"
+                                        }
+                                    }
+                                },
+                            onSelectTrack = { trackIndex ->
+                                padCatalogueReturnTrack = null
+                                synthViewModel.selectTrack(trackIndex, focusTrack = true)
+                            },
                             onOpenSoundCatalogue = { synthViewModel.showPresetBrowser(true) },
                             onOpenPadCatalogue = { globalPadIndex ->
                                 if (padCatalogueReturnTrack == null && synthUiState.selectedPadIndex < 0) {
@@ -711,6 +742,8 @@ private fun CreateWorkspaceHost(
     synthViewModel: SynthViewModel,
     synthUiState: SynthUiState,
     activeSoundName: String,
+    trackLabels: List<String>,
+    onSelectTrack: (Int) -> Unit,
     onOpenSoundCatalogue: () -> Unit,
     onOpenPadCatalogue: (Int) -> Unit,
     onOpenPadShape: (Int) -> Unit,
@@ -777,8 +810,11 @@ private fun CreateWorkspaceHost(
                         CreateSoundPill(
                             targetChip = targetChip,
                             soundName = activeSoundName,
-                            onClick = onOpenSoundCatalogue,
-                            modifier = Modifier.widthIn(min = 132.dp, max = 216.dp),
+                            selectedTrack = synthUiState.selectedTrack,
+                            trackLabels = trackLabels,
+                            onSelectTrack = onSelectTrack,
+                            onOpenCatalogue = onOpenSoundCatalogue,
+                            modifier = Modifier.widthIn(min = 152.dp, max = 236.dp),
                         )
                     }
                 }
@@ -801,7 +837,10 @@ private fun CreateWorkspaceHost(
                         CreateSoundPill(
                             targetChip = targetChip,
                             soundName = activeSoundName,
-                            onClick = onOpenSoundCatalogue,
+                            selectedTrack = synthUiState.selectedTrack,
+                            trackLabels = trackLabels,
+                            onSelectTrack = onSelectTrack,
+                            onOpenCatalogue = onOpenSoundCatalogue,
                             modifier = Modifier.weight(1f),
                         )
                         if (subMode == CreateSubMode.PERFORM) {
@@ -867,43 +906,160 @@ private fun CreateWorkspaceHost(
 private fun CreateSoundPill(
     targetChip: String,
     soundName: String,
-    onClick: () -> Unit,
+    selectedTrack: Int,
+    trackLabels: List<String>,
+    onSelectTrack: (Int) -> Unit,
+    onOpenCatalogue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
-    Row(
-        modifier =
-            modifier
-                .height(TouchTargetMin)
-                .clip(WorkspacePillShape)
-                .background(colors.soot0)
-                .border(BorderHairline, colors.hairline, WorkspacePillShape)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = Spacing.sm)
-                .testTag("create-sound-pill"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-    ) {
-        Text(
-            text = targetChip,
-            style = MonoMedium,
-            color = colors.amber,
-            maxLines = 1,
-        )
-        Text(
-            text = soundName,
-            style = LabelSmall,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            imageVector = Icons.Outlined.LibraryMusic,
-            contentDescription = "Open sound catalogue",
-            tint = colors.amber,
-            modifier = Modifier.size(16.dp),
-        )
+    val density = LocalDensity.current
+    val swipeThresholdPx = remember(density) { with(density) { 28.dp.toPx() } }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(TouchTargetMin)
+                    .clip(WorkspacePillShape)
+                    .background(colors.soot0)
+                    .border(BorderHairline, colors.hairline, WorkspacePillShape)
+                    .testTag("create-sound-pill"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(role = Role.Button, onClick = { menuExpanded = true })
+                        .pointerInput(selectedTrack, swipeThresholdPx) {
+                            var accumulatedDrag = 0f
+                            var steppedThisGesture = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    accumulatedDrag = 0f
+                                    steppedThisGesture = false
+                                },
+                                onDragEnd = {
+                                    accumulatedDrag = 0f
+                                    steppedThisGesture = false
+                                },
+                                onDragCancel = {
+                                    accumulatedDrag = 0f
+                                    steppedThisGesture = false
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (steppedThisGesture) return@detectHorizontalDragGestures
+                                    accumulatedDrag += dragAmount
+                                    val step = swipeDeltaToTrackStep(accumulatedDrag, swipeThresholdPx)
+                                    if (step != 0) {
+                                        steppedThisGesture = true
+                                        val nextTrack = stepActiveTrack(selectedTrack, step, trackLabels.size)
+                                        if (nextTrack != selectedTrack) {
+                                            onSelectTrack(nextTrack)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        .padding(start = Spacing.sm, end = Spacing.xs)
+                        .testTag("create-track-switcher"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                Text(
+                    text = targetChip,
+                    style = MonoMedium,
+                    color = colors.amber,
+                    maxLines = 1,
+                )
+                Text(
+                    text = soundName,
+                    style = LabelSmall,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ArrowDropDown,
+                    contentDescription = "Switch active track",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            Box(
+                modifier =
+                    Modifier
+                        .width(BorderHairline)
+                        .fillMaxHeight()
+                        .background(colors.hairline),
+            )
+
+            Box(
+                modifier =
+                    Modifier
+                        .size(width = 40.dp, height = TouchTargetMin)
+                        .clickable(role = Role.Button, onClick = onOpenCatalogue)
+                        .testTag("create-sound-catalogue-button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.LibraryMusic,
+                    contentDescription = "Open sound catalogue",
+                    tint = colors.amber,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            modifier =
+                Modifier
+                    .background(colors.soot1)
+                    .border(BorderHairline, colors.hairline)
+                    .heightIn(max = 320.dp)
+                    .testTag("create-track-dropdown"),
+        ) {
+            trackLabels.forEachIndexed { index, label ->
+                val isSelected = index == selectedTrack
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            Text(
+                                text = "T${index + 1}",
+                                style = MonoMedium,
+                                color = if (isSelected) colors.amber else colors.textSecondary,
+                            )
+                            Text(
+                                text = label,
+                                style = LabelSmall,
+                                color = if (isSelected) colors.textPrimary else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onSelectTrack(index)
+                    },
+                    modifier =
+                        Modifier
+                            .background(if (isSelected) colors.amber.copy(alpha = 0.12f) else colors.soot1)
+                            .testTag("create-track-option-${index + 1}"),
+                )
+            }
+        }
     }
 }
 

@@ -110,8 +110,6 @@ fun TimelineScreen(
     val tool = viewModel.tool.collectAsState().value
     val selectedClipIds = viewModel.selectedClipIds.collectAsState().value
     val deletedClipCount = viewModel.deletedClips.collectAsState().value.size
-    val canUndo = viewModel.canUndo.collectAsState().value
-    val canRedo = viewModel.canRedo.collectAsState().value
     val followPlayhead = viewModel.followPlayhead.collectAsState().value
     val toastMessage = viewModel.toastMessage.collectAsState().value
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -361,8 +359,6 @@ fun TimelineScreen(
                     tool = tool,
                     padIndex = selectedPad,
                     patternId = selectedPatternId,
-                    canUndo = canUndo,
-                    canRedo = canRedo,
                     showControls = showControls && showTransportControls,
                     allowControls = showTransportControls,
                     showAutomation = showAutomation,
@@ -377,8 +373,6 @@ fun TimelineScreen(
                     },
                     onPadPreviewStart = onPadPreviewStart,
                     onPadPreviewEnd = onPadPreviewEnd,
-                    onUndo = viewModel::undo,
-                    onRedo = viewModel::redo,
                     onToggleControls = { showControls = !showControls },
                     onToggleAutomation = { showAutomation = !showAutomation },
                     onOpenSourceDrawer = { showSourceDrawer = true },

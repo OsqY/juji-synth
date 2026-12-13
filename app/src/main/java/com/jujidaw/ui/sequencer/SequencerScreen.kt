@@ -7,6 +7,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -251,7 +254,14 @@ private fun SequencerTopBar(
         PatternSelector(
             selectedId = uiState.selectedPatternId,
             onSelect = onSelectPattern,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clipToBounds(),
+        )
+        Box(
+            modifier =
+                Modifier
+                    .width(BorderHairline)
+                    .height(24.dp)
+                    .background(colors.hairlineSubtle),
         )
         if (onPlaceOnTimeline != null) {
             SequencerIconButton(
@@ -352,14 +362,17 @@ private fun PatternSelector(
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
-    Row(
-        modifier =
-            modifier
-                .horizontalScroll(rememberScrollState()),
+    val listState = rememberLazyListState()
+    LaunchedEffect(selectedId) {
+        listState.animateScrollToItem((selectedId - 1).coerceAtLeast(0))
+    }
+    LazyRow(
+        state = listState,
+        modifier = modifier.clipToBounds(),
         horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        for (id in 0..15) {
+        items(16) { id ->
             val isSelected = id == selectedId
             Box(
                 // Touch target (≥44dp); visual is the inner 32dp chip.

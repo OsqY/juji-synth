@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RadioButtonChecked
@@ -55,10 +58,12 @@ import com.jujidaw.engine.LivePatternRecorder
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.TransportPosition
 import com.jujidaw.model.TransportState
+import com.jujidaw.project.StudioSessionStore
 import com.jujidaw.ui.components.SootTooltipBox
 import com.jujidaw.ui.components.SootValueScrubber
 import com.jujidaw.ui.theme.BorderHairline
 import com.jujidaw.ui.theme.MonoLarge
+import com.jujidaw.ui.theme.MonoMedium
 import com.jujidaw.ui.theme.RadiusSm
 import com.jujidaw.ui.theme.SootTheme
 import com.jujidaw.ui.theme.Spacing
@@ -89,12 +94,14 @@ fun StudioTransportBar(
             (context.applicationContext as? JujiDawApp)?.transportController
         }
 
-    Box(
+    BoxWithConstraints(
         modifier =
             modifier
                 .fillMaxWidth()
                 .background(colors.soot2),
     ) {
+        val compact = useCompactTransportLayout(maxWidth.value.toInt())
+
         Row(
             modifier =
                 Modifier
@@ -103,9 +110,9 @@ fun StudioTransportBar(
                         WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                     )
                     .heightIn(min = TransportHeight)
-                    .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    .padding(horizontal = if (compact) Spacing.xs else Spacing.sm, vertical = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else Spacing.xs),
         ) {
             if (leadingContent != null) {
                 leadingContent()
@@ -115,8 +122,13 @@ fun StudioTransportBar(
 
             TransportControlsCluster(
                 transportController = transportController,
+                compact = compact,
                 modifier = if (leadingContent == null) Modifier.weight(1f) else Modifier,
             )
+
+            TransportDivider()
+
+            StudioUndoRedoCluster(compact = compact)
 
             TransportDivider()
 
@@ -127,6 +139,7 @@ fun StudioTransportBar(
                     active = false,
                     activeColor = colors.amber,
                     onClick = onOpenUtility,
+                    compact = compact,
                     modifier = Modifier.testTag("studio-utility-button"),
                 )
             }
@@ -147,6 +160,7 @@ fun StudioTransportBar(
 @Composable
 private fun TransportControlsCluster(
     transportController: TransportController?,
+    compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
@@ -192,7 +206,7 @@ private fun TransportControlsCluster(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else Spacing.xs),
     ) {
         SootTooltipBox(tooltipText = "Play playback") {
             TransportIconChip(
@@ -200,6 +214,7 @@ private fun TransportControlsCluster(
                 contentDescription = "Play",
                 active = transportState.playing,
                 activeColor = colors.statePlay,
+                compact = compact,
                 onClick = {
                     if (transportController != null && !transportState.playing) {
                         LivePatternRecorder.cancelCountIn()
@@ -215,6 +230,7 @@ private fun TransportControlsCluster(
                 contentDescription = "Stop",
                 active = false,
                 activeColor = colors.amber,
+                compact = compact,
                 onClick = {
                     if (transportController != null) {
                         val wasActive =
@@ -241,6 +257,7 @@ private fun TransportControlsCluster(
             TransportRecordChip(
                 recording = transportState.recording || recorderActive,
                 countInBeat = countInBeat,
+                compact = compact,
                 onClick = {
                     if (transportController != null) {
                         if (countInBeat != null) {
@@ -263,7 +280,7 @@ private fun TransportControlsCluster(
             )
         }
 
-        TransportDivider()
+        if (!compact) TransportDivider()
 
         // Tabular Bar.Beat.Step readout — tap stops and returns to bar 1
         SootTooltipBox(tooltipText = "Tap to stop and return to bar 1") {
@@ -285,19 +302,19 @@ private fun TransportControlsCluster(
                         .semantics {
                             contentDescription = "Return to start. Position $formattedPosition"
                         }
-                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                        .padding(horizontal = if (compact) Spacing.xs else Spacing.md, vertical = Spacing.xs),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = formattedPosition,
                     color = colors.amber,
-                    style = MonoLarge,
+                    style = if (compact) MonoMedium else MonoLarge,
                     maxLines = 1,
                 )
             }
         }
 
-        TransportDivider()
+        if (!compact) TransportDivider()
 
         SootValueScrubber(
             label = "BPM",
@@ -317,6 +334,47 @@ private fun TransportControlsCluster(
 }
 
 @Composable
+private fun StudioUndoRedoCluster(
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    val canUndo by StudioSessionStore.canUndo.collectAsState()
+    val canRedo by StudioSessionStore.canRedo.collectAsState()
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else Spacing.xs),
+    ) {
+        SootTooltipBox(tooltipText = "Undo") {
+            TransportIconChip(
+                icon = Icons.AutoMirrored.Outlined.Undo,
+                contentDescription = "Undo",
+                active = false,
+                activeColor = colors.amber,
+                enabled = canUndo,
+                compact = compact,
+                onClick = { StudioSessionStore.undo() },
+                modifier = Modifier.testTag("studio-undo-button"),
+            )
+        }
+        SootTooltipBox(tooltipText = "Redo") {
+            TransportIconChip(
+                icon = Icons.AutoMirrored.Outlined.Redo,
+                contentDescription = "Redo",
+                active = false,
+                activeColor = colors.amber,
+                enabled = canRedo,
+                compact = compact,
+                onClick = { StudioSessionStore.redo() },
+                modifier = Modifier.testTag("studio-redo-button"),
+            )
+        }
+    }
+}
+
+@Composable
 private fun TransportIconChip(
     icon: ImageVector,
     contentDescription: String,
@@ -324,24 +382,35 @@ private fun TransportIconChip(
     activeColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    compact: Boolean = false,
 ) {
     val colors = SootTheme.colors
+    val touchWidth = if (compact) 34.dp else TouchTargetMin
+    val chipSize = if (compact) 30.dp else 36.dp
+    val iconSize = if (compact) 18.dp else 20.dp
+    val iconTint =
+        when {
+            !enabled -> colors.textSecondary.copy(alpha = 0.38f)
+            active -> activeColor
+            else -> colors.textPrimary
+        }
     Box(
         modifier =
             modifier
-                .size(TouchTargetMin)
-                .clickable(role = Role.Button, onClick = onClick),
+                .size(width = touchWidth, height = TouchTargetMin)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier =
                 Modifier
-                    .size(36.dp)
+                    .size(chipSize)
                     .clip(TransportChipShape)
-                    .background(if (active) activeColor.copy(alpha = 0.16f) else colors.soot1)
+                    .background(if (active && enabled) activeColor.copy(alpha = 0.16f) else colors.soot1)
                     .border(
                         BorderHairline,
-                        if (active) activeColor else colors.hairline,
+                        if (active && enabled) activeColor else colors.hairline,
                         TransportChipShape,
                     ),
             contentAlignment = Alignment.Center,
@@ -349,8 +418,8 @@ private fun TransportIconChip(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (active) activeColor else colors.textPrimary,
-                modifier = Modifier.size(20.dp),
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
             )
         }
     }
@@ -362,13 +431,16 @@ private fun TransportRecordChip(
     countInBeat: Int? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = SootTheme.colors
     val isCountingIn = countInBeat != null
+    val touchWidth = if (compact) 34.dp else TouchTargetMin
+    val chipSize = if (compact) 30.dp else 36.dp
     Box(
         modifier =
             modifier
-                .size(TouchTargetMin)
+                .size(width = touchWidth, height = TouchTargetMin)
                 .clickable(role = Role.Button, onClick = onClick)
                 .semantics {
                     contentDescription =
@@ -389,7 +461,7 @@ private fun TransportRecordChip(
         Box(
             modifier =
                 Modifier
-                    .size(36.dp)
+                    .size(chipSize)
                     .clip(TransportChipShape)
                     .background(
                         when {
