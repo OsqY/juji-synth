@@ -77,6 +77,8 @@ fun SootFader(
     accentColor: Color = SootTheme.colors.amber,
     enabled: Boolean = true,
     onDragEnd: () -> Unit = {},
+    showBuiltInMeter: Boolean = true,
+    accessibilityLabel: String? = null,
 ) {
     val colors = SootTheme.colors
     val density = LocalDensity.current
@@ -100,7 +102,7 @@ fun SootFader(
     Layout(
         modifier =
             modifier.semantics(mergeDescendants = true) {
-                contentDescription = label ?: "Fader"
+                contentDescription = accessibilityLabel ?: label ?: "Fader"
                 stateDescription = formattedState
                 progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, 0f..1f)
                 if (!enabled) disabled()
@@ -262,7 +264,12 @@ fun SootFader(
 
                 if (orientation == SootFaderOrientation.Vertical) {
                     val usableHeight = (size.height - paddingPx * 2f).coerceAtLeast(1f)
-                    val slotCenterX = size.width / 2f - 3.dp.toPx()
+                    val slotCenterX =
+                        if (showBuiltInMeter) {
+                            size.width / 2f - 3.dp.toPx()
+                        } else {
+                            size.width / 2f
+                        }
                     val meterLeft = slotCenterX + slotThickness / 2f + 4.dp.toPx()
 
                     drawRoundRect(
@@ -291,20 +298,22 @@ fun SootFader(
                         )
                     }
 
-                    drawRoundRect(
-                        color = colors.soot0,
-                        topLeft = Offset(meterLeft, paddingPx),
-                        size = Size(meterThickness, usableHeight),
-                        cornerRadius = CornerRadius(1.5.dp.toPx()),
-                    )
-                    if (peak > 0.005f) {
-                        val meterHeight = peak * usableHeight
+                    if (showBuiltInMeter) {
                         drawRoundRect(
-                            color = meterColor,
-                            topLeft = Offset(meterLeft, paddingPx + usableHeight - meterHeight),
-                            size = Size(meterThickness, meterHeight),
+                            color = colors.soot0,
+                            topLeft = Offset(meterLeft, paddingPx),
+                            size = Size(meterThickness, usableHeight),
                             cornerRadius = CornerRadius(1.5.dp.toPx()),
                         )
+                        if (peak > 0.005f) {
+                            val meterHeight = peak * usableHeight
+                            drawRoundRect(
+                                color = meterColor,
+                                topLeft = Offset(meterLeft, paddingPx + usableHeight - meterHeight),
+                                size = Size(meterThickness, meterHeight),
+                                cornerRadius = CornerRadius(1.5.dp.toPx()),
+                            )
+                        }
                     }
 
                     val capTopLeft = Offset(slotCenterX - capBreadthPx / 2f, capCenterY - capLengthPx / 2f)

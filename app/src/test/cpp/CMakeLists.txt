@@ -491,3 +491,15 @@ if(FELUCCA_SANITIZE)
     target_link_options(golden_master_render_test PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME golden_master_render COMMAND golden_master_render_test)
+
+add_executable(stereo_metering_test
+    StereoMeteringTest.cpp
+)
+target_link_libraries(stereo_metering_test PRIVATE audio_engine_host)
+set_target_properties(stereo_metering_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(stereo_metering_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(stereo_metering_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(stereo_metering_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME stereo_metering COMMAND stereo_metering_test)

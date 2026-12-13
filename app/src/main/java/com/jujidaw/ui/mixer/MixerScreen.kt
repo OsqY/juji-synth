@@ -2,6 +2,7 @@ package com.jujidaw.ui.mixer
 
 import android.content.res.Configuration
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -123,9 +128,9 @@ fun MixerScreen(
 ) {
     val colors = SootTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    // Intentional non-delegated State<FloatArray> holder so peakLevel lambdas read values
+    // Intentional non-delegated State<StereoMeterSnapshot> holder so meter lambdas read values
     // strictly inside Canvas draw scope without triggering MixerScreen recomposition.
-    val peakLevelsState = viewModel.peakLevels.collectAsStateWithLifecycle()
+    val stereoMetersState = viewModel.stereoMeters.collectAsStateWithLifecycle()
     val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -213,8 +218,12 @@ fun MixerScreen(
                             roleLabel = roleLabel,
                             channel = ch,
                             isSelected = state.selectedChannel == index,
+                            isLandscape = isLandscape,
                             midiLearnTarget = state.midiLearnTarget,
-                            peakLevel = { peakLevelsState.value.getOrElse(index) { 0f } },
+                            leftLevel = { stereoMetersState.value.leftLevel(index) },
+                            rightLevel = { stereoMetersState.value.rightLevel(index) },
+                            leftClipped = { stereoMetersState.value.leftClipped(index) },
+                            rightClipped = { stereoMetersState.value.rightClipped(index) },
                             onSelect = { viewModel.selectChannel(index) },
                             onFaderChange = { viewModel.setChannelFader(index, it) },
                             onFaderDragEnd = { viewModel.onFaderDragEnd(index) },
@@ -247,7 +256,11 @@ fun MixerScreen(
 
                 MasterStrip(
                     masterFaderDb = state.master.faderDb,
-                    peakLevel = { peakLevelsState.value.getOrElse(16) { 0f } },
+                    isLandscape = isLandscape,
+                    leftLevel = { stereoMetersState.value.masterLeft },
+                    rightLevel = { stereoMetersState.value.masterRight },
+                    leftClipped = { stereoMetersState.value.masterLeftClipped },
+                    rightClipped = { stereoMetersState.value.masterRightClipped },
                     onFaderChange = viewModel::setMasterFader,
                     onFaderDragEnd = viewModel::onMasterFaderDragEnd,
                     modifier = Modifier.fillMaxHeight(),
@@ -426,8 +439,12 @@ private fun ChannelStrip(
     roleLabel: String,
     channel: ChannelState,
     isSelected: Boolean,
+    isLandscape: Boolean,
     midiLearnTarget: MidiTarget?,
-    peakLevel: () -> Float,
+    leftLevel: () -> Float,
+    rightLevel: () -> Float,
+    leftClipped: () -> Boolean,
+    rightClipped: () -> Boolean,
     onSelect: () -> Unit,
     onFaderChange: (Float) -> Unit,
     onFaderDragEnd: () -> Unit = {},
@@ -446,11 +463,15 @@ private fun ChannelStrip(
     val colors = SootTheme.colors
     val trackHue = SootTrackHues[trackIndex % SootTrackHues.size]
     val faderNorm = dbToNormalizedFader(channel.faderDb)
+    val stripWidth = mixerChannelStripWidthDp(isLandscape).dp
+    val panSize = if (isLandscape) 44.dp else 36.dp
+    val sendSize = if (isLandscape) 38.dp else 32.dp
+    val fxHeight = if (isLandscape) 36.dp else 32.dp
 
     Column(
         modifier =
             modifier
-                .width(164.dp)
+                .width(stripWidth)
                 .clip(MixerStripShape)
                 .background(if (isSelected) colors.soot2 else colors.soot1)
                 .border(
@@ -458,7 +479,7 @@ private fun ChannelStrip(
                     color = if (isSelected) colors.amber else colors.hairlineSubtle,
                     shape = MixerStripShape,
                 ).clickable(onClick = onSelect)
-                .padding(Spacing.sm)
+                .padding(6.dp)
                 .testTag("mixer-channel-$trackIndex"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -470,102 +491,102 @@ private fun ChannelStrip(
                     .background(trackHue),
         )
 
-        Spacer(Modifier.height(Spacing.xs))
+        Spacer(Modifier.height(4.dp))
+
+        Text(
+            text = "T${trackIndex + 1}·$roleLabel",
+            color = if (isSelected) colors.amber else colors.textPrimary,
+            style = LabelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text(
+            text = formatDb(channel.faderDb),
+            color = colors.textSecondary,
+            style = MonoMedium,
+            maxLines = 1,
+        )
+
+        Spacer(Modifier.height(4.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "T${trackIndex + 1}·$roleLabel",
-                color = if (isSelected) colors.amber else colors.textPrimary,
-                style = LabelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = formatDb(channel.faderDb),
-                color = colors.textSecondary,
-                style = MonoMedium,
-                maxLines = 1,
-            )
-        }
-
-        Spacer(Modifier.height(Spacing.xs))
-
-        SootFader(
-            value = faderNorm,
-            onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
-            onDragEnd = onFaderDragEnd,
-            defaultValue = UNITY_FADER_NORMALIZED,
-            peakLevel = peakLevel,
-            label = "Track ${trackIndex + 1} fader",
-            valueText = formatDb(channel.faderDb),
-            accentColor = trackHue,
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .heightIn(min = 140.dp)
-                    .testTag("mixer-fader-$trackIndex"),
-        )
-
-        Spacer(Modifier.height(Spacing.xs))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    .heightIn(min = 120.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            SootTooltipBox(tooltipText = "Mute track", modifier = Modifier.weight(1f)) {
-                SootToggle(
-                    checked = channel.mute,
-                    onCheckedChange = { onMuteToggle() },
-                    label = "M",
-                    role = SootToggleRole.Mute,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .semantics {
-                                contentDescription = "Mute"
-                                stateDescription = if (channel.mute) "On" else "Off"
-                            },
-                )
-            }
-            SootTooltipBox(tooltipText = "Solo track", modifier = Modifier.weight(1f)) {
-                SootToggle(
-                    checked = channel.solo,
-                    onCheckedChange = { onSoloToggle() },
-                    label = "S",
-                    role = SootToggleRole.Solo,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .semantics {
-                                contentDescription = "Solo"
-                                stateDescription = if (channel.solo) "On" else "Off"
-                            },
-                )
-            }
-            SootTooltipBox(tooltipText = "Record arm track", modifier = Modifier.weight(1f)) {
-                SootToggle(
-                    checked = channel.arm,
-                    onCheckedChange = { onArmToggle() },
-                    label = "R",
-                    role = SootToggleRole.Record,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .semantics {
-                                contentDescription = "Record arm"
-                                stateDescription = if (channel.arm) "On" else "Off"
-                            },
-                )
-            }
+            SootFader(
+                value = faderNorm,
+                onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
+                onDragEnd = onFaderDragEnd,
+                defaultValue = UNITY_FADER_NORMALIZED,
+                showBuiltInMeter = false,
+                label = null,
+                valueText = null,
+                accessibilityLabel = "Track ${trackIndex + 1} fader",
+                accentColor = trackHue,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("mixer-fader-$trackIndex"),
+            )
+            SootStereoMeter(
+                leftLevel = leftLevel,
+                rightLevel = rightLevel,
+                leftClipped = leftClipped,
+                rightClipped = rightClipped,
+                modifier =
+                    Modifier
+                        .fillMaxHeight()
+                        .testTag("mixer-meter-$trackIndex"),
+            )
         }
 
-        Spacer(Modifier.height(Spacing.xs))
+        Spacer(Modifier.height(4.dp))
+
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(28.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            CompactStripToggle(
+                label = "M",
+                checked = channel.mute,
+                activeColor = colors.stateMute,
+                onActiveColor = colors.textPrimary,
+                contentDescription = "Mute",
+                onClick = onMuteToggle,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            CompactStripToggle(
+                label = "S",
+                checked = channel.solo,
+                activeColor = colors.stateSolo,
+                onActiveColor = colors.onStateSolo,
+                contentDescription = "Solo",
+                onClick = onSoloToggle,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            CompactStripToggle(
+                label = "R",
+                checked = channel.arm,
+                activeColor = colors.stateRecord,
+                onActiveColor = colors.onStateRecord,
+                contentDescription = "Record arm",
+                onClick = onArmToggle,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
 
         SootDial(
             value = ((channel.pan + 1f) / 2f).coerceIn(0f, 1f),
@@ -574,13 +595,13 @@ private fun ChannelStrip(
             label = "Pan",
             valueText = formatPan(channel.pan),
             defaultValue = 0.5f,
-            size = 54.dp,
+            size = panSize,
             accentColor = colors.signalTeal,
             isMidiLearning = midiLearnTarget == MidiTarget.ChannelPan(trackIndex),
             modifier = Modifier.testTag("mixer-pan-$trackIndex"),
         )
 
-        Spacer(Modifier.height(Spacing.xs))
+        Spacer(Modifier.height(4.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -590,10 +611,10 @@ private fun ChannelStrip(
                 value = channel.sendA.coerceIn(0f, 1f),
                 onValueChange = onSendAChange,
                 onDragEnd = onSendADragEnd,
-                label = "Send A",
+                label = "A",
                 valueText = "${(channel.sendA.coerceIn(0f, 1f) * 100f).roundToInt()}%",
                 defaultValue = 0f,
-                size = TouchTargetMin,
+                size = sendSize,
                 accentColor = colors.signalTeal,
                 isMidiLearning = midiLearnTarget == MidiTarget.SendLevel(trackIndex, 0),
             )
@@ -601,23 +622,75 @@ private fun ChannelStrip(
                 value = channel.sendB.coerceIn(0f, 1f),
                 onValueChange = onSendBChange,
                 onDragEnd = onSendBDragEnd,
-                label = "Send B",
+                label = "B",
                 valueText = "${(channel.sendB.coerceIn(0f, 1f) * 100f).roundToInt()}%",
                 defaultValue = 0f,
-                size = TouchTargetMin,
+                size = sendSize,
                 accentColor = colors.signalTeal,
                 isMidiLearning = midiLearnTarget == MidiTarget.SendLevel(trackIndex, 1),
             )
         }
 
-        Spacer(Modifier.height(Spacing.xs))
+        Spacer(Modifier.height(4.dp))
 
         val activeInsertCount = channel.inserts.count { it.type != SynthEngine.EffectType.None }
-        MixerPillButton(
-            label = if (activeInsertCount == 0) "FX" else "FX ($activeInsertCount)",
-            onClick = onShowInsertSheet,
-            active = activeInsertCount > 0,
-            modifier = Modifier.fillMaxWidth().testTag("mixer-channel-fx-$trackIndex"),
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(fxHeight)
+                    .clip(MixerButtonShape)
+                    .background(if (activeInsertCount > 0) colors.amberSubtle else colors.soot0)
+                    .border(
+                        BorderHairline,
+                        if (activeInsertCount > 0) colors.amber else colors.hairline,
+                        MixerButtonShape,
+                    ).clickable(role = Role.Button, onClick = onShowInsertSheet)
+                    .testTag("mixer-channel-fx-$trackIndex"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (activeInsertCount == 0) "FX" else "FX ($activeInsertCount)",
+                color = if (activeInsertCount > 0) colors.amber else colors.textPrimary,
+                style = LabelSmall,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactStripToggle(
+    label: String,
+    checked: Boolean,
+    activeColor: Color,
+    onActiveColor: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    Box(
+        modifier =
+            modifier
+                .clip(MixerSmallShape)
+                .background(if (checked) activeColor else colors.soot0)
+                .border(
+                    BorderHairline,
+                    if (checked) activeColor else colors.hairline,
+                    MixerSmallShape,
+                ).clickable(role = Role.Button, onClick = onClick)
+                .semantics {
+                    this.contentDescription = contentDescription
+                    this.stateDescription = if (checked) "On" else "Off"
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (checked) onActiveColor else colors.textSecondary,
+            style = LabelSmall,
+            maxLines = 1,
         )
     }
 }
@@ -625,20 +698,25 @@ private fun ChannelStrip(
 @Composable
 private fun MasterStrip(
     masterFaderDb: Float,
-    peakLevel: () -> Float,
+    isLandscape: Boolean,
+    leftLevel: () -> Float,
+    rightLevel: () -> Float,
+    leftClipped: () -> Boolean,
+    rightClipped: () -> Boolean,
     onFaderChange: (Float) -> Unit,
     onFaderDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = SootTheme.colors
+    val stripWidth = mixerMasterStripWidthDp(isLandscape).dp
     Column(
         modifier =
             modifier
-                .width(108.dp)
+                .width(stripWidth)
                 .clip(MixerStripShape)
                 .background(colors.soot2)
                 .border(BorderHairline, colors.hairline, MixerStripShape)
-                .padding(Spacing.sm)
+                .padding(6.dp)
                 .testTag("mixer-master"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -650,44 +728,117 @@ private fun MasterStrip(
                     .background(colors.amber),
         )
 
-        Spacer(Modifier.height(Spacing.xs))
+        Spacer(Modifier.height(4.dp))
+
+        Text(
+            text = "MST",
+            color = colors.amber,
+            style = LabelSmall,
+            maxLines = 1,
+        )
+
+        Text(
+            text = formatDb(masterFaderDb),
+            color = colors.textPrimary,
+            style = MonoMedium,
+            maxLines = 1,
+        )
+
+        Spacer(Modifier.height(4.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "MST",
-                color = colors.amber,
-                style = LabelSmall,
-                maxLines = 1,
-            )
-            Text(
-                text = formatDb(masterFaderDb),
-                color = colors.textPrimary,
-                style = MonoMedium,
-                maxLines = 1,
-            )
-        }
-
-        Spacer(Modifier.height(Spacing.sm))
-
-        SootFader(
-            value = dbToNormalizedFader(masterFaderDb),
-            onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
-            onDragEnd = onFaderDragEnd,
-            defaultValue = UNITY_FADER_NORMALIZED,
-            peakLevel = peakLevel,
-            label = "Master fader",
-            valueText = formatDb(masterFaderDb),
-            accentColor = colors.amber,
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .heightIn(min = 140.dp),
+                    .heightIn(min = 120.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SootFader(
+                value = dbToNormalizedFader(masterFaderDb),
+                onValueChange = { onFaderChange(normalizedFaderToDb(it)) },
+                onDragEnd = onFaderDragEnd,
+                defaultValue = UNITY_FADER_NORMALIZED,
+                showBuiltInMeter = false,
+                label = null,
+                valueText = null,
+                accessibilityLabel = "Master fader",
+                accentColor = colors.amber,
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+            )
+            SootStereoMeter(
+                leftLevel = leftLevel,
+                rightLevel = rightLevel,
+                leftClipped = leftClipped,
+                rightClipped = rightClipped,
+                modifier =
+                    Modifier
+                        .fillMaxHeight()
+                        .testTag("mixer-meter-master"),
+            )
+        }
+    }
+}
+
+/**
+ * Slim dual-bar (L/R) vertical peak meter reading values strictly inside [Canvas]
+ * so 33 Hz meter updates never trigger Compose recomposition.
+ */
+@Composable
+private fun SootStereoMeter(
+    leftLevel: () -> Float,
+    rightLevel: () -> Float,
+    leftClipped: () -> Boolean,
+    rightClipped: () -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SootTheme.colors
+    Canvas(modifier = modifier.width(12.dp)) {
+        val barWidth = 4.dp.toPx()
+        val gapPx = 2.dp.toPx()
+        val clipHeight = 2.dp.toPx()
+        val trackTop = clipHeight + gapPx
+        val trackHeight = (size.height - trackTop).coerceAtLeast(1f)
+        val radius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+
+        val bars = arrayOf(
+            Triple(0f, leftLevel().coerceIn(0f, 1f), leftClipped()),
+            Triple(barWidth + gapPx, rightLevel().coerceIn(0f, 1f), rightClipped()),
         )
+
+        for ((x, level, clipped) in bars) {
+            drawRoundRect(
+                color = if (clipped) colors.stateRecord else colors.soot0,
+                topLeft = Offset(x, 0f),
+                size = Size(barWidth, clipHeight),
+                cornerRadius = radius,
+            )
+            drawRoundRect(
+                color = colors.soot0,
+                topLeft = Offset(x, trackTop),
+                size = Size(barWidth, trackHeight),
+                cornerRadius = radius,
+            )
+            if (level > 0.005f) {
+                val fillH = level * trackHeight
+                val fillColor =
+                    when {
+                        level >= 0.98f -> colors.stateRecord
+                        level >= 0.80f -> colors.amber
+                        else -> colors.signalTeal
+                    }
+                drawRoundRect(
+                    color = fillColor,
+                    topLeft = Offset(x, trackTop + trackHeight - fillH),
+                    size = Size(barWidth, fillH),
+                    cornerRadius = radius,
+                )
+            }
+        }
     }
 }
 

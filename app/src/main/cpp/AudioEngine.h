@@ -181,6 +181,7 @@ public:
     jujidaw::fm1::Fm1ModuleHost* getFm1ModuleByIndex(int index) const noexcept;
     void setFocusedFm1Module(const char* moduleId) noexcept;
     float getMasterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
+    void readAndResetStereoPeaks(float* out34);
     AudioRecorder& getRecorder() { return recorder_; }
     TimeStretchWorker& getTimeStretchWorker() { return timeStretchWorker_; }
     jujidaw::Transport& getTransport() { return transport_; }
@@ -299,6 +300,8 @@ private:
 
     // Master peak level (for metering, read from UI thread)
     std::atomic<float> masterPeak_{0.0f};
+    std::atomic<float> masterPeakLeft_{0.0f};
+    std::atomic<float> masterPeakRight_{0.0f};
     float masterPeakDecayFactor_ = 0.99977f;
     std::atomic<bool> bluetoothOutput_{false};
 

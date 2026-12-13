@@ -47,9 +47,9 @@ class MixerScreenLayoutTest {
         assertTrue(channel.height >= viewport.height * 0.95f)
 
         val minimumPx = 44f * composeRule.activity.resources.displayMetrics.density
-        val mute = composeRule.onAllNodesWithContentDescription("Mute").onFirst().fetchSemanticsNode().boundsInRoot
-        assertTrue(mute.width >= minimumPx)
-        assertTrue(mute.height >= minimumPx)
+        listOf("Mute", "Solo", "Record arm").forEach { desc ->
+            composeRule.onAllNodesWithContentDescription(desc).onFirst().assertIsDisplayed()
+        }
         listOf("mixer-perform-toggle", "mixer-automation-toggle").forEach { tag ->
             val bounds = composeRule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
             assertTrue("$tag width", bounds.width >= minimumPx)

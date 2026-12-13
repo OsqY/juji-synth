@@ -296,6 +296,11 @@ int AudioEngine::renderBlock(float* outputBuffer, int numFrames, bool isOffline)
     }
     const bool btCeiling = !isOffline && bluetoothOutput_.load(std::memory_order_acquire);
 
+    float blockPeakL[MAX_TRACKS] = {};
+    float blockPeakR[MAX_TRACKS] = {};
+    float blockMasterL = 0.0f;
+    float blockMasterR = 0.0f;
+
     for (int i = 0; i < numFrames; i++) {
         transport_.processFrame(*this);
         instrumentSourcesL_.fill(0.0f);
@@ -347,6 +352,13 @@ int AudioEngine::renderBlock(float* outputBuffer, int numFrames, bool isOffline)
                 sendBL = sendBR = 0.0f;
             } else if (muted) {
                 outL = outR = 0.0f;
+            }
+
+            if (!isOffline) {
+                const float aL = std::abs(outL);
+                const float aR = std::abs(outR);
+                if (aL > blockPeakL[t]) blockPeakL[t] = aL;
+                if (aR > blockPeakR[t]) blockPeakR[t] = aR;
             }
 
             mainSumL += outL;
@@ -428,14 +440,33 @@ int AudioEngine::renderBlock(float* outputBuffer, int numFrames, bool isOffline)
         }
 
         if (!isOffline) {
+            const float mL = std::abs(sampleL);
+            const float mR = std::abs(sampleR);
+            if (mL > blockMasterL) blockMasterL = mL;
+            if (mR > blockMasterR) blockMasterR = mR;
             // Master peak with immediate attack / ~10ms exponential decay
-            float absSample = std::max(std::abs(sampleL), std::abs(sampleR));
+            float absSample = std::max(mL, mR);
             float decay = masterPeak_.load(std::memory_order_relaxed) * masterPeakDecayFactor_;
             masterPeak_.store(std::max(absSample, decay), std::memory_order_relaxed);
         }
 
         scopeBuffer_[scopeWriteIndex_] = 0.5f * (sampleL + sampleR);
         scopeWriteIndex_ = (scopeWriteIndex_ + 1) % SCOPE_SIZE;
+    }
+
+    if (!isOffline) {
+        for (int t = 0; t < MAX_TRACKS; t++) {
+            if (blockPeakL[t] > 0.0f || blockPeakR[t] > 0.0f) {
+                channels_[t].publishStereoBlockPeaks(blockPeakL[t], blockPeakR[t]);
+            }
+        }
+        auto atomicMax = [](std::atomic<float>& dst, float value) {
+            float cur = dst.load(std::memory_order_relaxed);
+            while (value > cur && !dst.compare_exchange_weak(cur, value, std::memory_order_relaxed, std::memory_order_relaxed)) {
+            }
+        };
+        if (blockMasterL > 0.0f) atomicMax(masterPeakLeft_, blockMasterL);
+        if (blockMasterR > 0.0f) atomicMax(masterPeakRight_, blockMasterR);
     }
 
     // Sync voice bookkeeping on the synth instrument.
@@ -831,4 +862,13 @@ void AudioEngine::applyPadSynthState(int padIndex, const SynthParams& params) {
     if (synth) {
         synth->setParams(params);
     }
+}
+
+void AudioEngine::readAndResetStereoPeaks(float* out34) {
+    if (out34 == nullptr) return;
+    for (int t = 0; t < MAX_TRACKS; t++) {
+        channels_[t].readAndResetStereoPeaks(out34[2 * t], out34[2 * t + 1]);
+    }
+    out34[32] = masterPeakLeft_.exchange(0.0f, std::memory_order_acq_rel);
+    out34[33] = masterPeakRight_.exchange(0.0f, std::memory_order_acq_rel);
 }

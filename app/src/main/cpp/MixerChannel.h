@@ -74,6 +74,8 @@ public:
     float getSendALevel() const { return sendALevel_; }
     float getSendBLevel() const { return sendBLevel_; }
     float getLevel() const { return peakLevel_.load(std::memory_order_relaxed); }
+    void publishStereoBlockPeaks(float blockPeakL, float blockPeakR);
+    void readAndResetStereoPeaks(float& outL, float& outR);
     EffectType getInsertType(int slot) const {
         return (slot >= 0 && slot < MAX_INSERTS) ? inserts_[slot].type : EffectType::None;
     }
@@ -119,6 +121,8 @@ private:
 
     // Peak level with fast-attach / exponential-decay (approx 10ms decay)
     std::atomic<float> peakLevel_{0.0f};
+    std::atomic<float> peakLeft_{0.0f};
+    std::atomic<float> peakRight_{0.0f};
     float peakDecayFactor_ = 0.99977f; // exp(-1/(44100*0.01)), recomputed in init()
 };
 

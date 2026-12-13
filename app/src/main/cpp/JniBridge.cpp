@@ -1054,6 +1054,15 @@ Java_com_jujidaw_audio_SynthEngine_nativeGetMasterLevel(JNIEnv* /*env*/, jclass 
     return SynthEngine::getInstance().getAudioEngine().getMasterPeak();
 }
 
+JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_SynthEngine_nativeGetStereoPeaks(JNIEnv* env, jclass /*clazz*/,
+                                                        jfloatArray outArray) {
+    if (outArray == nullptr || env->GetArrayLength(outArray) < 34) return;
+    float peaks[34] = {};
+    SynthEngine::getInstance().getAudioEngine().readAndResetStereoPeaks(peaks);
+    env->SetFloatArrayRegion(outArray, 0, 34, peaks);
+}
+
 // ========== Offline render ==========
 
 JNIEXPORT jboolean JNICALL

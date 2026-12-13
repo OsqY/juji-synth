@@ -109,6 +109,25 @@ private fun mixerUiState(state: MixerState): MixerUiState =
     )
 
 /**
+ * Immutable stereo L/R meter snapshot (16 channels + Master = 34 entries)
+ * read strictly inside Canvas draw scope.
+ */
+class StereoMeterSnapshot(
+    val levels: FloatArray = FloatArray(MIXER_STEREO_PEAK_FLOATS),
+    val clipped: BooleanArray = BooleanArray(MIXER_STEREO_PEAK_FLOATS),
+    val revision: Long = 0L,
+) {
+    fun leftLevel(channelIndex: Int): Float = levels.getOrElse(channelIndex * 2) { 0f }
+    fun rightLevel(channelIndex: Int): Float = levels.getOrElse(channelIndex * 2 + 1) { 0f }
+    fun leftClipped(channelIndex: Int): Boolean = clipped.getOrElse(channelIndex * 2) { false }
+    fun rightClipped(channelIndex: Int): Boolean = clipped.getOrElse(channelIndex * 2 + 1) { false }
+    val masterLeft: Float get() = levels[32]
+    val masterRight: Float get() = levels[33]
+    val masterLeftClipped: Boolean get() = clipped[32]
+    val masterRightClipped: Boolean get() = clipped[33]
+}
+
+/**
  * ViewModel for the mixer / FX screen.
  *
  * Manages 16 channel strips + master, insert FX chains, send levels,
@@ -128,9 +147,9 @@ class MixerViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(mixerUiState(MixerSessionStore.snapshot()))
     val uiState: StateFlow<MixerUiState> = _uiState.asStateFlow()
 
-    /** High-frequency peak meter levels (0..15 channels, 16 master) read in draw phase. */
-    private val _peakLevels = MutableStateFlow(FloatArray(17))
-    val peakLevels: StateFlow<FloatArray> = _peakLevels.asStateFlow()
+    /** High-frequency stereo L/R peak meter snapshot (0..15 channels, 16 master) read in draw phase. */
+    private val _stereoMeters = MutableStateFlow(StereoMeterSnapshot())
+    val stereoMeters: StateFlow<StereoMeterSnapshot> = _stereoMeters.asStateFlow()
 
     /** Application-wide MIDI router reference.  null until app is initialised. */
     var midiRouter: MidiRouter? = null
@@ -155,49 +174,64 @@ class MixerViewModel : ViewModel() {
 
     private fun startLevelPolling() {
         viewModelScope.launch {
-            var lastEmitted = _peakLevels.value
-            val scratch = FloatArray(17)
+            val rawScratch = FloatArray(MIXER_STEREO_PEAK_FLOATS)
+            val smoothed = FloatArray(MIXER_STEREO_PEAK_FLOATS)
+            val clipTimers = FloatArray(MIXER_STEREO_PEAK_FLOATS)
+            val clipFlags = BooleanArray(MIXER_STEREO_PEAK_FLOATS)
+            var wasSilent = true
+            var rev = 0L
+            val pollMs = 30L
+            val dtSec = pollMs / 1000f
+
             while (isActive) {
                 if (!SynthEngine.isLoaded) {
-                    var anyNonZero = false
-                    for (i in 0 until 17) {
-                        if (lastEmitted[i] != 0f) {
-                            anyNonZero = true
-                            break
-                        }
-                    }
-                    if (anyNonZero) {
-                        val zeroed = FloatArray(17)
-                        lastEmitted = zeroed
-                        _peakLevels.value = zeroed
+                    if (!wasSilent) {
+                        smoothed.fill(0f)
+                        clipTimers.fill(0f)
+                        clipFlags.fill(false)
+                        wasSilent = true
+                        _stereoMeters.value = StereoMeterSnapshot(revision = ++rev)
                     }
                     delay(250)
                     continue
                 }
 
-                for (index in 0 until 16) {
-                    val level =
-                        try {
-                            SynthEngine.getChannelLevel(index)
-                        } catch (_: Exception) {
-                            0f
-                        }
-                    scratch[index] = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+                try {
+                    SynthEngine.getStereoPeaks(rawScratch)
+                } catch (_: Exception) {
+                    rawScratch.fill(0f)
                 }
-                val rawMaster =
-                    try {
-                        SynthEngine.getMasterLevel()
-                    } catch (_: Exception) {
-                        0f
-                    }
-                scratch[16] = if (rawMaster.isFinite()) rawMaster.coerceIn(0f, 1f) else 0f
 
-                if (!scratch.contentEquals(lastEmitted)) {
-                    val snapshot = scratch.copyOf()
-                    lastEmitted = snapshot
-                    _peakLevels.value = snapshot
+                var anyActive = false
+                for (i in 0 until MIXER_STEREO_PEAK_FLOATS) {
+                    val raw = rawScratch[i]
+                    val incomingNorm = linearPeakToMeterNormalized(raw)
+                    val nextLevel = stepMeterBallistic(smoothed[i], incomingNorm, dtSec)
+                    smoothed[i] = nextLevel
+
+                    if (raw.isFinite() && raw >= METER_CLIP_LINEAR_THRESHOLD) {
+                        clipTimers[i] = METER_CLIP_HOLD_SEC
+                    } else if (clipTimers[i] > 0f) {
+                        clipTimers[i] = (clipTimers[i] - dtSec).coerceAtLeast(0f)
+                    }
+                    val clipped = clipTimers[i] > 0f
+                    clipFlags[i] = clipped
+
+                    if (nextLevel > 0f || clipped) {
+                        anyActive = true
+                    }
                 }
-                delay(50)
+
+                if (anyActive || !wasSilent) {
+                    wasSilent = !anyActive
+                    _stereoMeters.value =
+                        StereoMeterSnapshot(
+                            levels = smoothed.copyOf(),
+                            clipped = clipFlags.copyOf(),
+                            revision = ++rev,
+                        )
+                }
+                delay(pollMs)
             }
         }
     }

@@ -666,6 +666,7 @@ object SynthEngine {
     external fun nativeGetMasterFaderDb(): Float
 
     external fun nativeGetMasterLevel(): Float
+    external fun nativeGetStereoPeaks(out: FloatArray)
 
     external fun nativeReorderChannelInserts(
         trackIndex: Int,
@@ -793,7 +794,15 @@ object SynthEngine {
 
     fun getMasterFaderDb(): Float = nativeGetMasterFaderDb()
 
+    const val STEREO_PEAK_COUNT = 34
+
     fun getMasterLevel(): Float = nativeGetMasterLevel()
+
+    fun getStereoPeaks(out: FloatArray): Boolean {
+        if (!isLoaded || out.size < STEREO_PEAK_COUNT) return false
+        nativeGetStereoPeaks(out)
+        return true
+    }
 
     fun reorderChannelInserts(
         trackIndex: Int,

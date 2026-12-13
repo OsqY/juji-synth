@@ -10,6 +10,9 @@ MixerChannel::MixerChannel() {
 void MixerChannel::init(double sampleRate) {
     sampleRate_ = sampleRate;
     peakDecayFactor_ = std::exp(-1.0f / static_cast<float>(sampleRate * 0.01));
+    peakLevel_.store(0.0f, std::memory_order_relaxed);
+    peakLeft_.store(0.0f, std::memory_order_relaxed);
+    peakRight_.store(0.0f, std::memory_order_relaxed);
     for (auto& slot : inserts_) {
         slot.filter.init(sampleRate);
         slot.reverb.init(sampleRate);
@@ -203,6 +206,21 @@ void MixerChannel::processInputStereo(
     const float absSample = std::max(std::abs(outL), std::abs(outR));
     const float decay = peakLevel_.load(std::memory_order_relaxed) * peakDecayFactor_;
     peakLevel_.store(std::max(absSample, decay), std::memory_order_relaxed);
+}
+
+void MixerChannel::publishStereoBlockPeaks(float blockPeakL, float blockPeakR) {
+    auto atomicMax = [](std::atomic<float>& dst, float value) {
+        float cur = dst.load(std::memory_order_relaxed);
+        while (value > cur && !dst.compare_exchange_weak(cur, value, std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+    };
+    if (blockPeakL > 0.0f) atomicMax(peakLeft_, blockPeakL);
+    if (blockPeakR > 0.0f) atomicMax(peakRight_, blockPeakR);
+}
+
+void MixerChannel::readAndResetStereoPeaks(float& outL, float& outR) {
+    outL = peakLeft_.exchange(0.0f, std::memory_order_acq_rel);
+    outR = peakRight_.exchange(0.0f, std::memory_order_acq_rel);
 }
 
 void MixerChannel::reorderInserts(int fromSlot, int toSlot) {
