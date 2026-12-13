@@ -472,37 +472,16 @@ class ProjectRepository(private val context: Context) {
                 .getOrElse { return@withContext Result.failure(it) }
 
             onProgress(0f)
-
-            // Seek to start.
-            transportController.seek(TransportPosition())
-
-            // Start offline render.
-            if (!SynthEngine.startOfflineRender(outputPath, timing.totalSamples)) {
-                return@withContext Result.failure(IOException("Failed to start offline render"))
-            }
-            onProgress(0.1f)
-
-            // Run transport through the arrangement.
-            transportController.play()
-
-            // Wait for the arrangement to finish.
-            delay(timing.waitMillis)
-            onProgress(0.8f)
-
-            transportController.stop()
-
-            // Stop the engine to ensure the audio callback is done before
-            // writing the WAV file from the captured buffer.
+            transportController.pushScheduleSnapshot()
             SynthEngine.stop()
+            onProgress(0.2f)
 
-            // Stop offline render (writes WAV file).
-            SynthEngine.stopOfflineRender()
+            val ok = SynthEngine.renderOfflineToWav(outputPath, trackIndex = -1, totalSamples = timing.totalSamples)
+            onProgress(0.95f)
+            SynthEngine.start()
             onProgress(1f)
 
-            // Restart the engine.
-            SynthEngine.start()
-
-            Result.success(Unit)
+            if (ok) Result.success(Unit) else Result.failure(IOException("Offline render failed"))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -527,23 +506,16 @@ class ProjectRepository(private val context: Context) {
             val timing = calculateProjectExportTiming(arrangement, bpm)
                 .getOrElse { return@withContext Result.failure(it) }
 
-            transportController.seek(TransportPosition())
+            transportController.pushScheduleSnapshot()
+            SynthEngine.stop()
 
             for (track in 0 until trackCount) {
                 val stemPath = File(outputDir, "stem_track_${track + 1}.wav").absolutePath
-                if (!SynthEngine.startOfflineRenderForTrack(stemPath, track, timing.totalSamples)) {
-                    continue
-                }
-
-                transportController.play()
-                delay(timing.waitMillis)
-                transportController.stop()
-
-                SynthEngine.stop()
-                SynthEngine.stopOfflineRender()
-                SynthEngine.start()
+                SynthEngine.renderOfflineToWav(stemPath, trackIndex = track, totalSamples = timing.totalSamples)
                 onProgress((track + 1).toFloat() / trackCount)
             }
+
+            SynthEngine.start()
 
             onProgress(1f)
             Result.success(Unit)

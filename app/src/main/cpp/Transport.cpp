@@ -3,195 +3,473 @@
 #include "MixerChannel.h"
 #include "SamplerInstrument.h"
 #include "SynthInstrument.h"
-#include <android/log.h>
 #include <algorithm>
-
-#define LOG_TAG "JujiDawTransport"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#include <cmath>
 
 namespace jujidaw {
 
 void Transport::init(int sampleRate) {
-    sampleRate_ = sampleRate;
-    currentSample_.store(0, std::memory_order_relaxed);
+    sampleRate_ = (sampleRate > 0) ? sampleRate : 48000;
+    currentSample_ = 0;
+    currentTick_ = 0.0;
     playing_ = false;
     recording_ = false;
     tempoBpm_ = 120.0f;
     loopEnabled_ = false;
-    loopStartSample_ = 0;
-    loopEndSample_ = 0;
-    pendingEvents_.reserve(256);
+    loopStartTick_ = 0;
+    loopEndTick_ = 0;
+    pendingCount_ = 0;
+    scheduleCursor_ = 0;
+    lastScheduleGeneration_ = 0;
+    for (auto& trackMask : activeScheduledNotes_) {
+        trackMask[0] = 0;
+        trackMask[1] = 0;
+    }
+    endBlock();
 }
 
-bool Transport::advance(int numSamples) {
-    if (!playing_) return false;
-
-    // Atomically advance the playhead. Relaxed ordering is safe because the
-    // audio thread is the only one that calls advance() (single writer for
-    // increments). The scheduler thread may concurrently setCurrentSample(),
-    // which uses release ordering so the audio thread sees a consistent value
-    // via getCurrentSample() with acquire ordering.
-    int64_t oldSample = currentSample_.fetch_add(numSamples, std::memory_order_relaxed);
-    if (loopEnabled_ && (oldSample + numSamples) >= loopEndSample_) {
-        // Wrap the playhead and clear stale pending events. The caller
-        // (AudioEngine::processAudio) also clears the EventQueue.
-        int64_t raw = oldSample + numSamples;
-        int64_t wrapped = loopStartSample_ + (raw - loopEndSample_);
-        if (wrapped < loopStartSample_) wrapped = loopStartSample_;
-        currentSample_.store(wrapped, std::memory_order_relaxed);
-        pendingEvents_.clear();
-        return true; // signal caller to clear EventQueue
+void Transport::loadArrangementSchedule(const ArrangementSchedule& schedule) {
+    std::lock_guard<std::mutex> lock(scheduleWriterMutex_);
+    ArrangementSchedule& dst = scheduleBuffer_.acquireWriteBuffer();
+    dst.generation = schedule.generation;
+    dst.count = std::min(schedule.count, ArrangementSchedule::kMaxEvents);
+    dst.patternLoopLengthTicks = schedule.patternLoopLengthTicks;
+    for (size_t i = 0; i < dst.count; ++i) {
+        dst.events[i] = schedule.events[i];
     }
-    return false;
+    scheduleBuffer_.publishWriteBuffer();
 }
 
 void Transport::setLoop(bool enabled, int64_t startSample, int64_t endSample) {
     loopEnabled_ = enabled;
-    loopStartSample_ = startSample;
-    loopEndSample_ = endSample;
+    loopStartTick_ = static_cast<int64_t>(std::llround(sampleToTick(std::max<int64_t>(0, startSample))));
+    loopEndTick_ = static_cast<int64_t>(std::llround(sampleToTick(std::max<int64_t>(0, endSample))));
 }
 
-void Transport::drainEvents(EventQueue& queue) {
-    // Append newly scheduled lookahead events. Replacing this vector every
-    // audio buffer discarded events whose target sample was in a later buffer.
-    ScheduledEvent event;
-    while (queue.pop(event)) {
-        pendingEvents_.push_back(event);
+void Transport::setLoopTicks(bool enabled, int64_t startTick, int64_t endTick) {
+    loopEnabled_ = enabled;
+    loopStartTick_ = std::max<int64_t>(0, startTick);
+    loopEndTick_ = std::max<int64_t>(0, endTick);
+}
+
+void Transport::setCurrentSample(int64_t sample) {
+    const int64_t clamped = std::max<int64_t>(0, sample);
+    currentSample_ = clamped;
+    currentTick_ = sampleToTick(clamped);
+    seekScheduleCursorToTick(currentTick_);
+    snapSample_.store(currentSample_, std::memory_order_release);
+    snapTick_.store(static_cast<int64_t>(std::llround(currentTick_)), std::memory_order_release);
+}
+
+TransportSnapshot Transport::getSnapshot() const {
+    TransportSnapshot s;
+    s.currentSample = snapSample_.load(std::memory_order_acquire);
+    s.currentTick = snapTick_.load(std::memory_order_acquire);
+    s.tempoBpm = snapTempoBpm_.load(std::memory_order_acquire);
+    s.playing = snapPlaying_.load(std::memory_order_acquire);
+    s.recording = snapRecording_.load(std::memory_order_acquire);
+    s.loopEnabled = snapLoopEnabled_.load(std::memory_order_acquire);
+    return s;
+}
+
+double Transport::sampleToTick(int64_t sample) const {
+    if (sampleRate_ <= 0 || tempoBpm_ <= 0.0f) return 0.0;
+    return static_cast<double>(sample) * (static_cast<double>(tempoBpm_) / 60.0) * (kPpq / static_cast<double>(sampleRate_));
+}
+
+int64_t Transport::tickToSample(int64_t tick) const {
+    if (sampleRate_ <= 0 || tempoBpm_ <= 0.0f) return 0;
+    return static_cast<int64_t>(std::llround(
+        static_cast<double>(tick) * (60.0 / static_cast<double>(tempoBpm_)) * (static_cast<double>(sampleRate_) / kPpq)));
+}
+
+void Transport::seekScheduleCursorToTick(double tick) {
+    const ArrangementSchedule& sched = scheduleBuffer_.readBuffer();
+    const size_t n = std::min(sched.count, ArrangementSchedule::kMaxEvents);
+    size_t lo = 0;
+    size_t hi = n;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (static_cast<double>(sched.events[mid].tick) < tick) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    scheduleCursor_ = lo;
+}
+
+void Transport::releaseActiveScheduledNotes(AudioEngine& engine) {
+    for (int track = 0; track < AudioEngine::MAX_TRACKS; ++track) {
+        for (int word = 0; word < 2; ++word) {
+            uint64_t bits = activeScheduledNotes_[track][word];
+            activeScheduledNotes_[track][word] = 0;
+            while (bits != 0) {
+                const int bit = __builtin_ctzll(bits);
+                bits &= (bits - 1);
+                const int note = (word << 6) | bit;
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    mod->onMidiFromAudioThread(track, 0x80u, static_cast<uint8_t>(note), 0u);
+                } else {
+                    engine.getSynth().noteOffFromAudioThread(note, track);
+                }
+            }
+        }
     }
 }
 
-void Transport::firePendingEvents(AudioEngine& engine, int64_t bufferStartSample, int numFrames) {
-    int64_t bufferEndSample = bufferStartSample + numFrames;
+void Transport::beginBlock(AudioEngine& engine, EventQueue& jniQueue, EventQueue& midiQueue) {
+    ScheduledEvent ev;
+    while (pendingCount_ < kMaxPendingEvents && jniQueue.pop(ev)) {
+        pendingEvents_[pendingCount_++] = ev;
+    }
+    while (pendingCount_ < kMaxPendingEvents && midiQueue.pop(ev)) {
+        pendingEvents_[pendingCount_++] = ev;
+    }
 
-    // A reset is a barrier. Process the newest reset before any older staged
-    // musical events so Stop/Restart cannot leak a note that was already in
-    // the lookahead buffer. Everything staged before/after the barrier is
-    // discarded, and the reset becomes the sole state transition for this
-    // callback.
-    for (const auto& event : pendingEvents_) {
-        if (event.type == ScheduledEventType::TRANSPORT_RESET) {
+    // Check for TRANSPORT_RESET barrier
+    for (size_t i = 0; i < pendingCount_; ++i) {
+        if (pendingEvents_[i].type == ScheduledEventType::TRANSPORT_RESET) {
+            const auto& reset = pendingEvents_[i].data.reset;
+            releaseActiveScheduledNotes(engine);
             engine.panicAllAudio();
-            currentSample_.store(std::max<int64_t>(0, event.data.reset.sample),
-                                 std::memory_order_release);
-            playing_ = event.data.reset.playing != 0;
-            recording_ = event.data.reset.recording != 0;
-            pendingEvents_.clear();
+            currentSample_ = std::max<int64_t>(0, reset.sample);
+            currentTick_ = sampleToTick(currentSample_);
+            playing_ = (reset.playing != 0);
+            recording_ = (reset.recording != 0);
+            pendingCount_ = 0;
+            scheduleBuffer_.swapReadBufferIfDirty();
+            seekScheduleCursorToTick(currentTick_);
             return;
         }
     }
 
+    if (scheduleBuffer_.swapReadBufferIfDirty()) {
+        lastScheduleGeneration_ = scheduleBuffer_.readBuffer().generation;
+        seekScheduleCursorToTick(currentTick_);
+    }
+
+    // Fire immediate (targetSample < 0) events at frame 0, keeping timed events for processFrame()
     size_t keepCount = 0;
-    for (const auto& event : pendingEvents_) {
-        // Sample-accurate scheduling: events with targetSample >= 0 fire only
-        // when targetSample falls within the current buffer range. Events with
-        // targetSample < 0 (the default) always fire at buffer boundary, which
-        // preserves backward compatibility for transport/automation events.
-        if (event.targetSample >= 0) {
-            if (event.targetSample >= bufferEndSample) {
-                pendingEvents_[keepCount++] = event;
-                continue;
-            }
-            // An event that arrived one buffer late should fire once now
-            // instead of remaining permanently inaudible.
-        }
-
-        int track = event.trackIndex;
-        if (track < 0 || track >= AudioEngine::MAX_TRACKS) {
-            LOGE("Invalid track index %d", track);
-            continue;
-        }
-        engine.ensureTrackActive(track);
-
-        switch (event.type) {
-            case ScheduledEventType::NOTE_ON: {
-                int vel = std::clamp(static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f), 1, 127);
-                if (auto* mod = engine.findSoundModuleForTrack(track)) {
-                    mod->onMidiFromAudioThread(
-                        track,
-                        0x90u,
-                        static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
-                        static_cast<uint8_t>(vel & 0x7F));
-                } else {
-                    engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
-                }
-                break;
-            }
-            case ScheduledEventType::NOTE_OFF: {
-                if (auto* mod = engine.findSoundModuleForTrack(track)) {
-                    mod->onMidiFromAudioThread(
-                        track,
-                        0x80u,
-                        static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
-                        0u);
-                } else {
-                    engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
-                }
-                break;
-            }
-            case ScheduledEventType::MIDI_CC:
-            case ScheduledEventType::PITCH_BEND:
-            case ScheduledEventType::PROGRAM_CHANGE: {
-                if (auto* mod = engine.findSoundModuleForTrack(track)) {
-                    mod->onMidiFromAudioThread(
-                        track,
-                        event.data.midi.status,
-                        event.data.midi.d1,
-                        event.data.midi.d2);
-                }
-                break;
-            }
-            case ScheduledEventType::PAD_TRIGGER: {
-                auto& sampler = engine.getSampler();
-                int vel = static_cast<int>(event.data.padTrigger.velocity * 127.0f + 0.5f);
-                sampler.triggerPadFromAudioThread(event.data.padTrigger.padIndex, vel, track,
-                                                  event.data.padTrigger.triggerId);
-                break;
-            }
-            case ScheduledEventType::PAD_RELEASE: {
-                engine.getSampler().releasePadFromAudioThread(event.data.padTrigger.padIndex, track,
-                                                               event.data.padTrigger.triggerId);
-                break;
-            }
-            case ScheduledEventType::AUTOMATION: {
-                int pi = event.data.automation.paramIndex;
-                float val = event.data.automation.value;
-                if (pi <= AUTOMATION_SYNTH_PARAM_MAX) {
-                    // Timeline synth voices share the selected synth state
-                    // while their audio is routed through independent mixer
-                    // rows, so automation always targets that synth.
-                    engine.getSynth().applyAutomationParam(pi, val);
-                } else if (pi >= AUTOMATION_MIXER_PARAM_FIRST && pi <= AUTOMATION_MIXER_PARAM_LAST) {
-                    MixerCommand cmd;
-                    cmd.track = static_cast<uint8_t>(track);
-                    cmd.value = val;
-                    switch (pi) {
-                        case AUTOMATION_FADER:
-                            cmd.type = MixerCommandType::SetFader;
-                            cmd.value = -60.0f + std::clamp(val, 0.0f, 1.0f) * 72.0f;
-                            break;
-                        case AUTOMATION_PAN:    cmd.type = MixerCommandType::SetPan; break;
-                        case AUTOMATION_MUTE:   cmd.type = MixerCommandType::SetMute; cmd.booleanValue = val > 0.5f; break;
-                        case AUTOMATION_SOLO:   cmd.type = MixerCommandType::SetSolo; cmd.booleanValue = val > 0.5f; break;
-                        case AUTOMATION_ARM:    cmd.type = MixerCommandType::SetArm; cmd.booleanValue = val > 0.5f; break;
-                        case AUTOMATION_SENDA:  cmd.type = MixerCommandType::SetSendA; break;
-                        case AUTOMATION_SENDB:  cmd.type = MixerCommandType::SetSendB; break;
-                    }
-                    engine.pushMixerCommand(cmd);
-                }
-                break;
-            }
-            case ScheduledEventType::TRANSPORT: {
-                playing_ = event.data.transport.playing != 0;
-                recording_ = event.data.transport.recording != 0;
-                tempoBpm_ = event.data.transport.tempoBpm;
-                break;
-            }
-            case ScheduledEventType::TRANSPORT_RESET:
-                break; // handled above
+    for (size_t i = 0; i < pendingCount_; ++i) {
+        const ScheduledEvent& item = pendingEvents_[i];
+        if (item.targetSample < 0) {
+            fireImmediateEvent(engine, item);
+        } else {
+            pendingEvents_[keepCount++] = item;
         }
     }
-    pendingEvents_.resize(keepCount);
+    pendingCount_ = keepCount;
+}
+
+void Transport::processFrame(AudioEngine& engine) {
+    // 1. Fire any sample-timed queued events whose targetSample <= currentSample_
+    if (pendingCount_ > 0) {
+        size_t keepCount = 0;
+        for (size_t i = 0; i < pendingCount_; ++i) {
+            const ScheduledEvent& item = pendingEvents_[i];
+            if (item.targetSample <= currentSample_) {
+                fireImmediateEvent(engine, item);
+            } else {
+                pendingEvents_[keepCount++] = item;
+            }
+        }
+        pendingCount_ = keepCount;
+    }
+
+    if (!playing_) {
+        return;
+    }
+
+    const double ticksPerSample =
+        (static_cast<double>(tempoBpm_) / 60.0) * (kPpq / static_cast<double>(sampleRate_));
+    double nextTick = currentTick_ + ticksPerSample;
+
+    const ArrangementSchedule& sched = scheduleBuffer_.readBuffer();
+    if (sched.patternLoopLengthTicks > 0) {
+        const double patLen = static_cast<double>(sched.patternLoopLengthTicks);
+        if (nextTick >= patLen) {
+            fireScheduleRange(engine, currentTick_, patLen);
+            releaseActiveScheduledNotes(engine);
+            nextTick = std::fmod(nextTick, patLen);
+            currentTick_ = 0.0;
+            scheduleCursor_ = 0;
+            fireScheduleRange(engine, 0.0, nextTick);
+        } else {
+            fireScheduleRange(engine, currentTick_, nextTick);
+        }
+        currentTick_ = nextTick;
+        currentSample_ += 1;
+        return;
+    }
+
+    if (loopEnabled_ && loopEndTick_ > loopStartTick_ && nextTick >= static_cast<double>(loopEndTick_)) {
+        const double loopEndD = static_cast<double>(loopEndTick_);
+        const double loopStartD = static_cast<double>(loopStartTick_);
+        fireScheduleRange(engine, currentTick_, loopEndD);
+        releaseActiveScheduledNotes(engine);
+        for (int t = 0; t < AudioEngine::MAX_TRACKS; ++t) {
+            engine.stopAudioClip(t);
+        }
+        const double overshoot = nextTick - loopEndD;
+        currentTick_ = loopStartD + overshoot;
+        currentSample_ = tickToSample(loopStartTick_);
+        seekScheduleCursorToTick(loopStartD);
+        fireScheduleRange(engine, loopStartD, currentTick_);
+        currentSample_ += 1;
+        return;
+    }
+
+    fireScheduleRange(engine, currentTick_, nextTick);
+    currentTick_ = nextTick;
+    currentSample_ += 1;
+}
+
+void Transport::fireScheduleRange(AudioEngine& engine, double startTick, double endTick) {
+    const ArrangementSchedule& sched = scheduleBuffer_.readBuffer();
+    const size_t n = std::min(sched.count, ArrangementSchedule::kMaxEvents);
+    while (scheduleCursor_ < n) {
+        const ScheduleEvent& ev = sched.events[scheduleCursor_];
+        const double evTick = static_cast<double>(ev.tick);
+        if (evTick >= endTick) {
+            break;
+        }
+        if (evTick >= startTick) {
+            fireScheduleEvent(engine, ev);
+        }
+        ++scheduleCursor_;
+    }
+}
+
+void Transport::fireScheduleEvent(AudioEngine& engine, const ScheduleEvent& ev) {
+    const int track = static_cast<int>(ev.trackIndex);
+    if (track < 0 || track >= AudioEngine::MAX_TRACKS) return;
+    engine.ensureTrackActive(track);
+
+    switch (ev.kind) {
+        case ScheduleEventKind::NoteOn: {
+            const int note = std::clamp<int>(ev.data1, 0, 127);
+            const int vel = std::clamp<int>(static_cast<int>(ev.value * 127.0f + 0.5f), 1, 127);
+            activeScheduledNotes_[track][note >> 6] |= (1ULL << (note & 63));
+            if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                mod->onMidiFromAudioThread(track, 0x90u, static_cast<uint8_t>(note), static_cast<uint8_t>(vel));
+            } else {
+                engine.getSynth().noteOnFromAudioThread(note, vel, track);
+            }
+            break;
+        }
+        case ScheduleEventKind::NoteOff: {
+            const int note = std::clamp<int>(ev.data1, 0, 127);
+            activeScheduledNotes_[track][note >> 6] &= ~(1ULL << (note & 63));
+            if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                mod->onMidiFromAudioThread(track, 0x80u, static_cast<uint8_t>(note), 0u);
+            } else {
+                engine.getSynth().noteOffFromAudioThread(note, track);
+            }
+            break;
+        }
+        case ScheduleEventKind::PadTrigger: {
+            const int vel = std::clamp<int>(static_cast<int>(ev.value * 127.0f + 0.5f), 1, 127);
+            engine.getSampler().triggerPadFromAudioThread(ev.data1, vel, track, ev.triggerId);
+            break;
+        }
+        case ScheduleEventKind::PadRelease: {
+            engine.getSampler().releasePadFromAudioThread(ev.data1, track, ev.triggerId);
+            break;
+        }
+        case ScheduleEventKind::Automation: {
+            const int pi = ev.data1;
+            const float val = ev.value;
+            if (pi <= AUTOMATION_SYNTH_PARAM_MAX) {
+                engine.getSynth().applyAutomationParam(pi, val);
+            } else if (pi >= AUTOMATION_MIXER_PARAM_FIRST && pi <= AUTOMATION_MIXER_PARAM_LAST) {
+                MixerCommand cmd;
+                cmd.track = static_cast<uint8_t>(track);
+                cmd.value = val;
+                switch (pi) {
+                    case AUTOMATION_FADER:
+                        cmd.type = MixerCommandType::SetFader;
+                        cmd.value = -60.0f + std::clamp(val, 0.0f, 1.0f) * 72.0f;
+                        break;
+                    case AUTOMATION_PAN:   cmd.type = MixerCommandType::SetPan; break;
+                    case AUTOMATION_MUTE:  cmd.type = MixerCommandType::SetMute; cmd.booleanValue = val > 0.5f; break;
+                    case AUTOMATION_SOLO:  cmd.type = MixerCommandType::SetSolo; cmd.booleanValue = val > 0.5f; break;
+                    case AUTOMATION_ARM:   cmd.type = MixerCommandType::SetArm; cmd.booleanValue = val > 0.5f; break;
+                    case AUTOMATION_SENDA: cmd.type = MixerCommandType::SetSendA; break;
+                    case AUTOMATION_SENDB: cmd.type = MixerCommandType::SetSendB; break;
+                }
+                engine.pushMixerCommand(cmd);
+            }
+            break;
+        }
+        case ScheduleEventKind::AudioClipStart:
+            engine.startAudioClipBySlot(ev.data1, track, ev.audioOffsetSamples);
+            break;
+        case ScheduleEventKind::AudioClipStop:
+            engine.stopAudioClip(track);
+            break;
+    }
+}
+
+void Transport::fireImmediateEvent(AudioEngine& engine, const ScheduledEvent& event) {
+    if (event.type == ScheduledEventType::TRANSPORT) {
+        playing_ = event.data.transport.playing != 0;
+        recording_ = event.data.transport.recording != 0;
+        if (event.data.transport.tempoBpm > 0.0f) {
+            tempoBpm_ = event.data.transport.tempoBpm;
+        }
+        return;
+    }
+    if (event.type == ScheduledEventType::TRANSPORT_LOOP) {
+        setLoopTicks(event.data.loop.enabled != 0, event.data.loop.startTick, event.data.loop.endTick);
+        return;
+    }
+    if (event.type == ScheduledEventType::TRANSPORT_RESET) {
+        return;
+    }
+
+    const int track = event.trackIndex;
+    if (track < 0 || track >= AudioEngine::MAX_TRACKS) return;
+    engine.ensureTrackActive(track);
+
+    switch (event.type) {
+        case ScheduledEventType::NOTE_ON: {
+            const int vel = std::clamp(static_cast<int>(event.data.noteEvent.velocity * 127.0f + 0.5f), 1, 127);
+            if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                mod->onMidiFromAudioThread(
+                    track, 0x90u, static_cast<uint8_t>(event.data.noteEvent.note & 0x7F), static_cast<uint8_t>(vel & 0x7F));
+            } else {
+                engine.getSynth().noteOnFromAudioThread(event.data.noteEvent.note, vel, track);
+            }
+            break;
+        }
+        case ScheduledEventType::NOTE_OFF: {
+            if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                mod->onMidiFromAudioThread(
+                    track, 0x80u, static_cast<uint8_t>(event.data.noteEvent.note & 0x7F), 0u);
+            } else {
+                engine.getSynth().noteOffFromAudioThread(event.data.noteEvent.note, track);
+            }
+            break;
+        }
+        case ScheduledEventType::MIDI_CC:
+        case ScheduledEventType::PITCH_BEND:
+        case ScheduledEventType::PROGRAM_CHANGE: {
+            if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                mod->onMidiFromAudioThread(track, event.data.midi.status, event.data.midi.d1, event.data.midi.d2);
+            } else if (event.type == ScheduledEventType::PITCH_BEND) {
+                const int bend14 = (static_cast<int>(event.data.midi.d2) << 7) | event.data.midi.d1;
+                const float norm = std::clamp((bend14 - 8192) / 8192.0f, -1.0f, 1.0f);
+                engine.setPitchBend(norm);
+            }
+            break;
+        }
+        case ScheduledEventType::AFTERTOUCH: {
+            if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                mod->onMidiFromAudioThread(track, 0xD0u, event.data.midi.d1, event.data.midi.d2);
+            }
+            break;
+        }
+        case ScheduledEventType::PAD_TRIGGER: {
+            const int vel = static_cast<int>(event.data.padTrigger.velocity * 127.0f + 0.5f);
+            engine.getSampler().triggerPadFromAudioThread(
+                event.data.padTrigger.padIndex, vel, track, event.data.padTrigger.triggerId);
+            break;
+        }
+        case ScheduledEventType::PAD_RELEASE: {
+            engine.getSampler().releasePadFromAudioThread(
+                event.data.padTrigger.padIndex, track, event.data.padTrigger.triggerId);
+            break;
+        }
+        case ScheduledEventType::SAMPLER_PAD_TRIGGER: {
+            const int vel = std::clamp(static_cast<int>(event.data.padTrigger.velocity), 1, 127);
+            engine.getSampler().triggerPadFromAudioThread(event.data.padTrigger.padIndex, vel, 1, 0);
+            break;
+        }
+        case ScheduledEventType::PAD_SYNTH_NOTE_ON: {
+            if (auto* padSynth = engine.getExistingPadSynth(event.data.padSynthNote.padIndex)) {
+                const int vel = std::clamp(static_cast<int>(event.data.padSynthNote.velocity * 127.0f + 0.5f), 1, 127);
+                padSynth->noteOnFromAudioThread(event.data.padSynthNote.note, vel, 1);
+            }
+            break;
+        }
+        case ScheduledEventType::PAD_SYNTH_NOTE_OFF: {
+            if (auto* padSynth = engine.getExistingPadSynth(event.data.padSynthNote.padIndex)) {
+                padSynth->noteOffFromAudioThread(event.data.padSynthNote.note, 1);
+            }
+            break;
+        }
+        case ScheduledEventType::FELUCCA_NOTE_ON:
+            engine.getFelucca().onMidiFromAudioThread(
+                track, 0x90u, static_cast<uint8_t>(event.data.noteEvent.note & 0x7F),
+                static_cast<uint8_t>(std::clamp(static_cast<int>(event.data.noteEvent.velocity), 1, 127)));
+            break;
+        case ScheduledEventType::FELUCCA_NOTE_OFF:
+            engine.getFelucca().onMidiFromAudioThread(
+                track, 0x80u, static_cast<uint8_t>(event.data.noteEvent.note & 0x7F), 0u);
+            break;
+        case ScheduledEventType::SYNTH_PARAM:
+            engine.getSynth().applyAutomationParam(event.data.param.paramOrBit, event.data.param.value);
+            break;
+        case ScheduledEventType::FELUCCA_PARAM:
+        case ScheduledEventType::FM1_ENCODER:
+        case ScheduledEventType::FM1_BUTTON:
+            break;
+        case ScheduledEventType::AUTOMATION: {
+            const int pi = event.data.automation.paramIndex;
+            const float val = event.data.automation.value;
+            if (pi <= AUTOMATION_SYNTH_PARAM_MAX) {
+                engine.getSynth().applyAutomationParam(pi, val);
+            }
+            break;
+        }
+        case ScheduledEventType::TRANSPORT:
+        case ScheduledEventType::TRANSPORT_LOOP:
+        case ScheduledEventType::TRANSPORT_RESET:
+            break;
+    }
+}
+
+void Transport::endBlock() {
+    snapSample_.store(currentSample_, std::memory_order_release);
+    snapTick_.store(static_cast<int64_t>(std::llround(currentTick_)), std::memory_order_release);
+    snapTempoBpm_.store(tempoBpm_, std::memory_order_release);
+    snapPlaying_.store(playing_, std::memory_order_release);
+    snapRecording_.store(recording_, std::memory_order_release);
+    snapLoopEnabled_.store(loopEnabled_, std::memory_order_release);
+}
+
+void Transport::prepareOfflineRender() {
+    pendingCount_ = 0;
+    currentSample_ = 0;
+    currentTick_ = 0.0;
+    playing_ = true;
+    recording_ = false;
+    loopEnabled_ = false;
+    scheduleBuffer_.swapReadBufferIfDirty();
+    scheduleCursor_ = 0;
+    for (auto& trackMask : activeScheduledNotes_) {
+        trackMask[0] = 0;
+        trackMask[1] = 0;
+    }
+    endBlock();
+}
+
+void Transport::restoreAfterOfflineRender(bool prevLoopEnabled, int64_t prevLoopStartTick, int64_t prevLoopEndTick) {
+    pendingCount_ = 0;
+    currentSample_ = 0;
+    currentTick_ = 0.0;
+    playing_ = false;
+    recording_ = false;
+    loopEnabled_ = prevLoopEnabled;
+    loopStartTick_ = prevLoopStartTick;
+    loopEndTick_ = prevLoopEndTick;
+    scheduleCursor_ = 0;
+    for (auto& trackMask : activeScheduledNotes_) {
+        trackMask[0] = 0;
+        trackMask[1] = 0;
+    }
+    endBlock();
 }
 
 } // namespace jujidaw

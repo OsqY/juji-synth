@@ -102,6 +102,9 @@ set(SOURCES
     Transport.cpp
     AudioClipPlayer.cpp
     JniBridge.cpp
+    midi/MidiStreamParser.cpp
+    midi/NativeMidiRouter.cpp
+    midi/NativeMidiInput.cpp
     felucca/FeluccaSynthHost.cpp
     felucca/FeluccaJni.cpp
     fm1/Fm1ModuleHost.cpp
@@ -135,7 +138,13 @@ set(HEADERS
     ScheduledEvent.h
     EventQueue.h
     Transport.h
+    ArrangementSchedule.h
+    TripleBuffer.h
     AudioClipPlayer.h
+    midi/MidiStreamParser.h
+    midi/MidiTelemetryRing.h
+    midi/NativeMidiRouter.h
+    midi/NativeMidiInput.h
     Oscillator.h
     Filter.h
     Envelope.h
@@ -185,7 +194,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core)
+target_link_libraries(jujisynth oboe soundtouch amidi felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)

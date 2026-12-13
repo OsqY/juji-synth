@@ -825,4 +825,148 @@ object SynthEngine {
 
     /** Write the current recording buffer to a WAV file. */
     fun writeRecordingToWav(path: String): Boolean = nativeWriteRecordingToWav(path)
+
+    // ---- Native AMidi & Authoritative Transport ----
+
+    external fun nativeAttachMidiDevice(
+        deviceId: Int,
+        midiDevice: android.media.midi.MidiDevice,
+        portNumbers: IntArray,
+    ): Boolean
+
+    external fun nativeDetachMidiDevice(deviceId: Int)
+
+    external fun nativeSyncMidiRouting(
+        noteTargetKind: Int,
+        activeTrack: Int,
+        activePad: Int,
+        activeModuleId: String?,
+        learnActive: Boolean,
+        mappingInts: IntArray,
+        mappingFloats: FloatArray,
+    )
+
+    external fun nativePollMidiTelemetry(
+        outInts: IntArray,
+        outSysExBytes: ByteArray,
+        maxEvents: Int,
+    ): Int
+
+    external fun nativeLoadArrangementSchedule(
+        ticks: LongArray,
+        kinds: IntArray,
+        tracks: IntArray,
+        data1s: IntArray,
+        values: FloatArray,
+        triggerIds: LongArray,
+        audioOffsets: IntArray,
+        patternLoopLengthTicks: Long,
+        generation: Int,
+    )
+
+    external fun nativeGetAudioClipSlot(clipId: String): Int
+
+    external fun nativeSetLoopTicks(
+        enabled: Boolean,
+        startTick: Long,
+        endTick: Long,
+    )
+
+    external fun nativeGetTransportSnapshot(
+        outLongs: LongArray,
+        outFloats: FloatArray,
+    )
+
+    external fun nativeRenderOfflineToWav(
+        outputPath: String,
+        trackIndex: Int,
+        totalSamples: Long,
+    ): Boolean
+
+    fun attachNativeMidiDevice(
+        deviceId: Int,
+        midiDevice: android.media.midi.MidiDevice,
+        portNumbers: IntArray,
+    ): Boolean = isLoaded && nativeAttachMidiDevice(deviceId, midiDevice, portNumbers)
+
+    fun detachNativeMidiDevice(deviceId: Int) {
+        if (isLoaded) nativeDetachMidiDevice(deviceId)
+    }
+
+    fun syncMidiRouting(
+        noteTargetKind: Int,
+        activeTrack: Int,
+        activePad: Int,
+        activeModuleId: String?,
+        learnActive: Boolean,
+        mappingInts: IntArray,
+        mappingFloats: FloatArray,
+    ) {
+        if (isLoaded) {
+            nativeSyncMidiRouting(
+                noteTargetKind,
+                activeTrack,
+                activePad,
+                activeModuleId,
+                learnActive,
+                mappingInts,
+                mappingFloats,
+            )
+        }
+    }
+
+    fun pollMidiTelemetry(
+        outInts: IntArray,
+        outSysExBytes: ByteArray,
+        maxEvents: Int,
+    ): Int = if (isLoaded) nativePollMidiTelemetry(outInts, outSysExBytes, maxEvents) else 0
+
+    fun loadArrangementSchedule(
+        ticks: LongArray,
+        kinds: IntArray,
+        tracks: IntArray,
+        data1s: IntArray,
+        values: FloatArray,
+        triggerIds: LongArray,
+        audioOffsets: IntArray,
+        patternLoopLengthTicks: Long,
+        generation: Int,
+    ) {
+        if (isLoaded) {
+            nativeLoadArrangementSchedule(
+                ticks,
+                kinds,
+                tracks,
+                data1s,
+                values,
+                triggerIds,
+                audioOffsets,
+                patternLoopLengthTicks,
+                generation,
+            )
+        }
+    }
+
+    fun getAudioClipSlot(clipId: String): Int = if (isLoaded) nativeGetAudioClipSlot(clipId) else -1
+
+    fun setLoopTicks(
+        enabled: Boolean,
+        startTick: Long,
+        endTick: Long,
+    ) {
+        if (isLoaded) nativeSetLoopTicks(enabled, startTick, endTick)
+    }
+
+    fun getTransportSnapshot(
+        outLongs: LongArray,
+        outFloats: FloatArray,
+    ) {
+        if (isLoaded) nativeGetTransportSnapshot(outLongs, outFloats)
+    }
+
+    fun renderOfflineToWav(
+        outputPath: String,
+        trackIndex: Int,
+        totalSamples: Long,
+    ): Boolean = isLoaded && nativeRenderOfflineToWav(outputPath, trackIndex, totalSamples)
 }

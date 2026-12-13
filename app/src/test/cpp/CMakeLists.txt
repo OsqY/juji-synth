@@ -370,3 +370,29 @@ endif()
 add_test(NAME zp12_module_host COMMAND zp12_module_host_test)
 add_test(NAME zp12_symbol_hygiene
     COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_zp12_symbols.sh $<TARGET_FILE:zp12_core>)
+
+add_executable(midi_stream_parser_test
+    MidiStreamParserTest.cpp
+    ../../main/cpp/midi/MidiStreamParser.cpp
+)
+target_include_directories(midi_stream_parser_test PRIVATE ../../main/cpp)
+target_link_libraries(midi_stream_parser_test PRIVATE Threads::Threads)
+set_target_properties(midi_stream_parser_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(midi_stream_parser_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(midi_stream_parser_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(midi_stream_parser_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME midi_stream_parser COMMAND midi_stream_parser_test)
+
+add_executable(transport_scheduler_test
+    TransportSchedulerTest.cpp
+)
+target_include_directories(transport_scheduler_test PRIVATE ../../main/cpp)
+set_target_properties(transport_scheduler_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(transport_scheduler_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(transport_scheduler_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(transport_scheduler_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME transport_scheduler COMMAND transport_scheduler_test)

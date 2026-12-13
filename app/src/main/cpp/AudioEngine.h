@@ -16,6 +16,9 @@
 #include "Transport.h"
 #include "AudioClipPlayer.h"
 #include "Filter.h"
+#include "midi/MidiTelemetryRing.h"
+#include "midi/NativeMidiInput.h"
+#include "midi/NativeMidiRouter.h"
 #include "dxsloop/DxsloopModuleHost.h"
 #include "amb/AmbModuleHost.h"
 #include "fmini/FminiModuleHost.h"
@@ -58,6 +61,9 @@ public:
 
     /** Process audio callback: fill buffer with samples */
     int processAudio(float* outputBuffer, int numFrames);
+
+    /** Shared deterministic block renderer used by both live Oboe and offline WAV export. */
+    int renderBlock(float* outputBuffer, int numFrames, bool isOffline = false);
 
     // Synth note/panic delegations (used by the JNI bridge and the legacy
     // sequencer callback path). These forward to the SynthInstrument on
@@ -171,12 +177,19 @@ public:
     jujidaw::modules::SoundModuleHost* findSoundModuleForTrack(int trackIndex) const noexcept;
     bool registerFm1Module(jujidaw::fm1::Fm1ModuleHost* host);
     jujidaw::fm1::Fm1ModuleHost* findFm1Module(const char* moduleId) const noexcept;
+    int findFm1ModuleIndex(const char* moduleId) const noexcept;
+    jujidaw::fm1::Fm1ModuleHost* getFm1ModuleByIndex(int index) const noexcept;
     void setFocusedFm1Module(const char* moduleId) noexcept;
     float getMasterPeak() const { return masterPeak_.load(std::memory_order_relaxed); }
     AudioRecorder& getRecorder() { return recorder_; }
     TimeStretchWorker& getTimeStretchWorker() { return timeStretchWorker_; }
     jujidaw::Transport& getTransport() { return transport_; }
     jujidaw::EventQueue& getEventQueue() { return eventQueue_; }
+    bool pushMidiEvent(const jujidaw::ScheduledEvent& event) { return midiEventQueue_.push(event); }
+    bool pushMidiMixerCommand(const MixerCommand& cmd);
+    jujidaw::midi::NativeMidiRouter& getMidiRouter() { return midiRouter_; }
+    jujidaw::midi::MidiTelemetryRing& getMidiTelemetry() { return midiTelemetry_; }
+    jujidaw::midi::NativeMidiInput& getNativeMidiInput() { return nativeMidiInput_; }
     /** Mark a timeline destination row active before its next mix pass. */
     void ensureTrackActive(int trackIndex);
 
@@ -198,14 +211,19 @@ public:
     bool startOfflineRender(const std::string& outputPath, int64_t totalSamples);
     bool startOfflineRenderForTrack(const std::string& outputPath, int trackIndex, int64_t totalSamples);
     void stopOfflineRender();
+    /** Deterministic faster-than-real-time offline WAV render using renderBlock(). */
+    bool renderOfflineToWav(const std::string& outputPath, int trackIndex, int64_t totalSamples);
 
     // ---- Perform FX ----
     void triggerPerformFx(int type);
 
     // ---- Audio clip registry (timeline audio clips) ----
+    static constexpr int MAX_AUDIO_CLIP_SLOTS = 64;
     bool loadAudioClip(const std::string& clipId, const std::string& path);
     void unloadAudioClip(const std::string& clipId);
+    int getAudioClipSlot(const std::string& clipId) const;
     bool startAudioClip(const std::string& clipId, int trackIndex, int startOffsetInBuffer);
+    bool startAudioClipBySlot(int slot, int trackIndex, int startOffsetInBuffer);
     void stopAudioClip(int trackIndex);
 
     /** Apply conservative -1.3 dBFS soft ceiling on Bluetooth A2DP/BLE streams to avoid codec saturation. */
@@ -252,7 +270,13 @@ private:
     TimeStretchWorker timeStretchWorker_;
     jujidaw::Transport transport_;
     jujidaw::EventQueue eventQueue_;
+    jujidaw::EventQueue midiEventQueue_;
+    jujidaw::midi::NativeMidiRouter midiRouter_;
+    jujidaw::midi::MidiTelemetryRing midiTelemetry_;
+    jujidaw::midi::NativeMidiInput nativeMidiInput_;
     std::unordered_map<std::string, std::shared_ptr<SampleBuffer>> audioClips_;
+    std::unordered_map<std::string, int> audioClipSlotIds_;
+    std::array<std::shared_ptr<SampleBuffer>, MAX_AUDIO_CLIP_SLOTS> audioClipSlots_{};
     std::array<std::unique_ptr<AudioClipPlayer>, MAX_TRACKS> audioClipPlayers_;
     std::atomic<int> activeTrackCount_{2}; // Channel 0 synth, channel 1 sampler
     // Reused per-sample source buses. Instruments render once into these;
@@ -267,6 +291,9 @@ private:
     std::array<MixerCommand, MIXER_QUEUE_SIZE> mixerQueue_;
     std::atomic<int> mixerQueueHead_{0};
     std::atomic<int> mixerQueueTail_{0};
+    std::array<MixerCommand, MIXER_QUEUE_SIZE> midiMixerQueue_;
+    std::atomic<int> midiMixerQueueHead_{0};
+    std::atomic<int> midiMixerQueueTail_{0};
 
     void processMixerQueue();
 

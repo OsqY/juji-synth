@@ -51,6 +51,24 @@ jujidaw::modules::SoundModuleHost* AudioEngine::findSoundModuleForTrack(int trac
     return nullptr;
 }
 
+int AudioEngine::findFm1ModuleIndex(const char* moduleId) const noexcept {
+    if (moduleId == nullptr || moduleId[0] == '\0') return -1;
+    const int count = std::min(fm1ModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    for (int i = 0; i < count; ++i) {
+        auto* host = fm1Modules_[i];
+        if (host != nullptr && host->moduleId() != nullptr && std::strcmp(host->moduleId(), moduleId) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+jujidaw::fm1::Fm1ModuleHost* AudioEngine::getFm1ModuleByIndex(int index) const noexcept {
+    const int count = std::min(fm1ModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
+    if (index < 0 || index >= count) return nullptr;
+    return fm1Modules_[index];
+}
+
 bool AudioEngine::registerFm1Module(jujidaw::fm1::Fm1ModuleHost* host) {
     if (host == nullptr) return false;
     if (!registerSoundModule(host)) return false;
@@ -138,6 +156,14 @@ void AudioEngine::init(double sampleRate) {
     // Precompute master peak decay factor for ~10ms falloff
     masterPeakDecayFactor_ = std::exp(-1.0f / static_cast<float>(sampleRate * 0.01));
 
+    for (int t = 0; t < MAX_TRACKS; ++t) {
+        if (!audioClipPlayers_[t]) {
+            audioClipPlayers_[t] = std::make_unique<AudioClipPlayer>();
+        }
+        audioClipPlayers_[t]->init(sampleRate);
+    }
+    nativeMidiInput_.bind(this, &midiRouter_, &midiTelemetry_);
+
     LOGI("AudioEngine initialized at %f Hz", sampleRate);
 }
 
@@ -200,6 +226,10 @@ void AudioEngine::panicAllAudio() {
 }
 
 int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
+    return renderBlock(outputBuffer, numFrames, /*isOffline=*/false);
+}
+
+int AudioEngine::renderBlock(float* outputBuffer, int numFrames, bool isOffline) {
     processMixerQueue();
 
     // Consume perform FX trigger
@@ -226,14 +256,8 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         }
     }
 
-    // Advance transport clock. If a loop wrap occurred, discard stale events
-    // that were scheduled before the wrap.
-    int64_t sampleBeforeAdvance = transport_.getCurrentSample();
-    if (transport_.advance(numFrames)) {
-        eventQueue_.clear();
-        transport_.clearPendingEvents();
-    }
-    transport_.drainEvents(eventQueue_);
+    // Drain JNI & MIDI SPSC queues, handle reset barriers, fire ASAP events, and sync schedule.
+    transport_.beginBlock(*this, eventQueue_, midiEventQueue_);
     const int moduleCount = std::min(soundModuleCount_.load(std::memory_order_acquire), MAX_SOUND_MODULES);
     for (int m = 0; m < moduleCount; ++m) {
         if (soundModules_[m] != nullptr) {
@@ -247,7 +271,6 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
             soundModules_[m]->onTransportClock(transportPlaying, transportBpm, numFrames, sampleRate_);
         }
     }
-    transport_.firePendingEvents(*this, sampleBeforeAdvance, numFrames);
 
     // Events can activate a previously unused row during this callback.
     int activeTracks = activeTrackCount_.load(std::memory_order_acquire);
@@ -271,9 +294,10 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
             activeModuleMask |= (1u << m);
         }
     }
-    const bool btCeiling = bluetoothOutput_.load(std::memory_order_acquire);
+    const bool btCeiling = !isOffline && bluetoothOutput_.load(std::memory_order_acquire);
 
     for (int i = 0; i < numFrames; i++) {
+        transport_.processFrame(*this);
         instrumentSourcesL_.fill(0.0f);
         if (synthInstrument_) {
             synthInstrument_->processToTracks(instrumentSourcesL_.data(), activeTracks);
@@ -397,16 +421,18 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         outputBuffer[2 * i] = sampleL;
         outputBuffer[2 * i + 1] = sampleR;
 
-        // Capture stereo for offline render (lock-free single-producer via atomic guard)
-        if (offlineRenderActive_.load(std::memory_order_acquire)) {
+        // Capture stereo for offline render (legacy path)
+        if (!isOffline && offlineRenderActive_.load(std::memory_order_acquire)) {
             offlineRenderBuffer_.push_back(sampleL);
             offlineRenderBuffer_.push_back(sampleR);
         }
 
-        // Master peak with immediate attack / ~10ms exponential decay
-        float absSample = std::max(std::abs(sampleL), std::abs(sampleR));
-        float decay = masterPeak_.load(std::memory_order_relaxed) * masterPeakDecayFactor_;
-        masterPeak_.store(std::max(absSample, decay), std::memory_order_relaxed);
+        if (!isOffline) {
+            // Master peak with immediate attack / ~10ms exponential decay
+            float absSample = std::max(std::abs(sampleL), std::abs(sampleR));
+            float decay = masterPeak_.load(std::memory_order_relaxed) * masterPeakDecayFactor_;
+            masterPeak_.store(std::max(absSample, decay), std::memory_order_relaxed);
+        }
 
         scopeBuffer_[scopeWriteIndex_] = 0.5f * (sampleL + sampleR);
         scopeWriteIndex_ = (scopeWriteIndex_ + 1) % SCOPE_SIZE;
@@ -424,6 +450,7 @@ int AudioEngine::processAudio(float* outputBuffer, int numFrames) {
         }
     }
 
+    transport_.endBlock();
     return numFrames;
 }
 
@@ -448,13 +475,19 @@ void AudioEngine::ensureTrackActive(int trackIndex) {
     }
 }
 
-void AudioEngine::processMixerQueue() {
-    while (true) {
-        int head = mixerQueueHead_.load(std::memory_order_acquire);
-        int tail = mixerQueueTail_.load(std::memory_order_acquire);
-        if (head == tail) break;
+bool AudioEngine::pushMidiMixerCommand(const MixerCommand& cmd) {
+    int tail = midiMixerQueueTail_.load(std::memory_order_relaxed);
+    int next = (tail + 1) % MIXER_QUEUE_SIZE;
+    if (next == midiMixerQueueHead_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    midiMixerQueue_[tail] = cmd;
+    midiMixerQueueTail_.store(next, std::memory_order_release);
+    return true;
+}
 
-        const auto& cmd = mixerQueue_[head];
+void AudioEngine::processMixerQueue() {
+    auto applyMixerCmd = [this](const MixerCommand& cmd) {
         if (cmd.type == MixerCommandType::SetTrackCount) {
             int v = static_cast<int>(cmd.value);
             if (v < 1) v = 1;
@@ -477,8 +510,6 @@ void AudioEngine::processMixerQueue() {
                    cmd.type == MixerCommandType::AddInsertEffect ||
                    cmd.type == MixerCommandType::RemoveInsertEffect ||
                    cmd.type == MixerCommandType::SetInsertParam) {
-            // Route insert commands to channels when track is valid,
-            // otherwise fall back to master bus.
             if (cmd.track < MAX_TRACKS) {
                 channels_[cmd.track].applyCommand(cmd);
             } else {
@@ -489,7 +520,22 @@ void AudioEngine::processMixerQueue() {
                 channels_[cmd.track].applyCommand(cmd);
             }
         }
+    };
+
+    while (true) {
+        int head = mixerQueueHead_.load(std::memory_order_acquire);
+        int tail = mixerQueueTail_.load(std::memory_order_acquire);
+        if (head == tail) break;
+        applyMixerCmd(mixerQueue_[head]);
         mixerQueueHead_.store((head + 1) % MIXER_QUEUE_SIZE, std::memory_order_release);
+    }
+
+    while (true) {
+        int head = midiMixerQueueHead_.load(std::memory_order_acquire);
+        int tail = midiMixerQueueTail_.load(std::memory_order_acquire);
+        if (head == tail) break;
+        applyMixerCmd(midiMixerQueue_[head]);
+        midiMixerQueueHead_.store((head + 1) % MIXER_QUEUE_SIZE, std::memory_order_release);
     }
 }
 
@@ -507,12 +553,55 @@ bool AudioEngine::loadAudioClip(const std::string& clipId, const std::string& pa
         LOGE("Failed to load audio clip %s from %s", clipId.c_str(), path.c_str());
         return false;
     }
+    int slot = -1;
+    auto existing = audioClipSlotIds_.find(clipId);
+    if (existing != audioClipSlotIds_.end()) {
+        slot = existing->second;
+    } else {
+        for (int i = 0; i < MAX_AUDIO_CLIP_SLOTS; ++i) {
+            if (!audioClipSlots_[i]) {
+                slot = i;
+                audioClipSlotIds_[clipId] = slot;
+                break;
+            }
+        }
+    }
+    if (slot >= 0 && slot < MAX_AUDIO_CLIP_SLOTS) {
+        audioClipSlots_[slot] = buffer;
+    }
     audioClips_[clipId] = std::move(buffer);
     return true;
 }
 
 void AudioEngine::unloadAudioClip(const std::string& clipId) {
+    auto it = audioClipSlotIds_.find(clipId);
+    if (it != audioClipSlotIds_.end()) {
+        if (it->second >= 0 && it->second < MAX_AUDIO_CLIP_SLOTS) {
+            audioClipSlots_[it->second].reset();
+        }
+        audioClipSlotIds_.erase(it);
+    }
     audioClips_.erase(clipId);
+}
+
+int AudioEngine::getAudioClipSlot(const std::string& clipId) const {
+    auto it = audioClipSlotIds_.find(clipId);
+    return (it != audioClipSlotIds_.end()) ? it->second : -1;
+}
+
+bool AudioEngine::startAudioClipBySlot(int slot, int trackIndex, int startOffsetInBuffer) {
+    if (slot < 0 || slot >= MAX_AUDIO_CLIP_SLOTS) return false;
+    if (trackIndex < 0 || trackIndex >= MAX_TRACKS) return false;
+    const auto& buf = audioClipSlots_[slot];
+    if (!buf || !buf->isLoaded()) return false;
+    if (!audioClipPlayers_[trackIndex]) return false;
+
+    auto* player = audioClipPlayers_[trackIndex].get();
+    player->setBuffer(buf);
+    player->start(startOffsetInBuffer);
+    channels_[trackIndex].setClipPlayer(player);
+    ensureTrackActive(trackIndex);
+    return true;
 }
 
 bool AudioEngine::startAudioClip(const std::string& clipId, int trackIndex, int startOffsetInBuffer) {
@@ -659,6 +748,55 @@ void AudioEngine::stopOfflineRender() {
     }
     offlineRenderBuffer_.clear();
     offlineRenderPath_.clear();
+}
+
+bool AudioEngine::renderOfflineToWav(const std::string& outputPath, int trackIndex, int64_t totalSamples) {
+    if (outputPath.empty() || totalSamples <= 0) return false;
+
+    const bool prevLoopEnabled = transport_.isLoopEnabled();
+    const int64_t prevLoopStart = transport_.getLoopStartTick();
+    const int64_t prevLoopEnd = transport_.getLoopEndTick();
+
+    if (trackIndex >= 0 && trackIndex < MAX_TRACKS) {
+        for (int t = 0; t < MAX_TRACKS; ++t) {
+            savedSoloStates_[t] = channels_[t].isSolo();
+            channels_[t].setSolo(t == trackIndex);
+        }
+    }
+
+    // Guardrail #3: flush active voices, effects, and queues before offline render
+    panicAllAudio();
+    eventQueue_.clear();
+    midiEventQueue_.clear();
+    if (synthInstrument_) {
+        synthInstrument_->setPendingEffectsReset();
+    }
+    transport_.prepareOfflineRender();
+
+    std::vector<float> pcm(static_cast<size_t>(totalSamples) * 2u, 0.0f);
+    constexpr int kChunkFrames = 256;
+    int64_t rendered = 0;
+    while (rendered < totalSamples) {
+        const int chunk = static_cast<int>(std::min<int64_t>(kChunkFrames, totalSamples - rendered));
+        renderBlock(&pcm[static_cast<size_t>(rendered) * 2u], chunk, /*isOffline=*/true);
+        rendered += chunk;
+    }
+
+    const int rate = static_cast<int>(sampleRate_ > 0.0 ? sampleRate_ : 48000.0);
+    auto buffer = std::make_shared<SampleBuffer>(std::move(pcm), rate, 2);
+    const bool ok = WavWriter::write(*buffer, outputPath.c_str());
+
+    // Guardrail #3: leave engine in a clean stopped state before Oboe restarts
+    panicAllAudio();
+    eventQueue_.clear();
+    midiEventQueue_.clear();
+    transport_.restoreAfterOfflineRender(prevLoopEnabled, prevLoopStart, prevLoopEnd);
+    if (trackIndex >= 0 && trackIndex < MAX_TRACKS) {
+        for (int t = 0; t < MAX_TRACKS; ++t) {
+            channels_[t].setSolo(savedSoloStates_[t]);
+        }
+    }
+    return ok;
 }
 
 // ========== Perform FX ==========

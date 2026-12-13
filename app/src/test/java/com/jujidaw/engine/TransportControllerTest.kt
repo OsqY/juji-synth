@@ -1366,4 +1366,42 @@ class TransportControllerTest {
             notes = notes,
         )
     }
+
+    @Test
+    fun compileScheduleSnapshot_sortsNoteOffBeforeNoteOnAtSameTick() {
+        val pat = Pattern(
+            id = 0,
+            trackIndex = 2,
+            lengthSteps = 2,
+            lengthTicks = (TICKS_PER_STEP * 2).toLong(),
+            notes = listOf(
+                NoteEvent(note = 60, velocity = 0.8f, startTick = 0L, durationTicks = TICKS_PER_STEP.toLong(), trackIndex = 2, isMelodic = true),
+                NoteEvent(note = 62, velocity = 0.8f, startTick = TICKS_PER_STEP.toLong(), durationTicks = TICKS_PER_STEP.toLong(), trackIndex = 2, isMelodic = true),
+            ),
+        )
+        controller.loadPatterns(listOf(pat))
+        controller.loadArrangement(
+            Arrangement(
+                clips = listOf(
+                    PatternClip(
+                        id = "pc1",
+                        trackIndex = 2,
+                        startTick = 0L,
+                        durationTicks = (TICKS_PER_STEP * 2).toLong(),
+                        patternId = 0,
+                    ),
+                ),
+            ),
+        )
+        val snap = controller.compileScheduleSnapshot()
+        assertEquals(4, snap.ticks.size)
+        assertEquals(0L, snap.ticks[0])
+        assertEquals(0, snap.kinds[0]) // NoteOn
+        assertEquals(TICKS_PER_STEP.toLong(), snap.ticks[1])
+        assertEquals(1, snap.kinds[1]) // NoteOff before NoteOn at same tick
+        assertEquals(TICKS_PER_STEP.toLong(), snap.ticks[2])
+        assertEquals(0, snap.kinds[2]) // NoteOn
+        assertEquals((TICKS_PER_STEP * 2).toLong(), snap.ticks[3])
+        assertEquals(1, snap.kinds[3]) // NoteOff
+    }
 }

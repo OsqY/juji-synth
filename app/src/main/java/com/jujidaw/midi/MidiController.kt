@@ -10,11 +10,18 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
+import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fm1.Fm1NativeBridge
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -353,6 +360,8 @@ class MidiController(context: Context, val router: MidiRouter) {
     private val sustainLock = Any()
     private val sustainByChannel = mutableSetOf<Int>()
     private val sustainedNotes = mutableSetOf<Pair<Int, Int>>()
+    private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var telemetryJob: Job? = null
 
     /** Start listening for MIDI devices and automatically connect all external MIDI output ports. */
     fun startScanning() {
@@ -420,21 +429,29 @@ class MidiController(context: Context, val router: MidiRouter) {
 
             val outputPortInfos =
                 device.info.ports.filter { it.type == MidiDeviceInfo.PortInfo.TYPE_OUTPUT }
+            val portNumbers = outputPortInfos.map { it.portNumber }.toIntArray()
+            val attachedNatively =
+                portNumbers.isNotEmpty() &&
+                    SynthEngine.attachNativeMidiDevice(deviceInfo.id, device, portNumbers)
             val openedPorts =
-                outputPortInfos.mapNotNull { portInfo ->
-                    val port = runCatching { device.openOutputPort(portInfo.portNumber) }.getOrNull()
-                    if (port != null) {
-                        val portFramer = MidiByteStreamFramer()
-                        port.connect(object : android.media.midi.MidiReceiver() {
-                            override fun onSend(msg: ByteArray?, offset: Int, count: Int, timestamp: Long) {
-                                handleFramedBytes(portFramer, msg, offset, count)
-                            }
-                        })
+                if (attachedNatively) {
+                    emptyList()
+                } else {
+                    outputPortInfos.mapNotNull { portInfo ->
+                        val port = runCatching { device.openOutputPort(portInfo.portNumber) }.getOrNull()
+                        if (port != null) {
+                            val portFramer = MidiByteStreamFramer()
+                            port.connect(object : android.media.midi.MidiReceiver() {
+                                override fun onSend(msg: ByteArray?, offset: Int, count: Int, timestamp: Long) {
+                                    handleFramedBytes(portFramer, msg, offset, count)
+                                }
+                            })
+                        }
+                        port
                     }
-                    port
                 }
 
-            if (openedPorts.isEmpty()) {
+            if (!attachedNatively && openedPorts.isEmpty()) {
                 synchronized(portLock) {
                     if (openingTokens[deviceInfo.id] == openToken) {
                         openingTokens.remove(deviceInfo.id)
@@ -469,7 +486,11 @@ class MidiController(context: Context, val router: MidiRouter) {
                     )
                 publishOpenDeviceStateLocked()
             }
-            Log.i(TAG, "Connected USB MIDI device: $label (${openedPorts.size} output port(s))")
+            if (attachedNatively) {
+                router.syncNativeRouting()
+                startTelemetryPolling()
+            }
+            Log.i(TAG, "Connected USB MIDI device: $label (${if (attachedNatively) "native AMidi" else "${openedPorts.size} output port(s)"})")
             refreshDevices()
         }, mainHandler)
         return true
@@ -482,9 +503,14 @@ class MidiController(context: Context, val router: MidiRouter) {
                 openConnections.remove(deviceId)?.also { publishOpenDeviceStateLocked() }
             }
         if (removed != null) {
+            SynthEngine.detachNativeMidiDevice(deviceId)
             removed.ports.forEach { runCatching { it.close() } }
             runCatching { removed.device.close() }
             Log.i(TAG, "Disconnected USB MIDI device: ${removed.displayName}")
+        }
+        if (synchronized(portLock) { openConnections.isEmpty() }) {
+            telemetryJob?.cancel()
+            telemetryJob = null
         }
         releaseAllSustainedAndHeldControls()
     }
@@ -521,9 +547,12 @@ class MidiController(context: Context, val router: MidiRouter) {
                 }
             }
         toClose.forEach { conn ->
+            SynthEngine.detachNativeMidiDevice(conn.info.id)
             conn.ports.forEach { runCatching { it.close() } }
             runCatching { conn.device.close() }
         }
+        telemetryJob?.cancel()
+        telemetryJob = null
         refreshDevices()
     }
 
@@ -670,6 +699,35 @@ class MidiController(context: Context, val router: MidiRouter) {
                 router.processPolyAftertouch(parsed.note, parsed.pressure, parsed.channel)
             }
         }
+    }
+
+    private fun startTelemetryPolling() {
+        if (telemetryJob?.isActive == true) return
+        telemetryJob =
+            telemetryScope.launch {
+                val outInts = IntArray(32 * 8)
+                val outSysEx = ByteArray(32 * 32)
+                while (isActive) {
+                    val count = SynthEngine.pollMidiTelemetry(outInts, outSysEx, 32)
+                    if (count > 0) {
+                        for (i in 0 until count) {
+                            val base = i * 8
+                            router.processNativeTelemetryEvent(
+                                kind = outInts[base + 0],
+                                channel = outInts[base + 1],
+                                data1 = outInts[base + 2],
+                                data2 = outInts[base + 3],
+                                pitchBend14 = outInts[base + 4],
+                                handledNatively = outInts[base + 5] != 0,
+                                sysExLen = outInts[base + 6],
+                                sysExBytes = outSysEx,
+                                sysExOffset = i * 32,
+                            )
+                        }
+                    }
+                    delay(16L)
+                }
+            }
     }
 
     companion object {

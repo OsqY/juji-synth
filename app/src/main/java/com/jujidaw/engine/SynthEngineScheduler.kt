@@ -85,6 +85,31 @@ interface SynthEngineScheduler {
     ): Boolean
 
     fun stopAudioClip(trackIndex: Int) = Unit
+
+    val isNativeAuthoritative: Boolean
+        get() = false
+
+    fun loadArrangementSchedule(
+        ticks: LongArray,
+        kinds: IntArray,
+        tracks: IntArray,
+        data1s: IntArray,
+        values: FloatArray,
+        triggerIds: LongArray,
+        audioOffsets: IntArray,
+        patternLoopLengthTicks: Long,
+        generation: Int,
+    ) = Unit
+
+    fun getAudioClipSlot(clipId: String): Int = -1
+
+    fun setLoopTicks(
+        enabled: Boolean,
+        startTick: Long,
+        endTick: Long,
+    ) = Unit
+
+    fun getCurrentTick(): Long = 0L
 }
 
 /**
@@ -163,4 +188,43 @@ class NativeSynthEngineScheduler : SynthEngineScheduler {
     ): Boolean = SynthEngine.startAudioClip(clipId, trackIndex, startOffsetInBuffer)
 
     override fun stopAudioClip(trackIndex: Int) = SynthEngine.stopAudioClip(trackIndex)
+
+    override val isNativeAuthoritative: Boolean = true
+
+    override fun loadArrangementSchedule(
+        ticks: LongArray,
+        kinds: IntArray,
+        tracks: IntArray,
+        data1s: IntArray,
+        values: FloatArray,
+        triggerIds: LongArray,
+        audioOffsets: IntArray,
+        patternLoopLengthTicks: Long,
+        generation: Int,
+    ) = SynthEngine.loadArrangementSchedule(
+        ticks,
+        kinds,
+        tracks,
+        data1s,
+        values,
+        triggerIds,
+        audioOffsets,
+        patternLoopLengthTicks,
+        generation,
+    )
+
+    override fun getAudioClipSlot(clipId: String): Int = SynthEngine.getAudioClipSlot(clipId)
+
+    override fun setLoopTicks(
+        enabled: Boolean,
+        startTick: Long,
+        endTick: Long,
+    ) = SynthEngine.setLoopTicks(enabled, startTick, endTick)
+
+    override fun getCurrentTick(): Long {
+        val longs = LongArray(5)
+        val floats = FloatArray(1)
+        SynthEngine.getTransportSnapshot(longs, floats)
+        return longs[1]
+    }
 }

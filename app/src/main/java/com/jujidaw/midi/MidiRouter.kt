@@ -247,11 +247,13 @@ class MidiRouter(
     private fun setLearnTarget(next: MidiTarget?) {
         _learnTarget.set(next)
         _learnTargetFlow.value = next
+        syncNativeRouting()
     }
 
     private fun claimLearnTarget(expected: MidiTarget): Boolean {
         if (!_learnTarget.compareAndSet(expected, null)) return false
         _learnTargetFlow.compareAndSet(expected, null)
+        syncNativeRouting()
         return true
     }
 
@@ -1432,6 +1434,168 @@ class MidiRouter(
                 if (shouldPulse) {
                     pulseFm1Button(target)
                 }
+            }
+        }
+    }
+
+    // ── Native AMidi Routing Sync & Telemetry Mirror ───────────────────────
+
+    data class NativeRoutingPayload(
+        val noteTargetKind: Int,
+        val activeTrack: Int,
+        val activePad: Int,
+        val activeModuleId: String?,
+        val learnActive: Boolean,
+        val mappingInts: IntArray,
+        val mappingFloats: FloatArray,
+    )
+
+    fun buildNativeRoutingPayload(): NativeRoutingPayload {
+        val activeTrack = (focusedTrackIndex ?: activeTrackProvider()).coerceIn(0, 15)
+        val source = trackSourceProvider(activeTrack)
+        val noteTargetKind =
+            when {
+                focusedTrackIndex != null -> when (source) {
+                    is TrackSoundSource.Felucca -> 1
+                    is TrackSoundSource.FirmwareModule -> 2
+                    is TrackSoundSource.Subtractive -> 0
+                }
+                keyboardTarget is KeyboardTarget.SamplerA || keyboardTarget is KeyboardTarget.SamplerB -> 3
+                keyboardTarget is KeyboardTarget.SelectedPad -> 4
+                else -> when (source) {
+                    is TrackSoundSource.Felucca -> 1
+                    is TrackSoundSource.FirmwareModule -> 2
+                    is TrackSoundSource.Subtractive -> 0
+                }
+            }
+        val activePad =
+            when (val kt = keyboardTarget) {
+                is KeyboardTarget.SelectedPad -> kt.padIndex.coerceIn(0, 31)
+                is KeyboardTarget.SamplerB -> 16
+                else -> 0
+            }
+        val activeModuleId = (source as? TrackSoundSource.FirmwareModule)?.moduleId
+        val activeBank = activeEngineBankId()
+        val bankMappings =
+            _mappings.value
+                .filter { it.effectiveBankId() == activeBank || it.effectiveBankId() == com.jujidaw.data.MIDI_BANK_GLOBAL }
+                .take(256)
+
+        val ints = IntArray(bankMappings.size * 7)
+        val floats = FloatArray(bankMappings.size * 2)
+        bankMappings.forEachIndexed { idx, m ->
+            val target = m.effectiveTarget()
+            val inputKind =
+                when {
+                    m.triggerNote != null -> 1
+                    m.ccNumber >= 0 -> 0
+                    else -> 0
+                }
+            val ccOrNote = (m.triggerNote ?: m.ccNumber).coerceIn(0, 127)
+            val channel = m.triggerChannel ?: -1
+            val (tKind, tTrackOrMod, tParamOrBit, flags) =
+                when (target) {
+                    is MidiTarget.SynthParam -> listOf(0, activeTrack, target.paramId, 0)
+                    is MidiTarget.ChannelFader -> listOf(1, target.track, 0, 0)
+                    is MidiTarget.ChannelPan -> listOf(2, target.track, 0, 0)
+                    is MidiTarget.ChannelMute -> listOf(3, target.track, 0, 0)
+                    is MidiTarget.ChannelSolo -> listOf(4, target.track, 0, 0)
+                    is MidiTarget.ChannelArm -> listOf(5, target.track, 0, 0)
+                    is MidiTarget.SendLevel -> listOf(if (target.bus == 0) 6 else 7, target.track, 0, 0)
+                    is MidiTarget.MasterFader -> listOf(8, 0, 0, 0)
+                    is MidiTarget.FeluccaParamTarget -> listOf(9, target.track, target.paramId, 0)
+                    is MidiTarget.Fm1EncoderTarget -> listOf(10, 0, target.role, 1)
+                    is MidiTarget.Fm1ButtonTarget -> listOf(11, 0, target.bit, if (m.pulseOnAnyCcEdge) 2 else 0)
+                    else -> listOf(0, activeTrack, -1, 0)
+                }
+            val base = idx * 7
+            ints[base + 0] = inputKind
+            ints[base + 1] = channel
+            ints[base + 2] = ccOrNote
+            ints[base + 3] = tKind
+            ints[base + 4] = tTrackOrMod
+            ints[base + 5] = tParamOrBit
+            ints[base + 6] = flags
+            floats[idx * 2] = m.minValue
+            floats[idx * 2 + 1] = m.maxValue
+        }
+
+        return NativeRoutingPayload(
+            noteTargetKind = noteTargetKind,
+            activeTrack = activeTrack,
+            activePad = activePad,
+            activeModuleId = activeModuleId,
+            learnActive = _learnTarget.get() != null,
+            mappingInts = ints,
+            mappingFloats = floats,
+        )
+    }
+
+    fun syncNativeRouting() {
+        if (!SynthEngine.isLoaded) return
+        val payload = buildNativeRoutingPayload()
+        SynthEngine.syncMidiRouting(
+            noteTargetKind = payload.noteTargetKind,
+            activeTrack = payload.activeTrack,
+            activePad = payload.activePad,
+            activeModuleId = payload.activeModuleId,
+            learnActive = payload.learnActive,
+            mappingInts = payload.mappingInts,
+            mappingFloats = payload.mappingFloats,
+        )
+    }
+
+    fun processNativeTelemetryEvent(
+        kind: Int,
+        channel: Int,
+        data1: Int,
+        data2: Int,
+        pitchBend14: Int,
+        handledNatively: Boolean,
+        sysExLen: Int = 0,
+        sysExBytes: ByteArray? = null,
+        sysExOffset: Int = 0,
+    ) {
+        if (handledNatively) {
+            when (kind) {
+                0 -> _lastIncomingMidiEvent.value = "N$data1 ch${channel + 1} ($data2)"
+                2 -> {
+                    val norm = (data2 / 127.0f).coerceIn(0f, 1f)
+                    _lastIncomingMidiEvent.value = "CC$data1=$data2 ch${channel + 1}"
+                    recordLiveContinuous(data1, channel, norm)
+                }
+                4 -> {
+                    val norm = ((pitchBend14 - 8192) / 8192.0f).coerceIn(-1f, 1f)
+                    _lastIncomingMidiEvent.value = "PB ch${channel + 1}"
+                    recordLiveContinuous(-2, channel, (norm + 1f) * 0.5f)
+                }
+            }
+            return
+        }
+
+        when (kind) {
+            0 -> processNoteOn(data1, data2, channel)
+            1 -> processNoteOff(data1, channel)
+            2 -> processCc(data1, (data2 / 127.0f).coerceIn(0f, 1f), channel)
+            3 -> processProgramChange(data1, channel)
+            4 -> processPitchBend(((pitchBend14 - 8192) / 8192.0f).coerceIn(-1f, 1f), channel)
+            5 -> processChannelPressure((data1 / 127.0f).coerceIn(0f, 1f), channel)
+            6 -> processPolyAftertouch(data1, data2, channel)
+            8 -> processSystemTransport(0xFA)
+            9 -> processSystemTransport(0xFB)
+            10 -> processSystemTransport(0xFC)
+            11 -> processSystemTransport(0xF6)
+            12 -> processSongSelect(data1)
+            13 -> processMmc(data1)
+            14 -> if (sysExBytes != null && sysExLen > 0) {
+                val hex = buildString(sysExLen * 2) {
+                    for (i in 0 until sysExLen) {
+                        val v = sysExBytes[sysExOffset + i].toInt() and 0x7F
+                        append("0123456789ABCDEF"[v ushr 4])
+                        append("0123456789ABCDEF"[v and 0x0F])
+                    }
+                }
+                processSysEx(hex)
             }
         }
     }

@@ -1228,6 +1228,211 @@ Java_com_jujidaw_audio_SynthEngine_nativeReorderChannelInserts(JNIEnv* /*env*/, 
                                                                  jint padIndex, jint partIndex) {
         SynthEngine::getInstance().getAudioEngine().getSampler().setPadFeluccaPart(padIndex, partIndex);
     }
+
+    // ========== Native AMidi & Authoritative Transport ==========
+
+    JNIEXPORT jboolean JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeAttachMidiDevice(JNIEnv* env, jclass /*clazz*/,
+                                                              jint deviceId, jobject midiDevice,
+                                                              jintArray portNumbers) {
+#if defined(__ANDROID__) && __ANDROID_API__ >= 29
+        if (midiDevice == nullptr || portNumbers == nullptr) return JNI_FALSE;
+        jsize count = env->GetArrayLength(portNumbers);
+        if (count <= 0) return JNI_FALSE;
+        std::vector<int32_t> ports(static_cast<size_t>(count));
+        env->GetIntArrayRegion(portNumbers, 0, count, reinterpret_cast<jint*>(ports.data()));
+        bool ok = SynthEngine::getInstance().getAudioEngine().getNativeMidiInput().attachDevice(
+            env, deviceId, midiDevice, ports.data(), count);
+        return ok ? JNI_TRUE : JNI_FALSE;
+#else
+        return JNI_FALSE;
+#endif
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeDetachMidiDevice(JNIEnv* /*env*/, jclass /*clazz*/,
+                                                              jint deviceId) {
+        SynthEngine::getInstance().getAudioEngine().getNativeMidiInput().detachDevice(deviceId);
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeSyncMidiRouting(JNIEnv* env, jclass /*clazz*/,
+                                                             jint noteTargetKind, jint activeTrack,
+                                                             jint activePad, jstring activeModuleId,
+                                                             jboolean learnActive, jintArray mappingInts,
+                                                             jfloatArray mappingFloats) {
+        auto& engine = SynthEngine::getInstance().getAudioEngine();
+        jujidaw::midi::NativeMidiRoutingSnapshot snap{};
+        snap.noteTargetKind = static_cast<uint8_t>(noteTargetKind);
+        snap.activeTrack = static_cast<int8_t>(activeTrack);
+        snap.activePadIndex = static_cast<int8_t>(activePad);
+        snap.learnModeActive = learnActive ? 1u : 0u;
+        if (activeModuleId != nullptr) {
+            const char* modStr = env->GetStringUTFChars(activeModuleId, nullptr);
+            if (modStr != nullptr) {
+                snap.activeModuleIndex = static_cast<int8_t>(engine.findFm1ModuleIndex(modStr));
+                env->ReleaseStringUTFChars(activeModuleId, modStr);
+            }
+        }
+        if (mappingInts != nullptr && mappingFloats != nullptr) {
+            const jsize intLen = env->GetArrayLength(mappingInts);
+            const jsize floatLen = env->GetArrayLength(mappingFloats);
+            const int count = std::min<int>(
+                std::min<int>(intLen / 7, floatLen / 2),
+                static_cast<int>(jujidaw::midi::NativeMidiRoutingSnapshot::kMaxMappings));
+            if (count > 0) {
+                std::vector<jint> ints(static_cast<size_t>(count) * 7u);
+                std::vector<jfloat> floats(static_cast<size_t>(count) * 2u);
+                env->GetIntArrayRegion(mappingInts, 0, count * 7, ints.data());
+                env->GetFloatArrayRegion(mappingFloats, 0, count * 2, floats.data());
+                snap.mappingCount = static_cast<uint16_t>(count);
+                for (int i = 0; i < count; ++i) {
+                    auto& e = snap.mappings[i];
+                    const int base = i * 7;
+                    e.inputKind = static_cast<uint8_t>(ints[base + 0]);
+                    e.channel = static_cast<int8_t>(ints[base + 1]);
+                    e.ccOrNote = static_cast<uint8_t>(ints[base + 2]);
+                    e.targetKind = static_cast<uint8_t>(ints[base + 3]);
+                    e.targetTrackOrModule = static_cast<int16_t>(ints[base + 4]);
+                    e.targetParamOrBit = static_cast<int16_t>(ints[base + 5]);
+                    e.flags = static_cast<uint8_t>(ints[base + 6]);
+                    e.minVal = floats[i * 2];
+                    e.maxVal = floats[i * 2 + 1];
+                }
+            }
+        }
+        engine.getMidiRouter().updateRoutingSnapshot(snap);
+    }
+
+    JNIEXPORT jint JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativePollMidiTelemetry(JNIEnv* env, jclass /*clazz*/,
+                                                               jintArray outInts, jbyteArray outSysExBytes,
+                                                               jint maxEvents) {
+        if (outInts == nullptr || maxEvents <= 0) return 0;
+        auto& ring = SynthEngine::getInstance().getAudioEngine().getMidiTelemetry();
+        const int cap = std::min<int>(maxEvents, env->GetArrayLength(outInts) / 8);
+        if (cap <= 0) return 0;
+
+        std::vector<jint> ints(static_cast<size_t>(cap) * 8u, 0);
+        int count = 0;
+        jujidaw::midi::MidiTelemetryEvent ev;
+        while (count < cap && ring.pop(ev)) {
+            const int base = count * 8;
+            ints[base + 0] = static_cast<jint>(ev.kind);
+            ints[base + 1] = static_cast<jint>(ev.channel);
+            ints[base + 2] = static_cast<jint>(ev.data1);
+            ints[base + 3] = static_cast<jint>(ev.data2);
+            ints[base + 4] = static_cast<jint>(ev.pitchBend14);
+            ints[base + 5] = static_cast<jint>(ev.handledNatively);
+            ints[base + 6] = static_cast<jint>(ev.sysExLen);
+            ints[base + 7] = static_cast<jint>(ev.status);
+            if (outSysExBytes != nullptr && ev.sysExLen > 0) {
+                const jsize byteCap = env->GetArrayLength(outSysExBytes);
+                const jsize dstOff = count * 32;
+                if (dstOff + 32 <= byteCap) {
+                    env->SetByteArrayRegion(
+                        outSysExBytes, dstOff, ev.sysExLen, reinterpret_cast<const jbyte*>(ev.sysEx));
+                }
+            }
+            ++count;
+        }
+        if (count > 0) {
+            env->SetIntArrayRegion(outInts, 0, count * 8, ints.data());
+        }
+        return count;
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeLoadArrangementSchedule(
+        JNIEnv* env, jclass /*clazz*/,
+        jlongArray ticks, jintArray kinds, jintArray tracks, jintArray data1s,
+        jfloatArray values, jlongArray triggerIds, jintArray audioOffsets,
+        jlong patternLoopLengthTicks, jint generation) {
+        auto& transport = SynthEngine::getInstance().getAudioEngine().getTransport();
+        jujidaw::ArrangementSchedule sched{};
+        sched.generation = static_cast<uint32_t>(generation);
+        sched.patternLoopLengthTicks = patternLoopLengthTicks;
+
+        if (ticks != nullptr && kinds != nullptr && tracks != nullptr && data1s != nullptr &&
+            values != nullptr && triggerIds != nullptr && audioOffsets != nullptr) {
+            const jsize n = std::min<jsize>(
+                env->GetArrayLength(ticks),
+                static_cast<jsize>(jujidaw::ArrangementSchedule::kMaxEvents));
+            if (n > 0) {
+                std::vector<jlong> t(n), trig(n);
+                std::vector<jint> k(n), tr(n), d1(n), ao(n);
+                std::vector<jfloat> v(n);
+                env->GetLongArrayRegion(ticks, 0, n, t.data());
+                env->GetIntArrayRegion(kinds, 0, n, k.data());
+                env->GetIntArrayRegion(tracks, 0, n, tr.data());
+                env->GetIntArrayRegion(data1s, 0, n, d1.data());
+                env->GetFloatArrayRegion(values, 0, n, v.data());
+                env->GetLongArrayRegion(triggerIds, 0, n, trig.data());
+                env->GetIntArrayRegion(audioOffsets, 0, n, ao.data());
+                sched.count = static_cast<size_t>(n);
+                for (jsize i = 0; i < n; ++i) {
+                    auto& ev = sched.events[i];
+                    ev.tick = t[i];
+                    ev.kind = static_cast<jujidaw::ScheduleEventKind>(k[i]);
+                    ev.trackIndex = static_cast<uint8_t>(tr[i]);
+                    ev.data1 = static_cast<int16_t>(d1[i]);
+                    ev.value = v[i];
+                    ev.triggerId = static_cast<uint64_t>(trig[i]);
+                    ev.audioOffsetSamples = ao[i];
+                }
+            }
+        }
+        transport.loadArrangementSchedule(sched);
+    }
+
+    JNIEXPORT jint JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeGetAudioClipSlot(JNIEnv* env, jclass /*clazz*/, jstring clipId) {
+        if (clipId == nullptr) return -1;
+        const char* id = env->GetStringUTFChars(clipId, nullptr);
+        if (id == nullptr) return -1;
+        int slot = SynthEngine::getInstance().getAudioEngine().getAudioClipSlot(id);
+        env->ReleaseStringUTFChars(clipId, id);
+        return slot;
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeSetLoopTicks(JNIEnv* /*env*/, jclass /*clazz*/,
+                                                          jboolean enabled, jlong startTick, jlong endTick) {
+        SynthEngine::getInstance().getAudioEngine().getTransport().setLoopTicks(
+            enabled != JNI_FALSE, startTick, endTick);
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeGetTransportSnapshot(JNIEnv* env, jclass /*clazz*/,
+                                                                  jlongArray outLongs, jfloatArray outFloats) {
+        auto snap = SynthEngine::getInstance().getAudioEngine().getTransport().getSnapshot();
+        if (outLongs != nullptr && env->GetArrayLength(outLongs) >= 5) {
+            jlong longs[5] = {
+                snap.currentSample,
+                snap.currentTick,
+                snap.playing ? 1L : 0L,
+                snap.recording ? 1L : 0L,
+                snap.loopEnabled ? 1L : 0L,
+            };
+            env->SetLongArrayRegion(outLongs, 0, 5, longs);
+        }
+        if (outFloats != nullptr && env->GetArrayLength(outFloats) >= 1) {
+            jfloat floats[1] = { snap.tempoBpm };
+            env->SetFloatArrayRegion(outFloats, 0, 1, floats);
+        }
+    }
+
+    JNIEXPORT jboolean JNICALL
+    Java_com_jujidaw_audio_SynthEngine_nativeRenderOfflineToWav(JNIEnv* env, jclass /*clazz*/,
+                                                                jstring outputPath, jint trackIndex,
+                                                                jlong totalSamples) {
+        if (outputPath == nullptr || totalSamples <= 0) return JNI_FALSE;
+        const char* path = env->GetStringUTFChars(outputPath, nullptr);
+        if (path == nullptr) return JNI_FALSE;
+        bool ok = SynthEngine::getInstance().getAudioEngine().renderOfflineToWav(path, trackIndex, totalSamples);
+        env->ReleaseStringUTFChars(outputPath, path);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    }
     
     } // extern "C"
 

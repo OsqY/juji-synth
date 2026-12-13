@@ -140,6 +140,7 @@ class TransportController(
      */
     fun play() {
         if (transportState.playing) return
+        pushScheduleSnapshot()
         transportState = transportState.copy(playing = true)
         scheduler.setSequencerEnabled(false)
         scheduler.setTransport(true, transportState.recording, transportState.tempoBpm)
@@ -294,6 +295,7 @@ class TransportController(
      */
     fun loadPatterns(newPatterns: List<Pattern>) {
         patterns = newPatterns
+        pushScheduleSnapshot()
     }
 
     /**
@@ -322,6 +324,8 @@ class TransportController(
                 punchIn = TransportPosition.fromTicks(newArrangement.punchInTick, transportState.timeSignature),
                 punchOut = TransportPosition.fromTicks(newArrangement.punchOutTick, transportState.timeSignature),
             )
+        scheduler.setLoopTicks(newArrangement.loopEnabled, newArrangement.loopStartTick, newArrangement.loopEndTick)
+        pushScheduleSnapshot()
     }
 
     /**
@@ -347,16 +351,190 @@ class TransportController(
         schedulerJob =
             coroutineScope.launch {
                 while (isActive && transportState.playing) {
-                    val currentSample = scheduler.getPlayheadSample()
-                    val tick = sampleToTick(currentSample, transportState.tempoBpm)
-                    currentStep = (tick / TICKS_PER_STEP).toInt()
-                    transportState = transportState.copy(
-                        position = TransportPosition.fromTicks(tick, transportState.timeSignature),
-                    )
-                    scheduleNextBlock()
+                    if (scheduler.isNativeAuthoritative) {
+                        val tick = scheduler.getCurrentTick()
+                        currentStep = (tick / TICKS_PER_STEP).toInt()
+                        transportState = transportState.copy(
+                            position = TransportPosition.fromTicks(tick, transportState.timeSignature),
+                        )
+                    } else {
+                        val currentSample = scheduler.getPlayheadSample()
+                        val tick = sampleToTick(currentSample, transportState.tempoBpm)
+                        currentStep = (tick / TICKS_PER_STEP).toInt()
+                        transportState = transportState.copy(
+                            position = TransportPosition.fromTicks(tick, transportState.timeSignature),
+                        )
+                        scheduleNextBlock()
+                    }
                     delay(schedulingIntervalMs)
                 }
             }
+    }
+
+    data class NativeScheduleSnapshot(
+        val ticks: LongArray,
+        val kinds: IntArray,
+        val tracks: IntArray,
+        val data1s: IntArray,
+        val values: FloatArray,
+        val triggerIds: LongArray,
+        val audioOffsets: IntArray,
+        val patternLoopLengthTicks: Long,
+    )
+
+    private var scheduleGeneration = 0
+
+    fun compileScheduleSnapshot(): NativeScheduleSnapshot {
+        data class RawEv(
+            val tick: Long,
+            val kind: Int,
+            val track: Int,
+            val data1: Int,
+            val value: Float,
+            val triggerId: Long,
+            val audioOffset: Int,
+        )
+        val raw = ArrayList<RawEv>(64)
+        var patternLoopLength = 0L
+
+        if (isSequencerMode && activePatternId >= 0) {
+            val pat = patterns.find { it.id == activePatternId }
+            if (pat != null) {
+                patternLoopLength = pat.lengthTicks.coerceAtLeast(TICKS_PER_STEP.toLong())
+                for ((idx, note) in pat.notes.withIndex()) {
+                    val startTick = note.startTick + swingOffsetTicks(note.startTick)
+                    val endTick = (note.startTick + note.durationTicks + swingOffsetTicks(note.startTick))
+                        .coerceAtMost(patternLoopLength)
+                    if (endTick <= startTick) continue
+                    val padIdx = if (!note.isMelodic && note.padIndex >= 0) note.padIndex else -1
+                    if (padIdx >= 0) {
+                        val padTrack = if (pat.trackIndex == 0) 1 else pat.trackIndex.coerceIn(0, 15)
+                        val trigId = timelineTriggerId("seq:${pat.id}:$idx", startTick)
+                        raw.add(RawEv(startTick, 2, padTrack, padIdx, note.velocity, trigId, 0))
+                        raw.add(RawEv(endTick, 3, padTrack, padIdx, 0f, trigId, 0))
+                    } else {
+                        val tr = pat.trackIndex.coerceIn(0, 15)
+                        val n = note.note.coerceIn(0, 127)
+                        raw.add(RawEv(startTick, 0, tr, n, note.velocity, 0L, 0))
+                        raw.add(RawEv(endTick, 1, tr, n, 0f, 0L, 0))
+                    }
+                }
+            }
+        } else {
+            for (clip in arrangement.clips) {
+                if (clip.mute) continue
+                when (clip) {
+                    is NoteClip -> {
+                        val sw = swingOffsetTicks(clip.startTick)
+                        val st = clip.startTick + sw
+                        val en = clip.startTick + clip.durationTicks + sw
+                        val tr = clip.trackIndex.coerceIn(0, 15)
+                        val n = clip.midiNote.coerceIn(0, 127)
+                        raw.add(RawEv(st, 0, tr, n, clip.velocity, 0L, 0))
+                        raw.add(RawEv(en, 1, tr, n, 0f, 0L, 0))
+                    }
+                    is PadClip -> {
+                        val sw = swingOffsetTicks(clip.startTick)
+                        val st = clip.startTick + sw
+                        val en = st + clip.durationTicks
+                        val trigId = timelineTriggerId(clip.id, st)
+                        raw.add(RawEv(st, 2, clip.trackIndex.coerceIn(0, 15), clip.padIndex, clip.velocity, trigId, 0))
+                        if (clip.gateMode == PadGateMode.TIMELINE_GATE) {
+                            raw.add(RawEv(en, 3, clip.trackIndex.coerceIn(0, 15), clip.padIndex, 0f, trigId, 0))
+                        }
+                    }
+                    is PatternClip -> {
+                        val pat = patterns.find { it.id == clip.patternId } ?: continue
+                        val patLen = pat.lengthTicks.coerceAtLeast(TICKS_PER_STEP.toLong())
+                        val contentOffset = clip.contentOffsetTicks % patLen
+                        val clipEndTick = clip.startTick + clip.durationTicks
+                        var cycleStart = clip.startTick - contentOffset
+                        while (cycleStart < clipEndTick) {
+                            val cycleEnd = minOf(cycleStart + patLen, clipEndTick)
+                            for ((idx, note) in pat.notes.withIndex()) {
+                                val ns = cycleStart + note.startTick
+                                if (ns < clip.startTick) continue
+                                val ne = minOf(ns + note.durationTicks, cycleEnd)
+                                if (ne <= ns) continue
+                                val sw = swingOffsetTicks(ns)
+                                val padIdx = when {
+                                    note.isMelodic -> -1
+                                    note.padIndex >= 0 -> note.padIndex
+                                    clip.padIndex >= 0 -> clip.padIndex
+                                    else -> note.note % 16
+                                }
+                                val tr = clip.trackIndex.coerceIn(0, 15)
+                                if (padIdx >= 0) {
+                                    val padTrack = if (!note.isMelodic && note.padIndex >= 0 && tr == 0) 1 else tr
+                                    val trigId = timelineTriggerId("${pat.id}:$cycleStart:$idx", ns)
+                                    raw.add(RawEv(ns + sw, 2, padTrack, padIdx, note.velocity, trigId, 0))
+                                    val relTrig = if (note.padIndex >= 0 && clip.padIndex < 0) 0L else trigId
+                                    raw.add(RawEv(ne + sw, 3, padTrack, padIdx, 0f, relTrig, 0))
+                                } else {
+                                    val fn = (note.note + clip.transpose).coerceIn(0, 127)
+                                    raw.add(RawEv(ns + sw, 0, tr, fn, note.velocity, 0L, 0))
+                                    raw.add(RawEv(ne + sw, 1, tr, fn, 0f, 0L, 0))
+                                }
+                            }
+                            cycleStart += patLen
+                        }
+                    }
+                    is AudioClip -> {
+                        val slot = scheduler.getAudioClipSlot(clip.id)
+                        if (slot >= 0) {
+                            val tr = clip.trackIndex.coerceIn(0, 15)
+                            raw.add(RawEv(clip.startTick, 5, tr, slot, 1f, 0L, clip.audioStartOffsetSamples.toInt()))
+                            raw.add(RawEv(clip.startTick + clip.durationTicks, 6, tr, slot, 0f, 0L, 0))
+                        }
+                    }
+                }
+            }
+            for (pt in arrangement.automation) {
+                val (tr, pIdx) = automationTarget(pt.paramId) ?: continue
+                raw.add(RawEv(pt.tick, 4, tr, pIdx, pt.value, 0L, 0))
+            }
+            for (ac in automationClips) {
+                for (pt in ac.points) {
+                    raw.add(RawEv(pt.position, 4, ac.trackIndex.coerceIn(0, 15), ac.paramIndex, pt.value, 0L, 0))
+                }
+            }
+        }
+
+        // Sort by tick, with NoteOff(1)/PadRelease(3)/AudioClipStop(6) before NoteOn(0)/PadTrigger(2)/AudioClipStart(5)
+        raw.sortWith(compareBy<RawEv> { it.tick }.thenBy {
+            when (it.kind) {
+                1, 3, 6 -> 0
+                4 -> 1
+                else -> 2
+            }
+        })
+
+        val n = raw.size
+        return NativeScheduleSnapshot(
+            ticks = LongArray(n) { raw[it].tick },
+            kinds = IntArray(n) { raw[it].kind },
+            tracks = IntArray(n) { raw[it].track },
+            data1s = IntArray(n) { raw[it].data1 },
+            values = FloatArray(n) { raw[it].value },
+            triggerIds = LongArray(n) { raw[it].triggerId },
+            audioOffsets = IntArray(n) { raw[it].audioOffset },
+            patternLoopLengthTicks = patternLoopLength,
+        )
+    }
+
+    fun pushScheduleSnapshot() {
+        val snap = compileScheduleSnapshot()
+        scheduler.loadArrangementSchedule(
+            ticks = snap.ticks,
+            kinds = snap.kinds,
+            tracks = snap.tracks,
+            data1s = snap.data1s,
+            values = snap.values,
+            triggerIds = snap.triggerIds,
+            audioOffsets = snap.audioOffsets,
+            patternLoopLengthTicks = snap.patternLoopLengthTicks,
+            generation = ++scheduleGeneration,
+        )
     }
 
     /**

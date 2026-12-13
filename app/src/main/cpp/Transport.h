@@ -1,25 +1,39 @@
 #ifndef JUJIDAW_TRANSPORT_H
 #define JUJIDAW_TRANSPORT_H
 
+#include "ArrangementSchedule.h"
 #include "EventQueue.h"
+#include "TripleBuffer.h"
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <mutex>
 
 class AudioEngine;
 
 namespace jujidaw {
 
+struct TransportSnapshot {
+    int64_t currentSample = 0;
+    int64_t currentTick = 0;
+    float tempoBpm = 120.0f;
+    bool playing = false;
+    bool recording = false;
+    bool loopEnabled = false;
+};
+
 /**
- * Sample clock and event dispatcher for the DAW transport.
+ * Authoritative sample-accurate DAW transport and arrangement scheduler.
  *
- * Owned by AudioEngine. The Kotlin scheduler pushes events into `EventQueue`;
- * the audio callback advances the sample clock and drains the queue once per
- * buffer. Drained events are fired at the start of the buffer (buffer-boundary
- * triggering).
+ * Owned by AudioEngine. Both live Oboe callbacks and offline WAV rendering
+ * execute the exact same beginBlock() / processFrame() / endBlock() path.
  */
 class Transport {
 public:
+    static constexpr size_t kMaxPendingEvents = 4096;
+    static constexpr double kPpq = 480.0;
+
     Transport() = default;
 
     void init(int sampleRate);
@@ -27,51 +41,83 @@ public:
     /** Update sample rate in place without resetting transport playhead, tempo, or loop state. */
     void updateSampleRate(int sampleRate) { sampleRate_ = (sampleRate > 0) ? sampleRate : 48000; }
 
-    // Called once per audio callback to advance the playhead.
-    // Returns true if a loop wrap occurred (caller may want to clear the
-    // event queue to discard stale events).
-    bool advance(int numSamples);
+    /** Off-thread: publish a sorted arrangement/pattern schedule snapshot into the TripleBuffer. */
+    void loadArrangementSchedule(const ArrangementSchedule& schedule);
 
-    // Drain all queued events and stage them for firing.
-    void drainEvents(EventQueue& queue);
+    /** Audio-thread: drain JNI & MIDI SPSC queues, handle reset barriers, fire ASAP events, and sync schedule. */
+    void beginBlock(AudioEngine& engine, EventQueue& jniQueue, EventQueue& midiQueue);
 
-    // Fire staged events into the mixer graph (called after drainEvents).
-    // bufferStartSample is the transport sample at the start of this buffer.
-    void firePendingEvents(AudioEngine& engine, int64_t bufferStartSample, int numFrames);
+    /** Audio-thread: advance 1 sample and fire any sample-accurate queued or scheduled events. */
+    void processFrame(AudioEngine& engine);
 
-    // Transport state setters (called from queued events or directly).
+    /** Audio-thread: publish atomic TransportSnapshot for UI polling. */
+    void endBlock();
+
+    // Direct position / state control
     void setPlaying(bool playing) { playing_ = playing; }
     void setRecording(bool recording) { recording_ = recording; }
-    void setTempo(float bpm) { tempoBpm_ = bpm; }
+    void setTempo(float bpm) { if (bpm > 0.0f) tempoBpm_ = bpm; }
     void setLoop(bool enabled, int64_t startSample, int64_t endSample);
+    void setLoopTicks(bool enabled, int64_t startTick, int64_t endTick);
 
-    // Direct position control (thread-safe via atomic).
-    void setCurrentSample(int64_t sample) { currentSample_.store(sample, std::memory_order_release); }
-    int64_t getCurrentSample() const { return currentSample_.load(std::memory_order_acquire); }
+    void setCurrentSample(int64_t sample);
+    int64_t getCurrentSample() const { return snapSample_.load(std::memory_order_acquire); }
+    int64_t getCurrentTick() const { return snapTick_.load(std::memory_order_acquire); }
+    TransportSnapshot getSnapshot() const;
 
-    // Clear staged pending events (used on loop wrap to discard stale events).
-    void clearPendingEvents() { pendingEvents_.clear(); }
+    void clearPendingEvents() { pendingCount_ = 0; }
 
     bool isPlaying() const { return playing_; }
     bool isRecording() const { return recording_; }
     float getTempo() const { return tempoBpm_; }
-
     bool isLoopEnabled() const { return loopEnabled_; }
-    int64_t getLoopStart() const { return loopStartSample_; }
-    int64_t getLoopEnd() const { return loopEndSample_; }
+    int64_t getLoopStartTick() const { return loopStartTick_; }
+    int64_t getLoopEndTick() const { return loopEndTick_; }
+
+    /** Offline render lifecycle (called off-audio-thread while Oboe is stopped). */
+    void prepareOfflineRender();
+    void restoreAfterOfflineRender(bool prevLoopEnabled, int64_t prevLoopStartTick, int64_t prevLoopEndTick);
 
 private:
+    void fireImmediateEvent(AudioEngine& engine, const ScheduledEvent& event);
+    void fireScheduleRange(AudioEngine& engine, double startTick, double endTick);
+    void fireScheduleEvent(AudioEngine& engine, const ScheduleEvent& ev);
+    void releaseActiveScheduledNotes(AudioEngine& engine);
+    void seekScheduleCursorToTick(double tick);
+    double sampleToTick(int64_t sample) const;
+    int64_t tickToSample(int64_t tick) const;
+
     int sampleRate_ = 48000;
-    std::atomic<int64_t> currentSample_{0}; // written by audio + scheduler threads
+    int64_t currentSample_ = 0;
+    double currentTick_ = 0.0;
     bool playing_ = false;
     bool recording_ = false;
     float tempoBpm_ = 120.0f;
 
     bool loopEnabled_ = false;
-    int64_t loopStartSample_ = 0;
-    int64_t loopEndSample_ = 0;
+    int64_t loopStartTick_ = 0;
+    int64_t loopEndTick_ = 0;
 
-    std::vector<ScheduledEvent> pendingEvents_;
+    // Atomic UI snapshot
+    std::atomic<int64_t> snapSample_{0};
+    std::atomic<int64_t> snapTick_{0};
+    std::atomic<float> snapTempoBpm_{120.0f};
+    std::atomic<bool> snapPlaying_{false};
+    std::atomic<bool> snapRecording_{false};
+    std::atomic<bool> snapLoopEnabled_{false};
+
+    // Pre-allocated pending event buffer (zero audio-thread allocations)
+    std::array<ScheduledEvent, kMaxPendingEvents> pendingEvents_{};
+    size_t pendingCount_ = 0;
+
+    // Triple-buffered arrangement/pattern schedule
+    std::mutex scheduleWriterMutex_;
+    TripleBuffer<ArrangementSchedule> scheduleBuffer_;
+    size_t scheduleCursor_ = 0;
+    uint32_t lastScheduleGeneration_ = 0;
+
+    // Active scheduled notes per track (128-bit mask per track) for clean loop/stop release
+    std::array<std::array<uint64_t, 2>, 16> activeScheduledNotes_{};
 };
 
 } // namespace jujidaw

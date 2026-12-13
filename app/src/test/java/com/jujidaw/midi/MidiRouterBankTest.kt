@@ -854,4 +854,27 @@ class MidiRouterBankTest {
             assertTrue(noteOffEvents.isEmpty())
             router.setLearnSessionActive("jiant", false)
         }
+
+    @Test
+    fun buildNativeRoutingPayloadReflectsLearnStateAndTelemetryMirrorsUi() {
+        val router = MidiRouter(InMemoryMidiMappingRepository())
+        val payloadIdle = router.buildNativeRoutingPayload()
+        assertFalse(payloadIdle.learnActive)
+
+        router.startLearn(MidiTarget.SynthParam(0))
+        val payloadLearning = router.buildNativeRoutingPayload()
+        assertTrue(payloadLearning.learnActive)
+        router.stopLearn()
+
+        // Native-handled CC telemetry updates lastIncomingMidiEvent without crashing
+        router.processNativeTelemetryEvent(
+            kind = 2,
+            channel = 0,
+            data1 = 74,
+            data2 = 100,
+            pitchBend14 = 8192,
+            handledNatively = true,
+        )
+        assertEquals("CC74=100 ch1", router.lastIncomingMidiEvent.value)
+    }
 }

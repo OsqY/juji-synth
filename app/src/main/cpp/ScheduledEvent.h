@@ -17,7 +17,18 @@ enum class ScheduledEventType : uint8_t {
     TRANSPORT_RESET = 6,
     MIDI_CC = 7,
     PITCH_BEND = 8,
-    PROGRAM_CHANGE = 9
+    PROGRAM_CHANGE = 9,
+    AFTERTOUCH = 10,
+    SYNTH_PARAM = 11,
+    FELUCCA_PARAM = 12,
+    FM1_ENCODER = 13,
+    FM1_BUTTON = 14,
+    FELUCCA_NOTE_ON = 15,
+    FELUCCA_NOTE_OFF = 16,
+    PAD_SYNTH_NOTE_ON = 17,
+    PAD_SYNTH_NOTE_OFF = 18,
+    SAMPLER_PAD_TRIGGER = 19,
+    TRANSPORT_LOOP = 20
 };
 
 /**
@@ -66,6 +77,22 @@ struct ScheduledEvent {
             uint8_t d1;
             uint8_t d2;
         } midi;
+        struct {
+            int16_t targetIndex;
+            int16_t paramOrBit;
+            float value;
+            uint8_t flag;
+        } param;
+        struct {
+            int padIndex;
+            int note;
+            float velocity;
+        } padSynthNote;
+        struct {
+            uint8_t enabled;
+            int64_t startTick;
+            int64_t endTick;
+        } loop;
 
         EventData() { std::memset(this, 0, sizeof(*this)); }
         ~EventData() = default;
@@ -187,6 +214,108 @@ struct ScheduledEvent {
         e.data.midi.status = 0xC0u;
         e.data.midi.d1 = static_cast<uint8_t>(program & 0x7F);
         e.data.midi.d2 = 0u;
+        return e;
+    }
+
+    static ScheduledEvent makeAftertouch(int track, int d1, int d2) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::AFTERTOUCH;
+        e.trackIndex = track;
+        e.data.midi.d1 = static_cast<uint8_t>(d1 & 0x7F);
+        e.data.midi.d2 = static_cast<uint8_t>(d2 & 0x7F);
+        return e;
+    }
+
+    static ScheduledEvent makeSynthParam(int track, int paramId, float value) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::SYNTH_PARAM;
+        e.trackIndex = track;
+        e.data.param.targetIndex = static_cast<int16_t>(track);
+        e.data.param.paramOrBit = static_cast<int16_t>(paramId);
+        e.data.param.value = value;
+        return e;
+    }
+
+    static ScheduledEvent makeFeluccaParam(int track, int paramId, float normalized) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::FELUCCA_PARAM;
+        e.trackIndex = track;
+        e.data.param.targetIndex = static_cast<int16_t>(track);
+        e.data.param.paramOrBit = static_cast<int16_t>(paramId);
+        e.data.param.value = normalized;
+        return e;
+    }
+
+    static ScheduledEvent makeFm1Encoder(int moduleIndex, int encoderIdx, float normalized) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::FM1_ENCODER;
+        e.data.param.targetIndex = static_cast<int16_t>(moduleIndex);
+        e.data.param.paramOrBit = static_cast<int16_t>(encoderIdx);
+        e.data.param.value = normalized;
+        return e;
+    }
+
+    static ScheduledEvent makeFm1Button(int moduleIndex, int bit, bool pressed) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::FM1_BUTTON;
+        e.data.param.targetIndex = static_cast<int16_t>(moduleIndex);
+        e.data.param.paramOrBit = static_cast<int16_t>(bit);
+        e.data.param.flag = pressed ? 1u : 0u;
+        return e;
+    }
+
+    static ScheduledEvent makeFeluccaNoteOn(int track, int note, int velocity) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::FELUCCA_NOTE_ON;
+        e.trackIndex = track;
+        e.data.noteEvent.note = note;
+        e.data.noteEvent.velocity = static_cast<float>(velocity);
+        return e;
+    }
+
+    static ScheduledEvent makeFeluccaNoteOff(int track, int note) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::FELUCCA_NOTE_OFF;
+        e.trackIndex = track;
+        e.data.noteEvent.note = note;
+        return e;
+    }
+
+    static ScheduledEvent makePadSynthNoteOn(int padIndex, int note, float velocity) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::PAD_SYNTH_NOTE_ON;
+        e.trackIndex = 1;
+        e.data.padSynthNote.padIndex = padIndex;
+        e.data.padSynthNote.note = note;
+        e.data.padSynthNote.velocity = velocity;
+        return e;
+    }
+
+    static ScheduledEvent makePadSynthNoteOff(int padIndex, int note) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::PAD_SYNTH_NOTE_OFF;
+        e.trackIndex = 1;
+        e.data.padSynthNote.padIndex = padIndex;
+        e.data.padSynthNote.note = note;
+        e.data.padSynthNote.velocity = 0.0f;
+        return e;
+    }
+
+    static ScheduledEvent makeSamplerPadTrigger(int padIndex, int velocity) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::SAMPLER_PAD_TRIGGER;
+        e.trackIndex = 1;
+        e.data.padTrigger.padIndex = padIndex;
+        e.data.padTrigger.velocity = static_cast<float>(velocity);
+        return e;
+    }
+
+    static ScheduledEvent makeTransportLoop(bool enabled, int64_t startTick, int64_t endTick) {
+        ScheduledEvent e;
+        e.type = ScheduledEventType::TRANSPORT_LOOP;
+        e.data.loop.enabled = enabled ? 1u : 0u;
+        e.data.loop.startTick = startTick;
+        e.data.loop.endTick = endTick;
         return e;
     }
 };
