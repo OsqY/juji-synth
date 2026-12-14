@@ -24,9 +24,25 @@ android {
         }
     }
 
+    signingConfigs {
+        val storePath = System.getenv("RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+        val storePass = System.getenv("RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+        val keyAliasVal = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        val keyPass = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        if (storePath != null && storePass != null && keyAliasVal != null && keyPass != null) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = keyAliasVal
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            app/.cxx
+            build/cpp-host-test
+          key: ${{ runner.os }}-native-${{ hashFiles('app/src/main/cpp/CMakeLists.txt', 'app/src/test/cpp/CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-native-
+
+      - name: Run C++ host tests
+        run: |
+          cmake -S app/src/test/cpp -B build/cpp-host-test -DFELUCCA_SANITIZE=ON
+          cmake --build build/cpp-host-test -j
+          ctest --test-dir build/cpp-host-test --output-on-failure
+
+      - name: Run unit tests, lint, and debug build
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
