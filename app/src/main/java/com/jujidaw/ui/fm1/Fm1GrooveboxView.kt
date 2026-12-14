@@ -2,6 +2,9 @@ package com.jujidaw.ui.fm1
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -31,6 +34,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -91,6 +98,7 @@ import com.jujidaw.project.PadSessionStore
 import com.jujidaw.project.PadSettings
 import com.jujidaw.project.ProjectAutosave
 import com.jujidaw.project.ProjectPathPolicy
+import com.jujidaw.project.StudioSessionStore
 import com.jujidaw.project.TrackInstrumentRegistry
 import com.jujidaw.ui.components.SootSectionCard
 import com.jujidaw.ui.pads.PadParamIds
@@ -107,6 +115,7 @@ import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TitleSmall
 import com.jujidaw.ui.theme.TouchTargetMin
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
@@ -118,10 +127,12 @@ import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -394,6 +405,8 @@ fun Fm1GrooveboxView(
 
     var showGeneDialog by rememberSaveable(config.moduleId) { mutableStateOf(false) }
     var showResampleDialog by rememberSaveable(config.moduleId) { mutableStateOf(false) }
+    var stagedResample by remember(config.moduleId) { mutableStateOf<StagedResampleClip?>(null) }
+    var isCommittingResample by remember(config.moduleId) { mutableStateOf(false) }
 
     var isResampling by remember(config.moduleId) { mutableStateOf(false) }
     var resampleProgress by remember(config.moduleId) { mutableIntStateOf(0) }
@@ -525,17 +538,16 @@ fun Fm1GrooveboxView(
         isSavingResample = true
         pendingDestination = null
         val targetTrackSnapshot = captureTrackIndex
-        val targetPadSnapshot = capturePadIndex
         val bpmSnapshot = captureBpm
         val sampleRateSnapshot = captureSampleRate
-        val arrangeCallbackSnapshot = latestOnResampleToArrange
+        val beatsPerBarSnapshot = app?.transportController?.transportState?.timeSignature?.numerator ?: 4
         val stopTransportAfter = autoStartedTransport
         val stopBoxAfter = autoStartedBoxPlay
         autoStartedTransport = false
         autoStartedBoxPlay = false
         val modId = config.moduleId
+        val shortName = config.shortName
 
-        // Run finalization in app-lifetime scope so leaving Shape/Boxes mid-save never drops an Arrange clip.
         persistScope.launch(Dispatchers.Main) {
             try {
                 if (stopTransportAfter) {
@@ -547,45 +559,28 @@ fun Fm1GrooveboxView(
                 Fm1NativeBridge.stopResample(modId)
                 val actualFrames =
                     Fm1NativeBridge.resampleProgressFrames(modId).takeIf { it > 0 } ?: framesFallback
-                val saved =
-                    persistFm1ResampledClip(
+                val staged =
+                    stageFm1ResampleToTemp(
                         context = appContext,
                         app = app,
                         moduleId = modId,
-                        destination = dest,
-                        padIndex = targetPadSnapshot,
+                        moduleShortName = shortName,
+                        fallbackFrames = actualFrames,
+                        fallbackSampleRate = sampleRateSnapshot,
+                        bpm = bpmSnapshot,
+                        beatsPerBar = beatsPerBarSnapshot,
+                        defaultDestination = dest,
+                        sourceTrackIndex = targetTrackSnapshot,
                     )
-                if (!saved.ok) {
+                if (staged == null) {
                     Toast.makeText(
                         appContext,
-                        saved.errorMessage ?: "Resample capture failed",
+                        "Resample capture failed",
                         Toast.LENGTH_SHORT,
                     ).show()
                     return@launch
                 }
-                when (dest) {
-                    Fm1ResampleDestination.ACTIVE_PAD -> {
-                        val padLabel = formatPadLabel(saved.padIndex)
-                        Toast.makeText(
-                            appContext,
-                            "Resampled to $padLabel",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                    Fm1ResampleDestination.ARRANGE -> {
-                        val durationTicks =
-                            computeFm1ResampleDurationTicks(
-                                frames = actualFrames,
-                                bpm = bpmSnapshot,
-                                sampleRate = sampleRateSnapshot,
-                            )
-                        arrangeCallbackSnapshot?.invoke(
-                            targetTrackSnapshot,
-                            saved.wavAbsolutePath,
-                            durationTicks,
-                        )
-                    }
-                }
+                stagedResample = staged
             } finally {
                 isSavingResample = false
             }
@@ -609,6 +604,12 @@ fun Fm1GrooveboxView(
                 }
                 if (Fm1NativeBridge.isResampling(config.moduleId)) {
                     Fm1NativeBridge.stopResample(config.moduleId)
+                }
+            }
+            stagedResample?.let { orphaned ->
+                stagedResample = null
+                persistScope.launch(Dispatchers.IO) {
+                    File(orphaned.tempWavPath).delete()
                 }
             }
             Fm1NativeBridge.setScreenActive(config.moduleId, false)
@@ -1275,6 +1276,666 @@ fun Fm1GrooveboxView(
             },
         )
     }
+
+    stagedResample?.let { clip ->
+        Fm1ResampleReadySheet(
+            config = config,
+            clip = clip,
+            selectedPad = selectedPad,
+            arrangeAvailable = latestOnResampleToArrange != null,
+            isCommitting = isCommittingResample,
+            onAssignToPad = { targetPad, clipName, startFrame, endFrame ->
+                if (isCommittingResample) return@Fm1ResampleReadySheet
+                isCommittingResample = true
+                persistScope.launch(Dispatchers.Main) {
+                    try {
+                        val committedFile =
+                            commitResampledWavToProject(
+                                context = appContext,
+                                app = app,
+                                tempWavPath = clip.tempWavPath,
+                                clipName = clipName,
+                                startFrame = startFrame,
+                                endFrame = endFrame,
+                            )
+                        if (committedFile == null) {
+                            Toast.makeText(appContext, "Failed to save resampled WAV", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        commitResampleToPad(
+                            controller = StudioSessionStore.controller,
+                            padIndex = targetPad,
+                            wavAbsolutePath = committedFile.absolutePath,
+                            clipName = clipName,
+                        )
+                        PadSelectionStore.select(targetPad)
+                        if (app != null) {
+                            val projName = app.currentProjectName ?: ProjectAutosave.AUTOSAVE_NAME
+                            ProjectAutosave.scheduleAutoSave(appContext, app.transportController, projName)
+                        }
+                        stagedResample = null
+                        Toast.makeText(
+                            appContext,
+                            "Assigned $clipName to ${formatPadSlotShort(targetPad)}",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } finally {
+                        isCommittingResample = false
+                    }
+                }
+            },
+            onDropOnTimeline = { targetTrack, clipName, startFrame, endFrame ->
+                if (isCommittingResample) return@Fm1ResampleReadySheet
+                isCommittingResample = true
+                val arrangeCallback = latestOnResampleToArrange
+                persistScope.launch(Dispatchers.Main) {
+                    try {
+                        val committedFile =
+                            commitResampledWavToProject(
+                                context = appContext,
+                                app = app,
+                                tempWavPath = clip.tempWavPath,
+                                clipName = clipName,
+                                startFrame = startFrame,
+                                endFrame = endFrame,
+                            )
+                        if (committedFile == null) {
+                            Toast.makeText(appContext, "Failed to save resampled WAV", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        val trimmedFrames = (endFrame - startFrame).coerceAtLeast(1)
+                        val durationTicks =
+                            computeFm1ResampleDurationTicks(
+                                frames = trimmedFrames,
+                                bpm = clip.bpm,
+                                sampleRate = clip.sampleRate,
+                            )
+                        arrangeCallback?.invoke(
+                            targetTrack,
+                            committedFile.absolutePath,
+                            durationTicks,
+                        )
+                        if (app != null) {
+                            val projName = app.currentProjectName ?: ProjectAutosave.AUTOSAVE_NAME
+                            ProjectAutosave.scheduleAutoSave(appContext, app.transportController, projName)
+                        }
+                        stagedResample = null
+                    } finally {
+                        isCommittingResample = false
+                    }
+                }
+            },
+            onDiscard = {
+                val toDelete = clip.tempWavPath
+                stagedResample = null
+                persistScope.launch(Dispatchers.IO) {
+                    File(toDelete).delete()
+                }
+            },
+        )
+    }
+}
+
+private suspend fun stageFm1ResampleToTemp(
+    context: Context,
+    app: JujiDawApp?,
+    moduleId: String,
+    moduleShortName: String,
+    fallbackFrames: Int,
+    fallbackSampleRate: Int,
+    bpm: Float,
+    beatsPerBar: Int,
+    defaultDestination: Fm1ResampleDestination,
+    sourceTrackIndex: Int,
+): StagedResampleClip? =
+    withContext(Dispatchers.IO) {
+        val stagingDir = File(context.cacheDir, "fm1_resample_staging").apply { mkdirs() }
+        val tempFile = File(stagingDir, "${moduleId}_${System.currentTimeMillis()}.wav")
+        if (!Fm1NativeBridge.finishResampleToWav(moduleId, tempFile.absolutePath)) {
+            tempFile.delete()
+            return@withContext null
+        }
+        val meta = WavTrimWriter.readMetadata(tempFile)
+        val totalFrames = meta?.totalFrames ?: fallbackFrames.coerceAtLeast(1)
+        val sampleRate = meta?.sampleRate ?: fallbackSampleRate.coerceIn(8000, 192000)
+        val channels = meta?.channels ?: 2
+
+        val projectName = app?.currentProjectName ?: ProjectAutosave.AUTOSAVE_NAME
+        val appFilesDir = context.getExternalFilesDir(null) ?: context.filesDir
+        val samplesDir =
+            ProjectPathPolicy.projectDirectory(appFilesDir.resolve("projects"), projectName)
+                ?.resolve("samples")
+        val existingNames =
+            samplesDir?.listFiles()
+                ?.map { it.nameWithoutExtension }
+                ?.toSet()
+                .orEmpty()
+        val defaultName = nextAutoNumberedClipName(moduleId, existingNames)
+
+        StagedResampleClip(
+            moduleId = moduleId,
+            moduleShortName = moduleShortName,
+            defaultClipName = defaultName,
+            tempWavPath = tempFile.absolutePath,
+            totalFrames = totalFrames,
+            sampleRate = sampleRate,
+            channels = channels,
+            bpm = bpm,
+            beatsPerBar = beatsPerBar,
+            defaultDestination = defaultDestination,
+            sourceTrackIndex = sourceTrackIndex,
+        )
+    }
+
+private suspend fun commitResampledWavToProject(
+    context: Context,
+    app: JujiDawApp?,
+    tempWavPath: String,
+    clipName: String,
+    startFrame: Int,
+    endFrame: Int,
+): File? =
+    withContext(Dispatchers.IO) {
+        val srcFile = File(tempWavPath)
+        if (!srcFile.isFile) return@withContext null
+        val projectName = app?.currentProjectName ?: ProjectAutosave.AUTOSAVE_NAME
+        if (app != null && app.currentProjectName == null) {
+            app.currentProjectName = projectName
+        }
+        val appFilesDir = context.getExternalFilesDir(null) ?: context.filesDir
+        val projectsRoot = appFilesDir.resolve("projects").apply { mkdirs() }
+        val projectDir = ProjectPathPolicy.projectDirectory(projectsRoot, projectName) ?: return@withContext null
+        val samplesDir = projectDir.resolve("samples").apply { mkdirs() }
+        val safeBase = sanitizeResampleClipName(clipName, "resample_${System.currentTimeMillis()}")
+        var dstFile = File(samplesDir, "$safeBase.wav")
+        var suffix = 2
+        while (dstFile.exists()) {
+            dstFile = File(samplesDir, "${safeBase}_$suffix.wav")
+            suffix++
+        }
+        val trimmedOk = WavTrimWriter.trimStereoWav(srcFile, dstFile, startFrame, endFrame)
+        if (!trimmedOk) {
+            dstFile.delete()
+            return@withContext null
+        }
+        srcFile.delete()
+        dstFile
+    }
+
+@Composable
+private fun Fm1ResampleReadySheet(
+    config: Fm1DeviceConfig,
+    clip: StagedResampleClip,
+    selectedPad: Int,
+    arrangeAvailable: Boolean,
+    isCommitting: Boolean,
+    onAssignToPad: (targetPad: Int, clipName: String, startFrame: Int, endFrame: Int) -> Unit,
+    onDropOnTimeline: (targetTrack: Int, clipName: String, startFrame: Int, endFrame: Int) -> Unit,
+    onDiscard: () -> Unit,
+) {
+    val colors = SootTheme.colors
+    val p = config.testTagPrefix
+    val scope = rememberCoroutineScope()
+
+    val padList by PadSessionStore.state.collectAsStateWithLifecycle()
+    val trackSources by TrackInstrumentRegistry.trackSources.collectAsStateWithLifecycle()
+
+    val initialPadRes = remember(clip.tempWavPath) { resolveNextEmptyPadIndex(padList, selectedPad) }
+    var targetPad by remember(clip.tempWavPath) { mutableIntStateOf(initialPadRes.padIndex) }
+    val targetPadOccupied =
+        remember(targetPad, padList) {
+            val pad = padList.getOrNull(targetPad)
+            pad != null && (pad.samplePath.isNotBlank() || pad.params.synthMode)
+        }
+    var targetTrack by remember(clip.tempWavPath) {
+        mutableIntStateOf(resolveResampleTimelineTrack(clip.sourceTrackIndex, trackSources))
+    }
+
+    var clipName by remember(clip.tempWavPath) { mutableStateOf(clip.defaultClipName) }
+    var startFraction by remember(clip.tempWavPath) { mutableFloatStateOf(0f) }
+    var endFraction by remember(clip.tempWavPath) { mutableFloatStateOf(1f) }
+    var barSnap by remember(clip.tempWavPath) { mutableStateOf(false) }
+
+    var padMenuExpanded by remember { mutableStateOf(false) }
+    var trackMenuExpanded by remember { mutableStateOf(false) }
+
+    val trimRange =
+        remember(clip.totalFrames, startFraction, endFraction) {
+            computeTrimmedFrameRange(clip.totalFrames, startFraction, endFraction)
+        }
+    val durationLabel =
+        remember(trimRange, clip.sampleRate, clip.bpm, clip.beatsPerBar) {
+            formatResampleDuration(trimRange.frameCount, clip.sampleRate, clip.bpm, clip.beatsPerBar)
+        }
+
+    var isAuditioning by remember { mutableStateOf(false) }
+    var auditionJob by remember { mutableStateOf<Job?>(null) }
+    var activeAudioTrack by remember { mutableStateOf<AudioTrack?>(null) }
+
+    fun stopAudition() {
+        auditionJob?.cancel()
+        auditionJob = null
+        val trackToStop = activeAudioTrack
+        activeAudioTrack = null
+        isAuditioning = false
+        if (trackToStop != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    trackToStop.pause()
+                    trackToStop.flush()
+                    trackToStop.stop()
+                } catch (_: Exception) {
+                } finally {
+                    try {
+                        trackToStop.release()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    fun startAudition() {
+        stopAudition()
+        isAuditioning = true
+        val startF = trimRange.startFrame
+        val endF = trimRange.endFrame
+        auditionJob =
+            scope.launch(Dispatchers.IO) {
+                var audioTrack: AudioTrack? = null
+                try {
+                    val slice = WavTrimWriter.readPcmSliceBytes(File(clip.tempWavPath), startF, endF)
+                    if (slice == null) {
+                        withContext(Dispatchers.Main) { isAuditioning = false }
+                        return@launch
+                    }
+                    val (meta, pcm) = slice
+                    val channelMask =
+                        if (meta.channels == 1) {
+                            AudioFormat.CHANNEL_OUT_MONO
+                        } else {
+                            AudioFormat.CHANNEL_OUT_STEREO
+                        }
+                    val minBuf =
+                        AudioTrack.getMinBufferSize(
+                            meta.sampleRate,
+                            channelMask,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                        ).coerceAtLeast(4096)
+                    val built =
+                        AudioTrack.Builder()
+                            .setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build(),
+                            )
+                            .setAudioFormat(
+                                AudioFormat.Builder()
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(meta.sampleRate)
+                                    .setChannelMask(channelMask)
+                                    .build(),
+                            )
+                            .setBufferSizeInBytes(minBuf)
+                            .setTransferMode(AudioTrack.MODE_STREAM)
+                            .build()
+                    audioTrack = built
+                    activeAudioTrack = built
+                    built.play()
+
+                    var offset = 0
+                    val chunkSize = minBuf
+                    while (isActive && offset < pcm.size) {
+                        val toWrite = minOf(chunkSize, pcm.size - offset)
+                        val written = built.write(pcm, offset, toWrite)
+                        if (written <= 0) break
+                        offset += written
+                    }
+                    val drainMs = ((pcm.size.toLong() * 1000L) / (meta.sampleRate.toLong() * meta.channels * 2L)).coerceIn(0L, 400L)
+                    if (isActive && drainMs > 0L) delay(drainMs.coerceAtMost(120L))
+                } catch (_: Exception) {
+                } finally {
+                    val toRelease = audioTrack
+                    if (activeAudioTrack === toRelease) {
+                        activeAudioTrack = null
+                    }
+                    if (toRelease != null) {
+                        try {
+                            toRelease.pause()
+                            toRelease.flush()
+                            toRelease.stop()
+                        } catch (_: Exception) {
+                        } finally {
+                            try {
+                                toRelease.release()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        isAuditioning = false
+                    }
+                }
+            }
+    }
+
+    DisposableEffect(clip.tempWavPath) {
+        onDispose {
+            stopAudition()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isCommitting) {
+                stopAudition()
+                onDiscard()
+            }
+        },
+        containerColor = colors.soot1,
+        modifier =
+            Modifier
+                .border(BorderHairline, colors.hairline, RoundedCornerShape(RadiusSm))
+                .testTag("$p-resample-ready-sheet"),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                Text(
+                    text = "RESAMPLE READY",
+                    style = TitleSmall,
+                    color = colors.amber,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(ControlShape)
+                            .background(colors.soot0)
+                            .border(BorderHairline, colors.signalTeal, ControlShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (clip.channels >= 2) "STEREO" else "MONO",
+                        style = CaptionSmall,
+                        color = colors.signalTeal,
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                OutlinedTextField(
+                    value = clipName,
+                    onValueChange = { clipName = it.take(40) },
+                    singleLine = true,
+                    textStyle = MonoMedium.copy(color = colors.textPrimary),
+                    label = { Text("CLIP NAME", style = CaptionSmall, color = colors.textSecondary) },
+                    colors =
+                        OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.amber,
+                            unfocusedBorderColor = colors.hairline,
+                            focusedContainerColor = colors.soot0,
+                            unfocusedContainerColor = colors.soot0,
+                            cursorColor = colors.amber,
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("$p-resample-name"),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Text(
+                        text = durationLabel,
+                        style = MonoMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Fm1BridgeActionButton(
+                        label = if (isAuditioning) "STOP" else "PLAY",
+                        active = isAuditioning,
+                        activeFill = colors.amberSubtle,
+                        activeBorder = colors.amber,
+                        activeText = colors.amber,
+                        testTag = "$p-resample-audition",
+                        onClick = {
+                            if (isAuditioning) stopAudition() else startAudition()
+                        },
+                    )
+                    Fm1BridgeActionButton(
+                        label = "BAR SNAP",
+                        active = barSnap,
+                        activeFill = colors.soot2,
+                        activeBorder = colors.signalTeal,
+                        activeText = colors.signalTeal,
+                        testTag = "$p-resample-barsnap",
+                        onClick = { barSnap = !barSnap },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "START ${String.format(Locale.US, "%.2fs", trimRange.startFrame.toFloat() / clip.sampleRate)}",
+                        style = CaptionSmall,
+                        color = colors.textSecondary,
+                    )
+                    Slider(
+                        value = startFraction,
+                        onValueChange = { raw ->
+                            stopAudition()
+                            val rawFrame = (raw * clip.totalFrames).roundToInt()
+                            val snapped =
+                                if (barSnap) {
+                                    snapFrameToBeatGrid(
+                                        rawFrame,
+                                        clip.totalFrames,
+                                        clip.bpm,
+                                        clip.sampleRate,
+                                        clip.beatsPerBar,
+                                        snapToBar = true,
+                                    )
+                                } else {
+                                    rawFrame
+                                }
+                            val nextRange =
+                                computeTrimmedFrameRange(
+                                    clip.totalFrames,
+                                    snapped.toFloat() / clip.totalFrames,
+                                    endFraction,
+                                )
+                            startFraction = nextRange.startFrame.toFloat() / clip.totalFrames
+                        },
+                        valueRange = 0f..1f,
+                        colors =
+                            SliderDefaults.colors(
+                                thumbColor = colors.signalTeal,
+                                activeTrackColor = colors.signalTeal,
+                                inactiveTrackColor = colors.soot3,
+                            ),
+                    )
+                    Text(
+                        text = "END ${String.format(Locale.US, "%.2fs", trimRange.endFrame.toFloat() / clip.sampleRate)}",
+                        style = CaptionSmall,
+                        color = colors.textSecondary,
+                    )
+                    Slider(
+                        value = endFraction,
+                        onValueChange = { raw ->
+                            stopAudition()
+                            val rawFrame = (raw * clip.totalFrames).roundToInt()
+                            val snapped =
+                                if (barSnap) {
+                                    snapFrameToBeatGrid(
+                                        rawFrame,
+                                        clip.totalFrames,
+                                        clip.bpm,
+                                        clip.sampleRate,
+                                        clip.beatsPerBar,
+                                        snapToBar = true,
+                                    )
+                                } else {
+                                    rawFrame
+                                }
+                            val nextRange =
+                                computeTrimmedFrameRange(
+                                    clip.totalFrames,
+                                    startFraction,
+                                    snapped.toFloat() / clip.totalFrames,
+                                )
+                            endFraction = nextRange.endFrame.toFloat() / clip.totalFrames
+                        },
+                        valueRange = 0f..1f,
+                        colors =
+                            SliderDefaults.colors(
+                                thumbColor = colors.amber,
+                                activeTrackColor = colors.amber,
+                                inactiveTrackColor = colors.soot3,
+                            ),
+                    )
+                }
+
+                // Assign to Pad row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Box {
+                        Fm1BridgeActionButton(
+                            label = "${formatPadSlotShort(targetPad)} ▾",
+                            active = targetPadOccupied,
+                            activeFill = colors.soot0,
+                            activeBorder = if (targetPadOccupied) colors.stateRecord else colors.hairline,
+                            activeText = if (targetPadOccupied) colors.stateRecord else colors.textPrimary,
+                            testTag = "$p-resample-pad-picker",
+                            onClick = { padMenuExpanded = true },
+                        )
+                        DropdownMenu(
+                            expanded = padMenuExpanded,
+                            onDismissRequest = { padMenuExpanded = false },
+                            modifier = Modifier.background(colors.soot1),
+                        ) {
+                            for (idx in 0 until 32) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = formatPadSlotShort(idx),
+                                            style = MonoMedium,
+                                            color = if (idx == targetPad) colors.amber else colors.textPrimary,
+                                        )
+                                    },
+                                    onClick = {
+                                        targetPad = idx
+                                        padMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (targetPadOccupied) {
+                        Text(
+                            text = "OVERWRITE",
+                            style = CaptionSmall,
+                            color = colors.stateRecord,
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Fm1BridgeActionButton(
+                        label = if (isCommitting) "SAVING..." else "Assign to Pad",
+                        active = clip.defaultDestination == Fm1ResampleDestination.ACTIVE_PAD,
+                        activeFill = colors.amber,
+                        activeBorder = colors.amber,
+                        activeText = colors.onAmber,
+                        enabled = !isCommitting,
+                        testTag = "$p-resample-commit-pad",
+                        onClick = {
+                            stopAudition()
+                            val cleanName = sanitizeResampleClipName(clipName, clip.defaultClipName)
+                            onAssignToPad(targetPad, cleanName, trimRange.startFrame, trimRange.endFrame)
+                        },
+                    )
+                }
+
+                // Drop on Timeline row
+                if (arrangeAvailable) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        Box {
+                            Fm1BridgeActionButton(
+                                label = "T${targetTrack + 1} ▾",
+                                active = false,
+                                activeFill = colors.soot0,
+                                activeBorder = colors.hairline,
+                                activeText = colors.textPrimary,
+                                testTag = "$p-resample-track-picker",
+                                onClick = { trackMenuExpanded = true },
+                            )
+                            DropdownMenu(
+                                expanded = trackMenuExpanded,
+                                onDismissRequest = { trackMenuExpanded = false },
+                                modifier = Modifier.background(colors.soot1),
+                            ) {
+                                for (t in 0 until 16) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Track ${t + 1}",
+                                                style = MonoMedium,
+                                                color = if (t == targetTrack) colors.amber else colors.textPrimary,
+                                            )
+                                        },
+                                        onClick = {
+                                            targetTrack = t
+                                            trackMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Fm1BridgeActionButton(
+                            label = if (isCommitting) "SAVING..." else "Drop on Timeline",
+                            active = clip.defaultDestination == Fm1ResampleDestination.ARRANGE,
+                            activeFill = colors.signalTeal,
+                            activeBorder = colors.signalTeal,
+                            activeText = colors.soot0,
+                            enabled = !isCommitting,
+                            testTag = "$p-resample-commit-timeline",
+                            onClick = {
+                                stopAudition()
+                                val cleanName = sanitizeResampleClipName(clipName, clip.defaultClipName)
+                                onDropOnTimeline(targetTrack, cleanName, trimRange.startFrame, trimRange.endFrame)
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                enabled = !isCommitting,
+                onClick = {
+                    stopAudition()
+                    onDiscard()
+                },
+                modifier = Modifier.testTag("$p-resample-discard"),
+            ) {
+                Text("Discard", color = colors.stateRecord, style = LabelSmall)
+            }
+        },
+    )
 }
 
 private data class Fm1ResamplePersistResult(
