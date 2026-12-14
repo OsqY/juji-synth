@@ -1369,48 +1369,67 @@ class MidiRouter(
                 // direct MIDI control is a future enhancement.
             }
 
-            is MidiTarget.FeluccaParamTarget -> {
-                val param = FeluccaParam.fromNativeId(target.paramId) ?: return
-                val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
-                val resolvedTrack =
-                    if (trackSourceProvider(effectiveTrack) is TrackSoundSource.Felucca) {
-                        effectiveTrack
-                    } else {
-                        target.track
-                    }
-                FeluccaTrackSessionStore.setParam(resolvedTrack, param, value.coerceIn(0f, 1f))
-            }
-
-            is MidiTarget.ModuleCcTarget -> {
-                val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
-                val activeSource = trackSourceProvider(effectiveTrack) as? TrackSoundSource.FirmwareModule
-                val resolvedChannel =
-                    if (activeSource != null && activeSource.moduleId == target.moduleId) {
-                        activeSource.channel
-                    } else {
-                        target.channel
-                    }
-                moduleCcSender(
-                    target.moduleId,
-                    resolvedChannel,
-                    target.ccNumber,
-                    value.coerceIn(0f, 1f),
-                )
-            }
-
-            is MidiTarget.Fm1EncoderTarget -> {
-                val steps =
-                    encoderDeltaTracker.consumeSteps(
-                        moduleId = target.moduleId,
-                        role = target.role,
-                        ccNumber = sourceCc,
-                        normalizedValue = value,
-                        channel = sourceChannel,
+                is MidiTarget.FeluccaParamTarget -> {
+                    val param = FeluccaParam.fromNativeId(target.paramId) ?: return
+                    val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+                    val resolvedTrack =
+                        if (trackSourceProvider(effectiveTrack) is TrackSoundSource.Felucca) {
+                            effectiveTrack
+                        } else {
+                            target.track
+                        }
+                    val clamped = value.coerceIn(0f, 1f)
+                    FeluccaTrackSessionStore.setParam(resolvedTrack, param, clamped)
+                    com.jujidaw.engine.AutomationRecorderHub.recordSample(
+                        com.jujidaw.engine.AutomationParamCatalog.feluccaParamId(resolvedTrack, param.nativeId),
+                        clamped,
+                        fromMidi = true,
                     )
-                if (steps != 0) {
-                    fm1EncoderTurner(target.moduleId, target.role, steps)
                 }
-            }
+
+                is MidiTarget.ModuleCcTarget -> {
+                    val effectiveTrack = focusedTrackIndex ?: activeTrackProvider()
+                    val activeSource = trackSourceProvider(effectiveTrack) as? TrackSoundSource.FirmwareModule
+                    val resolvedChannel =
+                        if (activeSource != null && activeSource.moduleId == target.moduleId) {
+                            activeSource.channel
+                        } else {
+                            target.channel
+                        }
+                    val clamped = value.coerceIn(0f, 1f)
+                    moduleCcSender(
+                        target.moduleId,
+                        resolvedChannel,
+                        target.ccNumber,
+                        clamped,
+                    )
+                    com.jujidaw.engine.AutomationRecorderHub.recordSample(
+                        com.jujidaw.engine.AutomationParamCatalog.fm1CcParamId(effectiveTrack.coerceIn(0, 15), target.ccNumber),
+                        clamped,
+                        fromMidi = true,
+                    )
+                }
+
+                is MidiTarget.Fm1EncoderTarget -> {
+                    val steps =
+                        encoderDeltaTracker.consumeSteps(
+                            moduleId = target.moduleId,
+                            role = target.role,
+                            ccNumber = sourceCc,
+                            normalizedValue = value,
+                            channel = sourceChannel,
+                        )
+                    if (steps != 0) {
+                        fm1EncoderTurner(target.moduleId, target.role, steps)
+                        val effectiveTrack = (focusedTrackIndex ?: activeTrackProvider()).coerceIn(0, 15)
+                        com.jujidaw.engine.AutomationRecorderHub.recordFm1EncoderStep(
+                            trackIndex = effectiveTrack,
+                            role = target.role,
+                            steps = steps,
+                            fromMidi = true,
+                        )
+                    }
+                }
 
             is MidiTarget.Fm1ButtonTarget -> {
                 val pressed = value.isFinite() && value >= 0.5f

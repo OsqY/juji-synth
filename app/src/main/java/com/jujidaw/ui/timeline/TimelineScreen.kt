@@ -1159,6 +1159,8 @@ fun TimelineScreen(
 
         // Quick automation param selector (shown when lane is closed)
         if (!isFullscreen && showAutomation && selectedParam == null) {
+            val writeArmed by com.jujidaw.engine.AutomationRecorderHub.writeArmed.collectAsStateWithLifecycle()
+            val activeWriting by com.jujidaw.engine.AutomationRecorderHub.activeWritingParams.collectAsStateWithLifecycle()
             Row(
                 modifier =
                     Modifier
@@ -1169,19 +1171,48 @@ fun TimelineScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             ) {
-                Text(
-                    "AUTO",
-                    color = colors.textSecondary,
-                    style = LabelSmall,
-                )
-                val params =
-                    listOf(
-                        "track.0.synth.filter.cutoff" to "Filter Cutoff",
-                        "track.0.synth.amp.level" to "Amp Level",
-                        "track.0.synth.lfo1.rate" to "LFO Rate",
-                        "track.0.synth.master.volume" to "Master Vol",
+                val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(pillShape)
+                            .background(
+                                when {
+                                    activeWriting.isNotEmpty() -> colors.amber
+                                    writeArmed -> colors.amberSubtle
+                                    else -> colors.soot1
+                                },
+                            )
+                            .border(
+                                BorderHairline,
+                                when {
+                                    activeWriting.isNotEmpty() -> colors.amber
+                                    writeArmed -> colors.amber
+                                    else -> colors.hairline
+                                },
+                                pillShape,
+                            )
+                            .clickable { com.jujidaw.engine.AutomationRecorderHub.toggleWriteArmed() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("timeline-auto-write-toggle"),
+                ) {
+                    Text(
+                        text = if (activeWriting.isNotEmpty()) "REC AUTO" else if (writeArmed) "AUTO WRITE" else "AUTO OFF",
+                        color = if (activeWriting.isNotEmpty()) colors.onAmber else if (writeArmed) colors.amber else colors.textSecondary,
+                        style = LabelSmall,
                     )
-                params.forEach { (id, label) ->
+                }
+                val defaultParams =
+                    listOf(
+                        "track.0.synth.filter.cutoff",
+                        "track.0.synth.amp.level",
+                        "track.0.synth.lfo1.rate",
+                        "track.0.synth.master.volume",
+                    )
+                val recordedIds = arrangement.automation.map { it.paramId }.distinct()
+                val allParamIds = (defaultParams + recordedIds).distinct()
+                allParamIds.forEach { id ->
+                    val label = com.jujidaw.engine.AutomationParamCatalog.displayLabel(id)
                     Box(
                         modifier =
                             Modifier

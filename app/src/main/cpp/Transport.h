@@ -67,6 +67,11 @@ public:
 
     void clearPendingEvents() { pendingCount_ = 0; }
 
+    void setAutomationWriteTouch(int trackIndex, int paramIndex, bool active) noexcept;
+    void clearAutomationWriteTouches() noexcept;
+    bool isAutomationWriteTouched(int trackIndex, int paramIndex) const noexcept;
+    void resetAutomationPlaybackState() noexcept;
+
     bool isPlaying() const { return playing_; }
     bool isRecording() const { return recording_; }
     float getTempo() const { return tempoBpm_; }
@@ -118,6 +123,12 @@ private:
 
     // Active scheduled notes per track (128-bit mask per track) for clean loop/stop release
     std::array<std::array<uint64_t, 2>, 16> activeScheduledNotes_{};
+
+    static constexpr int kMaxActiveWriteSlots = 8;
+    std::array<std::atomic<int32_t>, kMaxActiveWriteSlots> activeWriteSlots_{};
+
+    static constexpr int8_t kFm1EncoderNeutralStep = 64;
+    std::array<std::array<int8_t, 7>, 16> fm1EncoderLastStep_{};
 };
 
 } // namespace jujidaw

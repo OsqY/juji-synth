@@ -25,7 +25,54 @@ void Transport::init(int sampleRate) {
         trackMask[0] = 0;
         trackMask[1] = 0;
     }
+    clearAutomationWriteTouches();
+    resetAutomationPlaybackState();
     endBlock();
+}
+
+void Transport::setAutomationWriteTouch(int trackIndex, int paramIndex, bool active) noexcept {
+    if (trackIndex < 0 || trackIndex >= 16 || paramIndex < 0) return;
+    const int32_t key = (trackIndex << 16) | (paramIndex & 0xFFFF);
+    if (active) {
+        int freeSlot = -1;
+        for (int i = 0; i < kMaxActiveWriteSlots; ++i) {
+            const int32_t cur = activeWriteSlots_[i].load(std::memory_order_acquire);
+            if (cur == key) return;
+            if (cur == -1 && freeSlot < 0) freeSlot = i;
+        }
+        if (freeSlot >= 0) {
+            activeWriteSlots_[freeSlot].store(key, std::memory_order_release);
+        }
+    } else {
+        for (int i = 0; i < kMaxActiveWriteSlots; ++i) {
+            if (activeWriteSlots_[i].load(std::memory_order_acquire) == key) {
+                activeWriteSlots_[i].store(-1, std::memory_order_release);
+            }
+        }
+    }
+}
+
+void Transport::clearAutomationWriteTouches() noexcept {
+    for (int i = 0; i < kMaxActiveWriteSlots; ++i) {
+        activeWriteSlots_[i].store(-1, std::memory_order_release);
+    }
+}
+
+bool Transport::isAutomationWriteTouched(int trackIndex, int paramIndex) const noexcept {
+    if (trackIndex < 0 || trackIndex >= 16 || paramIndex < 0) return false;
+    const int32_t key = (trackIndex << 16) | (paramIndex & 0xFFFF);
+    for (int i = 0; i < kMaxActiveWriteSlots; ++i) {
+        if (activeWriteSlots_[i].load(std::memory_order_acquire) == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Transport::resetAutomationPlaybackState() noexcept {
+    for (auto& trackEncoders : fm1EncoderLastStep_) {
+        trackEncoders.fill(kFm1EncoderNeutralStep);
+    }
 }
 
 void Transport::loadArrangementSchedule(const ArrangementSchedule& schedule) {
@@ -84,6 +131,7 @@ int64_t Transport::tickToSample(int64_t tick) const {
 }
 
 void Transport::seekScheduleCursorToTick(double tick) {
+    resetAutomationPlaybackState();
     const ArrangementSchedule& sched = scheduleBuffer_.readBuffer();
     const size_t n = std::min(sched.count, ArrangementSchedule::kMaxEvents);
     size_t lo = 0;
@@ -279,8 +327,11 @@ void Transport::fireScheduleEvent(AudioEngine& engine, const ScheduleEvent& ev) 
         }
         case ScheduleEventKind::Automation: {
             const int pi = ev.data1;
+            if (isAutomationWriteTouched(track, pi)) {
+                break;
+            }
             const float val = ev.value;
-            if (pi <= AUTOMATION_SYNTH_PARAM_MAX) {
+            if (pi >= 0 && pi <= AUTOMATION_SYNTH_PARAM_MAX) {
                 engine.getSynth().applyAutomationParam(pi, val);
             } else if (pi >= AUTOMATION_MIXER_PARAM_FIRST && pi <= AUTOMATION_MIXER_PARAM_LAST) {
                 MixerCommand cmd;
@@ -291,7 +342,10 @@ void Transport::fireScheduleEvent(AudioEngine& engine, const ScheduleEvent& ev) 
                         cmd.type = MixerCommandType::SetFader;
                         cmd.value = -60.0f + std::clamp(val, 0.0f, 1.0f) * 72.0f;
                         break;
-                    case AUTOMATION_PAN:   cmd.type = MixerCommandType::SetPan; break;
+                    case AUTOMATION_PAN:
+                        cmd.type = MixerCommandType::SetPan;
+                        cmd.value = std::clamp(val, 0.0f, 1.0f) * 2.0f - 1.0f;
+                        break;
                     case AUTOMATION_MUTE:  cmd.type = MixerCommandType::SetMute; cmd.booleanValue = val > 0.5f; break;
                     case AUTOMATION_SOLO:  cmd.type = MixerCommandType::SetSolo; cmd.booleanValue = val > 0.5f; break;
                     case AUTOMATION_ARM:   cmd.type = MixerCommandType::SetArm; cmd.booleanValue = val > 0.5f; break;
@@ -299,6 +353,28 @@ void Transport::fireScheduleEvent(AudioEngine& engine, const ScheduleEvent& ev) 
                     case AUTOMATION_SENDB: cmd.type = MixerCommandType::SetSendB; break;
                 }
                 engine.pushMixerCommand(cmd);
+            } else if (pi >= AUTOMATION_FELUCCA_PARAM_BASE && pi <= AUTOMATION_FELUCCA_PARAM_MAX) {
+                engine.getFelucca().setParamFromAudioThread(
+                    track, pi - AUTOMATION_FELUCCA_PARAM_BASE, val);
+            } else if (pi >= AUTOMATION_MODULE_CC_BASE && pi <= AUTOMATION_MODULE_CC_MAX) {
+                if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                    const uint8_t cc = static_cast<uint8_t>(pi - AUTOMATION_MODULE_CC_BASE);
+                    const uint8_t v = static_cast<uint8_t>(
+                        std::clamp(static_cast<int>(std::lround(std::clamp(val, 0.0f, 1.0f) * 127.0f)), 0, 127));
+                    mod->onMidiFromAudioThread(track, 0xB0u, cc, v);
+                }
+            } else if (pi >= AUTOMATION_FM1_ENCODER_BASE && pi <= AUTOMATION_FM1_ENCODER_MAX) {
+                const int role = pi - AUTOMATION_FM1_ENCODER_BASE;
+                const int targetStep = std::clamp(
+                    static_cast<int>(std::lround(std::clamp(val, 0.0f, 1.0f) * 127.0f)), 0, 127);
+                const int prevStep = fm1EncoderLastStep_[track][role];
+                fm1EncoderLastStep_[track][role] = static_cast<int8_t>(targetStep);
+                const int delta = targetStep - prevStep;
+                if (delta != 0) {
+                    if (auto* mod = engine.findSoundModuleForTrack(track)) {
+                        mod->turnEncoderFromAudioThread(role, delta);
+                    }
+                }
             }
             break;
         }
@@ -313,7 +389,13 @@ void Transport::fireScheduleEvent(AudioEngine& engine, const ScheduleEvent& ev) 
 
 void Transport::fireImmediateEvent(AudioEngine& engine, const ScheduledEvent& event) {
     if (event.type == ScheduledEventType::TRANSPORT) {
-        playing_ = event.data.transport.playing != 0;
+        const bool nextPlaying = event.data.transport.playing != 0;
+        if (nextPlaying && !playing_) {
+            resetAutomationPlaybackState();
+        } else if (!nextPlaying && playing_) {
+            clearAutomationWriteTouches();
+        }
+        playing_ = nextPlaying;
         recording_ = event.data.transport.recording != 0;
         if (event.data.transport.tempoBpm > 0.0f) {
             tempoBpm_ = event.data.transport.tempoBpm;
@@ -452,6 +534,8 @@ void Transport::prepareOfflineRender() {
         trackMask[0] = 0;
         trackMask[1] = 0;
     }
+    clearAutomationWriteTouches();
+    resetAutomationPlaybackState();
     endBlock();
 }
 

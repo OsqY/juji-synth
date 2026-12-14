@@ -69,6 +69,7 @@ public:
     bool selectEngine(uint64_t handle, int engineId);
     bool loadPreset(uint64_t handle, int presetIndex);
     bool setParam(uint64_t handle, int paramId, float normalizedValue);
+    void setParamFromAudioThread(int trackIndex, int paramId, float normalizedValue) noexcept;
     bool setPartOutputGain(uint64_t handle, float gain);
     bool noteOn(uint64_t handle, int note, int velocity);
     bool noteOff(uint64_t handle, int note);

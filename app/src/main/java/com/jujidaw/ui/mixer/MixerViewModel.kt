@@ -8,6 +8,8 @@ import com.jujidaw.midi.MidiRouter
 import com.jujidaw.model.MidiTarget
 import com.jujidaw.model.TimeSignature
 import com.jujidaw.model.TransportPosition
+import com.jujidaw.engine.AutomationParamCatalog
+import com.jujidaw.engine.AutomationRecorderHub
 import com.jujidaw.project.AutomationPoint
 import com.jujidaw.project.InsertFxSlot
 import com.jujidaw.project.MixerSessionStore
@@ -248,6 +250,10 @@ class MixerViewModel : ViewModel() {
     ) {
         val clamped = db.coerceIn(-60f, 12f)
         recordAutomationIfArmed(39, (clamped + 60f) / 72f)
+        AutomationRecorderHub.recordSample(
+            AutomationParamCatalog.mixerParamId(trackIndex, "fader"),
+            (clamped + 60f) / 72f,
+        )
         SynthEngine.setChannelFader(trackIndex, clamped)
         updateChannelGesture(
             trackIndex = trackIndex,
@@ -257,6 +263,7 @@ class MixerViewModel : ViewModel() {
     }
 
     fun onFaderDragEnd(trackIndex: Int) {
+        AutomationRecorderHub.endGesture(AutomationParamCatalog.mixerParamId(trackIndex, "fader"))
         StudioSessionStore.commitGesture(faderGestureKey(trackIndex))
     }
 
@@ -266,6 +273,10 @@ class MixerViewModel : ViewModel() {
     ) {
         val clamped = pan.coerceIn(-1f, 1f)
         recordAutomationIfArmed(40, (clamped + 1f) / 2f)
+        AutomationRecorderHub.recordSample(
+            AutomationParamCatalog.mixerParamId(trackIndex, "pan"),
+            (clamped + 1f) / 2f,
+        )
         SynthEngine.setChannelPan(trackIndex, clamped)
         updateChannelGesture(
             trackIndex = trackIndex,
@@ -275,6 +286,7 @@ class MixerViewModel : ViewModel() {
     }
 
     fun onPanDragEnd(trackIndex: Int) {
+        AutomationRecorderHub.endGesture(AutomationParamCatalog.mixerParamId(trackIndex, "pan"))
         StudioSessionStore.commitGesture(panGestureKey(trackIndex))
     }
 
@@ -302,6 +314,12 @@ class MixerViewModel : ViewModel() {
         level: Float,
     ) {
         val clamped = level.coerceIn(0f, 1f)
+        if (bus == 0 || bus == 1) {
+            AutomationRecorderHub.recordSample(
+                AutomationParamCatalog.mixerParamId(trackIndex, if (bus == 0) "sendA" else "sendB"),
+                clamped,
+            )
+        }
         SynthEngine.setSendLevel(trackIndex, bus, clamped)
         updateChannelGesture(
             trackIndex = trackIndex,
@@ -320,6 +338,11 @@ class MixerViewModel : ViewModel() {
         trackIndex: Int,
         bus: Int,
     ) {
+        if (bus == 0 || bus == 1) {
+            AutomationRecorderHub.endGesture(
+                AutomationParamCatalog.mixerParamId(trackIndex, if (bus == 0) "sendA" else "sendB"),
+            )
+        }
         StudioSessionStore.commitGesture(sendGestureKey(trackIndex, bus))
     }
 

@@ -388,9 +388,11 @@ private fun MixerToolbar(
             tooltipText = "Toggle Perform FX bay",
             modifier = Modifier.testTag("mixer-perform-toggle"),
         )
+        val writeArmed by com.jujidaw.engine.AutomationRecorderHub.writeArmed.collectAsStateWithLifecycle()
         MixerPillButton(
             label = "AUTO",
             onClick = onShowAutomation,
+            active = writeArmed,
             tooltipText = "Open mixer automation",
             modifier = Modifier.testTag("mixer-automation-toggle"),
         )
@@ -1099,6 +1101,7 @@ private fun AutomationMixerContent(
 ) {
     val colors = SootTheme.colors
     var chosen by remember { mutableStateOf(selectedParam) }
+    val writeArmed by com.jujidaw.engine.AutomationRecorderHub.writeArmed.collectAsStateWithLifecycle()
 
     Column(
         modifier =
@@ -1107,11 +1110,35 @@ private fun AutomationMixerContent(
                 .padding(Spacing.lg),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
-        Text(
-            text = "Automation",
-            color = colors.textPrimary,
-            style = TitleLarge,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Automation",
+                color = colors.textPrimary,
+                style = TitleLarge,
+            )
+            Box(
+                modifier =
+                    Modifier
+                        .clip(MixerPanelShape)
+                        .background(if (writeArmed) colors.amberSubtle else colors.soot0)
+                        .border(BorderHairline, if (writeArmed) colors.amber else colors.hairline, MixerPanelShape)
+                        .clickable(role = Role.Button) {
+                            com.jujidaw.engine.AutomationRecorderHub.toggleWriteArmed()
+                        }
+                        .padding(horizontal = Spacing.sm, vertical = 6.dp)
+                        .testTag("mixer-auto-write-toggle"),
+            ) {
+                Text(
+                    text = if (writeArmed) "AUTO WRITE: ON" else "AUTO WRITE: OFF",
+                    color = if (writeArmed) colors.amber else colors.textSecondary,
+                    style = LabelSmall,
+                )
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

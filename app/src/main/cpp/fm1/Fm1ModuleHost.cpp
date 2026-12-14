@@ -574,6 +574,14 @@ bool Fm1ModuleHost::handlesTrack(int trackIndex) const noexcept {
     return trackChannel_[trackIndex].load(std::memory_order_acquire) >= 0;
 }
 
+void Fm1ModuleHost::turnEncoderFromAudioThread(int role, int steps) noexcept {
+    if (lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE) ||
+        ops_.turnEncoder == nullptr || steps == 0) {
+        return;
+    }
+    ops_.turnEncoder(role, steps);
+}
+
 void Fm1ModuleHost::onMidiFromAudioThread(
     int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept {
     if (lifecycleState_.load(std::memory_order_acquire) != static_cast<int>(LifecycleState::ACTIVE) ||

@@ -61,7 +61,7 @@ interface FeluccaDeviceStore {
             FeluccaTrackSessionStore.loadPreset(trackIndex, presetIndex)
 
         override fun setParam(trackIndex: Int, param: FeluccaParam, normalized: Float): Boolean =
-            FeluccaTrackSessionStore.setParam(trackIndex, param, normalized)
+            FeluccaTrackSessionStore.setParam(trackIndex, param, normalized, fromUser = true)
     }
 
     object Pads : FeluccaDeviceStore {

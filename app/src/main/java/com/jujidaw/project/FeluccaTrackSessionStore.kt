@@ -148,7 +148,12 @@ class FeluccaTrackManager(
         return ok
     }
 
-    fun setParam(trackIndex: Int, param: FeluccaParam, normalized: Float): Boolean {
+    fun setParam(
+        trackIndex: Int,
+        param: FeluccaParam,
+        normalized: Float,
+        fromUser: Boolean = false,
+    ): Boolean {
         if (trackIndex !in 0 until TRACK_COUNT || !normalized.isFinite()) return false
         val clamped = normalized.coerceIn(0f, 1f)
         val ok = synchronized(lock) {
@@ -161,6 +166,12 @@ class FeluccaTrackManager(
             true
         }
         if (ok) {
+            if (fromUser) {
+                com.jujidaw.engine.AutomationRecorderHub.recordSample(
+                    com.jujidaw.engine.AutomationParamCatalog.feluccaParamId(trackIndex, param.nativeId),
+                    clamped,
+                )
+            }
             onStateChanged?.invoke(_trackInstruments.value, _trackStates.value)
         }
         return ok
@@ -335,8 +346,12 @@ object FeluccaTrackSessionStore {
         manager.selectEngine(trackIndex, engine, presetIndex)
     fun loadPreset(trackIndex: Int, presetIndex: Int): Boolean =
         manager.loadPreset(trackIndex, presetIndex)
-    fun setParam(trackIndex: Int, param: FeluccaParam, normalized: Float): Boolean =
-        manager.setParam(trackIndex, param, normalized)
+    fun setParam(
+        trackIndex: Int,
+        param: FeluccaParam,
+        normalized: Float,
+        fromUser: Boolean = false,
+    ): Boolean = manager.setParam(trackIndex, param, normalized, fromUser)
     fun noteOn(trackIndex: Int, note: Int, velocity: Int = 100): Boolean =
         manager.noteOn(trackIndex, note, velocity)
     fun noteOff(trackIndex: Int, note: Int): Boolean = manager.noteOff(trackIndex, note)

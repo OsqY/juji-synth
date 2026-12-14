@@ -215,6 +215,7 @@ class SynthViewModel(
         resetEffects: Boolean = false,
     ) {
         val padIdx = _uiState.value.selectedPadIndex
+        val prevState = _uiState.value.synthState
         _uiState.value = _uiState.value.copy(synthState = newState)
         if (padIdx >= 0) {
             // Route to per-pad synth
@@ -230,6 +231,18 @@ class SynthViewModel(
             // Route to global synth (channel 0)
             val track = _uiState.value.selectedTrack
             trackStates[track] = newState
+            val oldParams = prevState.toParamsArray()
+            val newParams = newState.toParamsArray()
+            for (i in 0..com.jujidaw.engine.AutomationParamCatalog.AUTOMATION_SYNTH_PARAM_MAX) {
+                if (i < oldParams.size && i < newParams.size &&
+                    newParams[i] in 0f..1f &&
+                    kotlin.math.abs(newParams[i] - oldParams[i]) > 1e-5f
+                ) {
+                    val paramId = com.jujidaw.engine.AutomationParamCatalog.synthParamId(track, i)
+                    activeAutoSynthParams.add(paramId)
+                    com.jujidaw.engine.AutomationRecorderHub.recordSample(paramId, newParams[i])
+                }
+            }
             StudioSessionStore.updateGesture(
                 key = synthGestureKey(padIdx, track),
                 kind = StudioEditKind.TRACK_SYNTH,
@@ -241,8 +254,14 @@ class SynthViewModel(
         }
     }
 
+    private val activeAutoSynthParams = mutableSetOf<String>()
+
     fun commitSynthGesture() {
         val state = _uiState.value
+        for (paramId in activeAutoSynthParams) {
+            com.jujidaw.engine.AutomationRecorderHub.endGesture(paramId)
+        }
+        activeAutoSynthParams.clear()
         StudioSessionStore.commitGesture(synthGestureKey(state.selectedPadIndex, state.selectedTrack))
     }
 

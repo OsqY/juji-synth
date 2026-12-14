@@ -870,7 +870,15 @@ fun Fm1GrooveboxView(
                                 encoderBadgeByRole = encoderBadgeByRole,
                                 encoderAngles = encoderAngles,
                                 onTurnEncoder = { role, steps ->
-                                    Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                    val ok = Fm1NativeBridge.turnEncoder(config.moduleId, role, steps)
+                                    if (ok) {
+                                        com.jujidaw.engine.AutomationRecorderHub.recordFm1EncoderStep(
+                                            trackIndex = trackIndex,
+                                            role = role,
+                                            steps = steps,
+                                        )
+                                    }
+                                    ok
                                 },
                                 onSelectLearnEncoder = { spec ->
                                     armLearnTarget(MidiTarget.Fm1EncoderTarget(config.moduleId, spec.role))

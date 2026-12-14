@@ -153,6 +153,7 @@ class TransportController(
      * notes are released.
      */
     fun stop() {
+        AutomationRecorderHub.flushAll()
         transportState = transportState.copy(playing = false)
         schedulerJob?.cancel()
         schedulerJob = null
@@ -288,6 +289,7 @@ class TransportController(
                 }
             scheduler.setPunchRange(arrangement.punchEnabled, punchInSample, punchOutSample)
         } else {
+            AutomationRecorderHub.flushAll()
             scheduler.setPunchRange(false, 0L, 0L)
         }
         if (transportState.playing) {
@@ -958,18 +960,8 @@ class TransportController(
     }
 
     /** Resolve the canonical timeline automation path to a native parameter. */
-    private fun automationTarget(paramId: String): Pair<Int, Int>? {
-        val match = Regex("^track\\.(\\d+)\\.synth\\.(.+)$").matchEntire(paramId) ?: return null
-        val track = match.groupValues[1].toIntOrNull()?.takeIf { it in 0..15 } ?: return null
-        val nativeParam =
-            when (match.groupValues[2]) {
-                "filter.cutoff" -> ParamIds.FILTER_CUTOFF
-                "amp.level", "master.volume" -> ParamIds.MASTER_VOLUME
-                "lfo1.rate" -> ParamIds.LFO1_RATE
-                else -> return null
-            }
-        return track to nativeParam
-    }
+    private fun automationTarget(paramId: String): Pair<Int, Int>? =
+        AutomationParamCatalog.resolveNativeTarget(paramId)
 
     internal fun scheduleNoteOn(
         track: Int,

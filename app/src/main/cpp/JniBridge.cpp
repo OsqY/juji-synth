@@ -706,6 +706,19 @@ Java_com_jujidaw_audio_SynthEngine_nativeScheduleAutomation(JNIEnv* /*env*/, jcl
 }
 
 JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_SynthEngine_nativeSetAutomationWriteTouch(JNIEnv* /*env*/, jclass /*clazz*/,
+                                                                 jint trackIndex, jint paramIndex,
+                                                                 jboolean active) {
+    SynthEngine::getInstance().getAudioEngine().getTransport().setAutomationWriteTouch(
+        trackIndex, paramIndex, active != JNI_FALSE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_jujidaw_audio_SynthEngine_nativeClearAutomationWriteTouches(JNIEnv* /*env*/, jclass /*clazz*/) {
+    SynthEngine::getInstance().getAudioEngine().getTransport().clearAutomationWriteTouches();
+}
+
+JNIEXPORT void JNICALL
 Java_com_jujidaw_audio_SynthEngine_nativeClearScheduledEvents(JNIEnv* /*env*/, jclass /*clazz*/) {
     auto& engine = SynthEngine::getInstance().getAudioEngine();
     engine.getEventQueue().push(jujidaw::ScheduledEvent::makeTransportReset(

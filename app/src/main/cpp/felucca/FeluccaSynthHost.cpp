@@ -465,6 +465,18 @@ void FeluccaSynthHost::executePanic() noexcept {
     anySounding_.store(false, std::memory_order_release);
 }
 
+void FeluccaSynthHost::setParamFromAudioThread(
+    int trackIndex, int paramId, float normalizedValue) noexcept {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks || paramId < 0 || paramId >= FE_P_COUNT) {
+        return;
+    }
+    const int part = trackToPart_[trackIndex];
+    if (part < 0 || part >= kMaxParts) {
+        return;
+    }
+    applySingleParam(part, paramId, normalizedValue);
+}
+
 void FeluccaSynthHost::applySingleParam(int part, int paramId, float normalized) noexcept {
     if (!std::isfinite(normalized)) return;
     const float clamped = std::clamp(normalized, 0.0f, 1.0f);

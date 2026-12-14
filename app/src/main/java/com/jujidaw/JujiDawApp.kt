@@ -18,6 +18,8 @@ import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.SettingsDataStore
 import com.jujidaw.data.seedFactoryPresets
+import com.jujidaw.engine.AutomationRecorder
+import com.jujidaw.engine.AutomationRecorderHub
 import com.jujidaw.engine.TransportController
 import com.jujidaw.midi.MidiController
 import com.jujidaw.midi.MidiRouter
@@ -40,6 +42,22 @@ class JujiDawApp : Application() {
 
     val transportController: TransportController by lazy {
         TransportController()
+    }
+
+    val automationRecorder: AutomationRecorder by lazy {
+        AutomationRecorder(
+            tickProvider = {
+                transportController.transportState.position.toTicks(
+                    transportController.transportState.timeSignature,
+                )
+            },
+            isPlayingProvider = { transportController.transportState.playing },
+            isRecordingProvider = { transportController.transportState.recording },
+            loopRangeProvider = {
+                val arr = transportController.arrangement
+                Triple(arr.loopEnabled, arr.loopStartTick, arr.loopEndTick)
+            },
+        )
     }
 
     /** Single application-wide DataStore repository for banked MIDI controller mappings. */
@@ -66,6 +84,7 @@ class JujiDawApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        AutomationRecorderHub.instance = automationRecorder
 
         // Start the audio engine at app level so it survives Activity transitions.
         AudioEngineManager.onSampleRateChanged = { rate ->

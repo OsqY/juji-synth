@@ -96,6 +96,7 @@ public:
     bool needsProcessing() const noexcept override;
     bool handlesTrack(int trackIndex) const noexcept override;
     void onMidiFromAudioThread(int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept override;
+    void turnEncoderFromAudioThread(int role, int steps) noexcept override;
     void processToTracks(float* outputs, int trackCount) noexcept override;
     void processToTracksStereo(
         float* leftOutputs, float* rightOutputs, int trackCount) noexcept override;

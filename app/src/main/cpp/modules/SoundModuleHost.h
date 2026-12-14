@@ -37,6 +37,7 @@ public:
 
     /** Dispatch a scheduled MIDI channel message (0x80..0xEF) on the audio thread. */
     virtual void onMidiFromAudioThread(int trackIndex, uint8_t status, uint8_t d1, uint8_t d2) noexcept = 0;
+    virtual void turnEncoderFromAudioThread(int /*role*/, int /*steps*/) noexcept {}
 
     /** Advance optional external transport clock sync once per audio block on the audio thread. */
     virtual void onTransportClock(bool playing, float bpm, int numFrames, double sampleRate) noexcept {

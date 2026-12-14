@@ -30,4 +30,16 @@ constexpr int AUTOMATION_SENDB  = 45;
 constexpr int AUTOMATION_MIXER_PARAM_FIRST = 39;
 constexpr int AUTOMATION_MIXER_PARAM_LAST  = 45;
 
+// ---- Felucca synth params (100–131) ----
+constexpr int AUTOMATION_FELUCCA_PARAM_BASE = 100;
+constexpr int AUTOMATION_FELUCCA_PARAM_MAX  = 131;
+
+// ---- FM-1 / SoundModule CC params (200–327) ----
+constexpr int AUTOMATION_MODULE_CC_BASE = 200;
+constexpr int AUTOMATION_MODULE_CC_MAX  = 327;
+
+// ---- FM-1 Encoder roles (400–406) ----
+constexpr int AUTOMATION_FM1_ENCODER_BASE = 400;
+constexpr int AUTOMATION_FM1_ENCODER_MAX  = 406;
+
 #endif // JUJIDAW_AUTOMATION_PARAM_IDS_H

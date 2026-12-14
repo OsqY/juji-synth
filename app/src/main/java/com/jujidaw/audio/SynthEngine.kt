@@ -178,6 +178,14 @@ object SynthEngine {
         targetSample: Long,
     ): Boolean
 
+    external fun nativeSetAutomationWriteTouch(
+        trackIndex: Int,
+        paramIndex: Int,
+        active: Boolean,
+    )
+
+    external fun nativeClearAutomationWriteTouches()
+
     external fun nativeClearScheduledEvents()
 
     external fun nativeResetTransport(
@@ -487,6 +495,22 @@ object SynthEngine {
         value: Float,
         targetSample: Long = -1L,
     ) = nativeScheduleAutomation(trackIndex, paramIndex, value, targetSample)
+
+    fun setAutomationWriteTouch(
+        trackIndex: Int,
+        paramIndex: Int,
+        active: Boolean,
+    ) {
+        if (isLoaded) {
+            nativeSetAutomationWriteTouch(trackIndex, paramIndex, active)
+        }
+    }
+
+    fun clearAutomationWriteTouches() {
+        if (isLoaded) {
+            nativeClearAutomationWriteTouches()
+        }
+    }
 
     fun clearScheduledEvents() = nativeClearScheduledEvents()
 
