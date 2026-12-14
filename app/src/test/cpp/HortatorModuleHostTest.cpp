@@ -105,12 +105,12 @@ void testLazyBootEightTracksAcidOledClockAndStateSaveLoad() {
     CHECK(ch0Kick.allFinite);
     CHECK(ch0Kick.peak > 0.01f);
 
-    // Wait until kick tail settles cleanly, then trigger ch 4 (OHTRX) and verify Quick CCs + mixed output on primary track 0.
+    // Wait until kick tail settles cleanly, then trigger ch 4 (OHTRX) and verify Quick CCs + per-bus output on track 4.
     (void)renderAndMeasure(host, 0, 8192);
     CHECK(host.enqueueControlChange(4, 16, 80));   // P_E0 TUNE
     CHECK(host.enqueueControlChange(4, 74, 96));   // P_FCUT
     CHECK(host.enqueueNoteOn(4, 67, 115));
-    const AudioMetrics ch4Hat = renderAndMeasure(host, 0, 2048);
+    const AudioMetrics ch4Hat = renderAndMeasure(host, 4, 2048);
     CHECK(ch4Hat.allFinite);
     CHECK(ch4Hat.peak > 0.005f);
 

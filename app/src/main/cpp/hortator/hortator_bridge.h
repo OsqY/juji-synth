@@ -23,6 +23,10 @@ void hortator_juji_configure_host(void);
 const char* hortator_juji_version(void);
 
 void hortator_juji_render(float* left, float* right, uint32_t frames);
+void hortator_juji_render_multi_bus(
+    float* masterL, float* masterR,
+    float* const* busL, float* const* busR,
+    uint32_t busCount, uint32_t frames);
 void hortator_juji_dispatch_midi_now(uint8_t status, uint8_t d1, uint8_t d2);
 int hortator_juji_enqueue_clock_midi(uint8_t status, uint8_t d1, uint8_t d2);
 void hortator_juji_all_notes_off(void);

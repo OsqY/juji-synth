@@ -380,6 +380,77 @@ void zp12_juji_render(float* left, float* right, uint32_t frames) {
     }
 }
 
+static int32_t s_busHalf[SP_NCH][HALF_WORDS];
+
+void zp12_juji_render_multi_bus(
+    float* masterL, float* masterR,
+    float* const* busL, float* const* busR,
+    uint32_t busCount, uint32_t frames) {
+    if (!masterL || !masterR || frames == 0u) return;
+    const uint32_t nBuses = (busCount < (uint32_t)SP_NCH) ? busCount : (uint32_t)SP_NCH;
+    if (!s_booted) {
+        memset(masterL, 0, (size_t)frames * sizeof(float));
+        memset(masterR, 0, (size_t)frames * sizeof(float));
+        for (uint32_t ch = 0u; ch < nBuses; ++ch) {
+            if (busL && busL[ch]) memset(busL[ch], 0, (size_t)frames * sizeof(float));
+            if (busR && busR[ch]) memset(busR[ch], 0, (size_t)frames * sizeof(float));
+        }
+        return;
+    }
+    for (uint32_t i = 0u; i < frames; ++i) {
+        if (s_halfPos >= HALF_FRAMES) {
+            sim_ahalf ^= 1u;
+            int32_t* const o = &abuf[sim_ahalf * HALF_WORDS];
+            memset(o, 0, (size_t)HALF_WORDS * sizeof(int32_t));
+            for (uint32_t b = 0u; b < HALF_FRAMES; b += SP_BLK) {
+                sq_block();
+                memset(sp_bus, 0, sizeof(sp_bus));
+                int32_t* const mo = o + 2u * b;
+                for (uint32_t ch = 0u; ch < SP_NCH; ++ch) {
+                    int32_t* const bo = s_busHalf[ch] + 2u * b;
+                    memset(bo, 0, (size_t)SP_BLK * 2u * sizeof(int32_t));
+                    sp_channel((int)ch, bo);
+                    for (uint32_t k = 0u; k < SP_BLK * 2u; ++k) {
+                        mo[k] += bo[k];
+                    }
+                }
+                sp_fx_block(mo);
+                sp_click_block(mo);
+            }
+            sp_punch(o, HALF_FRAMES);
+            smp_monitor(o, HALF_FRAMES);
+            for (uint32_t k = 0u; k < HALF_WORDS; ++k) {
+                o[k] = sp_out((o[k] * master_q12) >> 12) << 8;
+            }
+            for (uint32_t ch = 0u; ch < SP_NCH; ++ch) {
+                int32_t* const bo = s_busHalf[ch];
+                for (uint32_t k = 0u; k < HALF_WORDS; ++k) {
+                    bo[k] = sp_out((bo[k] * master_q12) >> 12);
+                }
+            }
+            s_halfPos = 0u;
+        }
+        const int32_t ml = abuf[sim_ahalf * HALF_WORDS + 2u * s_halfPos] >> 8;
+        const int32_t mr = abuf[sim_ahalf * HALF_WORDS + 2u * s_halfPos + 1u] >> 8;
+        masterL[i] = (float)ml * (1.0f / 32768.0f);
+        masterR[i] = (float)mr * (1.0f / 32768.0f);
+        for (uint32_t ch = 0u; ch < nBuses; ++ch) {
+            if (busL && busL[ch]) {
+                busL[ch][i] = (float)s_busHalf[ch][2u * s_halfPos] * (1.0f / 32768.0f);
+            }
+            if (busR && busR[ch]) {
+                busR[ch][i] = (float)s_busHalf[ch][2u * s_halfPos + 1u] * (1.0f / 32768.0f);
+            }
+        }
+        ++s_halfPos;
+        ++s_samples;
+        if ((s_msAcc += 1000u) >= SP_FS) {
+            s_msAcc -= SP_FS;
+            zp12_step_ms();
+        }
+    }
+}
+
 static void zp12_quick_cc(uint32_t cc, uint32_t v) {
     sp_sound_t* const s = &sp_sound[ui.sel % SP_NSOUND];
     switch (cc) {

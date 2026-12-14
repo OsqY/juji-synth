@@ -485,7 +485,14 @@ fun BoxesScreen(
                             ) {
                                 for (ch in 0 until maxChannels) {
                                     val selected = ch == boundSource.channel
-                                    val occupied = selectedBackend.isChannelOccupied(ch, excludingTrackIndex = boundTrack)
+                                    val ownerTrack =
+                                        trackSources.entries.firstOrNull { (tIdx, src) ->
+                                            tIdx != boundTrack &&
+                                                src is TrackSoundSource.FirmwareModule &&
+                                                src.moduleId == selectedConfig.moduleId &&
+                                                src.channel == ch
+                                        }?.key
+                                    val occupied = ownerTrack != null || selectedBackend.isChannelOccupied(ch, excludingTrackIndex = boundTrack)
                                     val chLabel =
                                         if (maxChannels == 1) {
                                             "T${boundTrack + 1}"
@@ -518,7 +525,12 @@ fun BoxesScreen(
                                         verticalArrangement = Arrangement.Center,
                                     ) {
                                         Text(
-                                            text = if (occupied && !selected) "$chLabel*" else chLabel,
+                                            text =
+                                                when {
+                                                    ownerTrack != null && !selected -> "$chLabel·T${ownerTrack + 1}"
+                                                    occupied && !selected -> "$chLabel*"
+                                                    else -> chLabel
+                                                },
                                             style = LabelSmall,
                                             color =
                                                 when {
@@ -538,6 +550,39 @@ fun BoxesScreen(
                                                         .background(colors.onAmber),
                                             )
                                         }
+                                    }
+                                }
+                            }
+
+                            if (selectedTrack != boundTrack && maxChannels > 1) {
+                                val firstFreeCh =
+                                    (0 until maxChannels).firstOrNull { ch ->
+                                        !selectedBackend.isChannelOccupied(ch, excludingTrackIndex = selectedTrack)
+                                    }
+                                if (firstFreeCh != null) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .defaultMinSize(minHeight = TouchTargetMin)
+                                                .clip(BoxPillShape)
+                                                .background(colors.soot2)
+                                                .border(BorderHairline, colors.amber, BoxPillShape)
+                                                .clickable(role = Role.Button) {
+                                                    TrackInstrumentRegistry.setTrackSource(
+                                                        selectedTrack,
+                                                        TrackSoundSource.FirmwareModule(selectedConfig.moduleId, firstFreeCh),
+                                                    )
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                .testTag("boxes-route-active-track"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "+ T${selectedTrack + 1}",
+                                            style = LabelSmall,
+                                            color = colors.amber,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }

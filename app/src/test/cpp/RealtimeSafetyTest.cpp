@@ -63,18 +63,21 @@ void testRenderBlockZeroAllocations() {
     assert(engine->getFelucca().loadPreset(feluccaPart, 0));
     assert(engine->getJiant().ensureBooted());
     assert(engine->getJiant().attachTrack(3, 0));
+    engine->ensureTrackActive(4);
+    assert(engine->getJiant().attachTrack(4, 1));
 
     ArrangementSchedule sched{};
     sched.generation = 1;
-    sched.count = 8;
+    sched.count = 9;
     sched.events[0] = ScheduleEvent{0, ScheduleEventKind::NoteOn, 0, 60, 0.8f, 0, 0};
     sched.events[1] = ScheduleEvent{0, ScheduleEventKind::PadTrigger, 1, 0, 0.9f, 101, 0};
     sched.events[2] = ScheduleEvent{0, ScheduleEventKind::NoteOn, 2, 36, 0.85f, 0, 0};
     sched.events[3] = ScheduleEvent{0, ScheduleEventKind::NoteOn, 3, 48, 0.8f, 0, 0};
-    sched.events[4] = ScheduleEvent{240, ScheduleEventKind::Automation, 0, 7, 0.45f, 0, 0};
-    sched.events[5] = ScheduleEvent{480, ScheduleEventKind::NoteOff, 0, 60, 0.0f, 0, 0};
-    sched.events[6] = ScheduleEvent{480, ScheduleEventKind::NoteOff, 2, 36, 0.0f, 0, 0};
-    sched.events[7] = ScheduleEvent{480, ScheduleEventKind::NoteOff, 3, 48, 0.0f, 0, 0};
+    sched.events[4] = ScheduleEvent{0, ScheduleEventKind::NoteOn, 4, 52, 0.75f, 0, 0};
+    sched.events[5] = ScheduleEvent{240, ScheduleEventKind::Automation, 0, 7, 0.45f, 0, 0};
+    sched.events[6] = ScheduleEvent{480, ScheduleEventKind::NoteOff, 0, 60, 0.0f, 0, 0};
+    sched.events[7] = ScheduleEvent{480, ScheduleEventKind::NoteOff, 2, 36, 0.0f, 0, 0};
+    sched.events[8] = ScheduleEvent{480, ScheduleEventKind::NoteOff, 3, 48, 0.0f, 0, 0};
     engine->getTransport().loadArrangementSchedule(sched);
     engine->getTransport().setLoopTicks(true, 0, 960);
     engine->getEventQueue().push(ScheduledEvent::makeTransport(true, false, 120.0f));

@@ -53,6 +53,12 @@ void jiant_juji_dispatch_midi_now(uint8_t status, uint8_t d1, uint8_t d2);
 /** Immediately load catalogue preset [program] on synth track [channel] (0..5). */
 void jiant_juji_apply_program_now(uint32_t channel, uint32_t program);
 
+/** Render stereo master + 6 per-channel stereo sub-buses in a single firmware step. */
+void jiant_juji_render_multi_bus(
+    float* masterL, float* masterR,
+    float* const* busL, float* const* busR,
+    uint32_t busCount, uint32_t frames);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,6 +14,7 @@ jujidaw::fm1::Fm1CoreOps makeHortatorCoreOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = HortatorModuleHost::kModuleId;
     ops.maxChannels = HortatorModuleHost::kMaxChannels;
+    ops.busCount = 8;
     ops.nativeSampleRate = HortatorModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
@@ -25,6 +26,7 @@ jujidaw::fm1::Fm1CoreOps makeHortatorCoreOps() {
     ops.version = hortator_juji_version;
 
     ops.render = hortator_juji_render;
+    ops.renderMultiBus = hortator_juji_render_multi_bus;
     ops.dispatchMidiNow = hortator_juji_dispatch_midi_now;
     ops.enqueueClockMidi = hortator_juji_enqueue_clock_midi;
     ops.allNotesOff = hortator_juji_all_notes_off;

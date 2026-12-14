@@ -218,8 +218,14 @@ private:
     jujidaw::felucca::SpscRing<PanelCommand, 128> panelRing_;
 
     jujidaw::modules::RateAdapter<kRateBlockFrames> rateAdapter_;
+    jujidaw::modules::MultiBusRateAdapter<kRateBlockFrames, Fm1CoreOps::kMaxSubBuses> multiBusRateAdapter_;
     std::array<float, kRateBlockFrames> renderL_{};
     std::array<float, kRateBlockFrames> renderR_{};
+    std::array<std::array<float, kRateBlockFrames>, Fm1CoreOps::kMaxSubBuses> busRenderL_{};
+    std::array<std::array<float, kRateBlockFrames>, Fm1CoreOps::kMaxSubBuses> busRenderR_{};
+    std::array<float*, Fm1CoreOps::kMaxSubBuses> busPtrL_{};
+    std::array<float*, Fm1CoreOps::kMaxSubBuses> busPtrR_{};
+    bool prevMultiBusActive_ = false;
 
     // OLED triple-buffer + live telemetry (allocated lazily off audio thread in bootCoreLocked)
     std::atomic<bool> screenActive_{false};

@@ -478,6 +478,18 @@ if(FELUCCA_SANITIZE)
 else()
     target_link_options(realtime_safety_test PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
 endif()
+
+add_executable(fm1_multibus_test
+    Fm1MultiBusTest.cpp
+)
+target_link_libraries(fm1_multibus_test PRIVATE audio_engine_host)
+set_target_properties(fm1_multibus_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(fm1_multibus_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(fm1_multibus_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(fm1_multibus_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME Fm1MultiBusTest COMMAND fm1_multibus_test)
 add_test(NAME realtime_safety COMMAND realtime_safety_test)
 
 add_executable(golden_master_render_test

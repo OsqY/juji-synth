@@ -14,6 +14,10 @@ void zp12_juji_configure_host(void);
 const char* zp12_juji_version(void);
 
 void zp12_juji_render(float* left, float* right, uint32_t frames);
+void zp12_juji_render_multi_bus(
+    float* masterL, float* masterR,
+    float* const* busL, float* const* busR,
+    uint32_t busCount, uint32_t frames);
 void zp12_juji_dispatch_midi_now(uint8_t status, uint8_t d1, uint8_t d2);
 int zp12_juji_enqueue_clock_midi(uint8_t status, uint8_t d1, uint8_t d2);
 void zp12_juji_all_notes_off(void);

@@ -313,3 +313,41 @@ JC_API void jiant_juji_dispatch_midi_now(uint8_t status, uint8_t d1, uint8_t d2)
 
     midi_event(st, ch, (uint32_t)(d1 & 0x7Fu), (uint32_t)(d2 & 0x7Fu));
 }
+
+JC_API void jiant_juji_render_multi_bus(
+    float* masterL, float* masterR,
+    float* const* busL, float* const* busR,
+    uint32_t busCount, uint32_t frames)
+{
+    if (!masterL || !masterR || frames == 0u) return;
+    if (!web_stems_on) {
+        web_stems(1u);
+    }
+    const uint32_t nBuses = (busCount < (uint32_t)NTRK) ? busCount : (uint32_t)NTRK;
+    uint32_t offset = 0u;
+    while (offset < frames) {
+        const uint32_t rem = frames - offset;
+        const uint32_t m = rem < 1024u ? rem : 1024u;
+        web_render(m);
+        memcpy(masterL + offset, out_l, (size_t)m * sizeof(float));
+        memcpy(masterR + offset, out_r, (size_t)m * sizeof(float));
+        for (uint32_t ch = 0u; ch < nBuses; ++ch) {
+            const float* stem = web_stem_out(ch);
+            float* dstL = (busL != NULL) ? busL[ch] : NULL;
+            float* dstR = (busR != NULL) ? busR[ch] : NULL;
+            if (!dstL && !dstR) continue;
+            int32_t pan = trk[ch].p[P_PAN];
+            if (pan < -64) pan = -64;
+            if (pan > 63) pan = 63;
+            const float normPan = (float)pan / 64.0f;
+            const float gL = 0.5f * (1.0f - normPan);
+            const float gR = 0.5f * (1.0f + normPan);
+            for (uint32_t i = 0u; i < m; ++i) {
+                const float s = stem[i];
+                if (dstL) dstL[offset + i] = s * gL;
+                if (dstR) dstR[offset + i] = s * gR;
+            }
+        }
+        offset += m;
+    }
+}

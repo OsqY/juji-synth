@@ -124,13 +124,15 @@ fun TimelineScreen(
         remember(trackSources, registeredModules, arrangement.clips) {
             List(16) { trackIdx ->
                 val source = trackSources[trackIdx] ?: TrackInstrumentRegistry.sourceForTrack(trackIdx)
-                val moduleShort =
+                val descriptor =
                     (source as? TrackSoundSource.FirmwareModule)?.let { fw ->
-                        TrackInstrumentRegistry.moduleBackend(fw.moduleId)?.descriptor()?.shortName
+                        TrackInstrumentRegistry.moduleBackend(fw.moduleId)?.descriptor()
                     }
+                val moduleShort = descriptor?.shortName
+                val includeChannel = (descriptor?.channelCount ?: 1) > 1
                 val hasPadClips =
                     arrangement.clips.any { it.trackIndex == trackIdx && (it is PadClip || it is PatternClip) }
-                formatTrackInstrumentTag(source, moduleShort, hasPadClips)
+                formatTrackInstrumentTag(source, moduleShort, hasPadClips, includeChannel = includeChannel)
             }
         }
 

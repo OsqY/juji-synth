@@ -9,6 +9,7 @@ jujidaw::fm1::Fm1CoreOps makeZp12CoreOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = Zp12ModuleHost::kModuleId;
     ops.maxChannels = Zp12ModuleHost::kMaxChannels;
+    ops.busCount = 8;
     ops.nativeSampleRate = Zp12ModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
@@ -21,6 +22,7 @@ jujidaw::fm1::Fm1CoreOps makeZp12CoreOps() {
     ops.version = zp12_juji_version;
 
     ops.render = zp12_juji_render;
+    ops.renderMultiBus = zp12_juji_render_multi_bus;
     ops.dispatchMidiNow = zp12_juji_dispatch_midi_now;
     ops.enqueueClockMidi = zp12_juji_enqueue_clock_midi;
     ops.allNotesOff = zp12_juji_all_notes_off;

@@ -114,6 +114,10 @@ Fm1ModuleHost::Fm1ModuleHost(Fm1CoreOps ops, bool eagerBootOnInit) noexcept
     }
     lastChannelEng_.fill(-1);
     lastChannelPreset_.fill(-1);
+    for (int b = 0; b < Fm1CoreOps::kMaxSubBuses; ++b) {
+        busPtrL_[b] = busRenderL_[b].data();
+        busPtrR_[b] = busRenderR_[b].data();
+    }
 }
 
 void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
@@ -137,6 +141,8 @@ void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
         (std::isfinite(hostSampleRate) && hostSampleRate > 0.0) ? hostSampleRate : 48000.0;
     hostSampleRate_.store(safeRate, std::memory_order_release);
     rateAdapter_.init(nativeRate, safeRate);
+    multiBusRateAdapter_.init(nativeRate, safeRate);
+    prevMultiBusActive_ = false;
 
     if (cachedPresets_.empty() && ops_.presetCount != nullptr && ops_.presetInfo != nullptr) {
         const uint32_t count = ops_.presetCount();
@@ -209,6 +215,8 @@ void Fm1ModuleHost::init(double hostSampleRate) {
         (std::isfinite(hostSampleRate) && hostSampleRate > 0.0) ? hostSampleRate : 48000.0;
     hostSampleRate_.store(safeRate, std::memory_order_release);
     rateAdapter_.init(nativeRate, safeRate);
+    multiBusRateAdapter_.init(nativeRate, safeRate);
+    prevMultiBusActive_ = false;
 
     if (eagerBootOnInit_ || booted_.load(std::memory_order_acquire)) {
         bootCoreLocked(safeRate);
@@ -226,6 +234,8 @@ void Fm1ModuleHost::updateHostSampleRate(double hostSampleRate) {
         (std::isfinite(hostSampleRate) && hostSampleRate > 0.0) ? hostSampleRate : 48000.0;
     hostSampleRate_.store(safeRate, std::memory_order_release);
     rateAdapter_.init(nativeRate, safeRate);
+    multiBusRateAdapter_.init(nativeRate, safeRate);
+    prevMultiBusActive_ = false;
 }
 
 bool Fm1ModuleHost::ensureBooted() {
@@ -596,35 +606,110 @@ void Fm1ModuleHost::processToTracksStereo(
         return;
     }
     const int limit = std::min(trackCount, kMaxTracks);
+    const int effectiveBusCount = std::clamp(ops_.busCount, 1, Fm1CoreOps::kMaxSubBuses);
     int primaryTrack = -1;
+    int attachedOnHost = 0;
+    uint32_t activeBusMask = 0u;
+    bool hasOutOfBoundsChannel = false;
     for (int t = 0; t < limit; ++t) {
-        if (trackChannel_[t].load(std::memory_order_acquire) >= 0) {
-            primaryTrack = t;
-            break;
+        const int ch = trackChannel_[t].load(std::memory_order_acquire);
+        if (ch >= 0) {
+            if (primaryTrack < 0) {
+                primaryTrack = t;
+            }
+            ++attachedOnHost;
+            if (ch < effectiveBusCount) {
+                activeBusMask |= (1u << ch);
+            } else {
+                hasOutOfBoundsChannel = true;
+            }
         }
     }
+    const bool resampleActive = resampleActive_.load(std::memory_order_acquire);
     if (primaryTrack < 0 &&
         !uiFocused_.load(std::memory_order_acquire) &&
         !screenActive_.load(std::memory_order_acquire) &&
-        !resampleActive_.load(std::memory_order_acquire)) {
+        !resampleActive) {
         return;
+    }
+
+    const bool useMultiBus =
+        (attachedOnHost >= 2) &&
+        (ops_.renderMultiBus != nullptr) &&
+        (effectiveBusCount > 1);
+    if (useMultiBus != prevMultiBusActive_) {
+        multiBusRateAdapter_.reset();
+        rateAdapter_.reset();
+        prevMultiBusActive_ = useMultiBus;
     }
 
     float sampleL = 0.0f;
     float sampleR = 0.0f;
-    rateAdapter_.nextStereoSample(
-        [this](float* dstL, float* dstR, int frames) {
-            ops_.render(renderL_.data(), renderR_.data(), static_cast<uint32_t>(frames));
-            for (int i = 0; i < frames; ++i) {
-                const float l = kStereoOutputGain * renderL_[i];
-                const float r = kStereoOutputGain * renderR_[i];
-                dstL[i] = std::isfinite(l) ? l : 0.0f;
-                dstR[i] = std::isfinite(r) ? r : 0.0f;
-            }
-            publishTelemetryAndScreenLockedOnAudio();
-        },
-        sampleL,
-        sampleR);
+    std::array<float, Fm1CoreOps::kMaxSubBuses> busOutL{};
+    std::array<float, Fm1CoreOps::kMaxSubBuses> busOutR{};
+
+    if (!useMultiBus) {
+        rateAdapter_.nextStereoSample(
+            [this](float* dstL, float* dstR, int frames) {
+                ops_.render(renderL_.data(), renderR_.data(), static_cast<uint32_t>(frames));
+                for (int i = 0; i < frames; ++i) {
+                    const float l = kStereoOutputGain * renderL_[i];
+                    const float r = kStereoOutputGain * renderR_[i];
+                    dstL[i] = std::isfinite(l) ? l : 0.0f;
+                    dstR[i] = std::isfinite(r) ? r : 0.0f;
+                }
+                publishTelemetryAndScreenLockedOnAudio();
+            },
+            sampleL,
+            sampleR);
+    } else {
+        const bool needMaster = resampleActive || hasOutOfBoundsChannel;
+        multiBusRateAdapter_.nextMultiBusFrame(
+            [this, activeBusMask](
+                float* dstMasterL,
+                float* dstMasterR,
+                float* const* dstBusL,
+                float* const* dstBusR,
+                int busCount,
+                int frames) {
+                ops_.renderMultiBus(
+                    renderL_.data(),
+                    renderR_.data(),
+                    busPtrL_.data(),
+                    busPtrR_.data(),
+                    static_cast<uint32_t>(busCount),
+                    static_cast<uint32_t>(frames));
+                for (int i = 0; i < frames; ++i) {
+                    const float l = kStereoOutputGain * renderL_[i];
+                    const float r = kStereoOutputGain * renderR_[i];
+                    dstMasterL[i] = std::isfinite(l) ? l : 0.0f;
+                    dstMasterR[i] = std::isfinite(r) ? r : 0.0f;
+                }
+                for (int b = 0; b < busCount; ++b) {
+                    if ((activeBusMask & (1u << b)) == 0u) {
+                        continue;
+                    }
+                    const float* srcL = busPtrL_[b];
+                    const float* srcR = busPtrR_[b];
+                    float* outL = dstBusL[b];
+                    float* outR = dstBusR[b];
+                    for (int i = 0; i < frames; ++i) {
+                        const float l = kStereoOutputGain * srcL[i];
+                        const float r = kStereoOutputGain * srcR[i];
+                        outL[i] = std::isfinite(l) ? l : 0.0f;
+                        outR[i] = std::isfinite(r) ? r : 0.0f;
+                    }
+                }
+                publishTelemetryAndScreenLockedOnAudio();
+            },
+            effectiveBusCount,
+            activeBusMask,
+            needMaster,
+            sampleL,
+            sampleR,
+            busOutL.data(),
+            busOutR.data());
+    }
 
     if (loadFadePhase_ != LoadFadePhase::None) {
         constexpr float kStep = 1.0f / static_cast<float>(kStateFadeSamples);
@@ -651,11 +736,35 @@ void Fm1ModuleHost::processToTracksStereo(
         }
         sampleL *= loadFadeGain_;
         sampleR *= loadFadeGain_;
+        if (useMultiBus) {
+            for (int b = 0; b < effectiveBusCount; ++b) {
+                if ((activeBusMask & (1u << b)) != 0u) {
+                    busOutL[b] *= loadFadeGain_;
+                    busOutR[b] *= loadFadeGain_;
+                }
+            }
+        }
     }
 
-    if (primaryTrack >= 0) {
-        leftOutputs[primaryTrack] += sampleL;
-        rightOutputs[primaryTrack] += sampleR;
+    if (!useMultiBus) {
+        if (primaryTrack >= 0) {
+            leftOutputs[primaryTrack] += sampleL;
+            rightOutputs[primaryTrack] += sampleR;
+        }
+    } else {
+        for (int t = 0; t < limit; ++t) {
+            const int ch = trackChannel_[t].load(std::memory_order_acquire);
+            if (ch < 0) {
+                continue;
+            }
+            if (ch < effectiveBusCount) {
+                leftOutputs[t] += busOutL[ch];
+                rightOutputs[t] += busOutR[ch];
+            } else {
+                leftOutputs[t] += sampleL;
+                rightOutputs[t] += sampleR;
+            }
+        }
     }
 
     if (resampleActive_.load(std::memory_order_seq_cst)) {

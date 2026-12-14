@@ -24,10 +24,13 @@ fun formatTrackInstrumentTag(
     source: TrackSoundSource,
     moduleShortName: String?,
     hasPadClips: Boolean,
+    includeChannel: Boolean = false,
 ): String =
     when (source) {
-        is TrackSoundSource.FirmwareModule ->
-            moduleShortName?.takeIf { it.isNotBlank() } ?: source.moduleId
+        is TrackSoundSource.FirmwareModule -> {
+            val base = moduleShortName?.takeIf { it.isNotBlank() } ?: source.moduleId
+            if (includeChannel) "$base CH${source.channel + 1}" else base
+        }
         is TrackSoundSource.Felucca -> "Felucca"
         is TrackSoundSource.Subtractive -> if (hasPadClips) "Pads" else "Synth"
     }

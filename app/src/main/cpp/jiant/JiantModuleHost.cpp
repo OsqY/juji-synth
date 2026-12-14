@@ -17,6 +17,7 @@ jujidaw::fm1::Fm1CoreOps makeJiantCoreOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = "jiant";
     ops.maxChannels = JiantModuleHost::kMaxChannels;
+    ops.busCount = 6;
     ops.nativeSampleRate = JiantModuleHost::kNativeSampleRate;
     ops.encoderCount = static_cast<int>(JIANT_NENCODERS);
     ops.keyCount = static_cast<int>(JIANT_KEYS);
@@ -28,6 +29,7 @@ jujidaw::fm1::Fm1CoreOps makeJiantCoreOps() {
     ops.version = jiant_version;
 
     ops.render = jiant_render;
+    ops.renderMultiBus = jiant_juji_render_multi_bus;
     ops.dispatchMidiNow = jiant_juji_dispatch_midi_now;
     ops.enqueueClockMidi = jiantEnqueueClockMidiAdapter;
     ops.allNotesOff = jiant_juji_all_notes_off;

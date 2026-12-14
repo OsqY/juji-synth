@@ -24,8 +24,11 @@ namespace jujidaw::fm1 {
  *   `genreCount`, `genreName`.
  */
 struct Fm1CoreOps {
+    static constexpr int kMaxSubBuses = 8;
+
     const char* moduleId = "fm1";
     int maxChannels = 1;
+    int busCount = 1;
     double nativeSampleRate = 44100.0;
     int encoderCount = 7;
     int keyCount = 27;
@@ -37,6 +40,9 @@ struct Fm1CoreOps {
     const char* (*version)() = nullptr;
 
     void (*render)(float* left, float* right, uint32_t frames) = nullptr;
+    void (*renderMultiBus)(float* masterL, float* masterR,
+                           float* const* busL, float* const* busR,
+                           uint32_t busCount, uint32_t frames) = nullptr;
     void (*dispatchMidiNow)(uint8_t status, uint8_t d1, uint8_t d2) = nullptr;
     int (*enqueueClockMidi)(uint8_t status, uint8_t d1, uint8_t d2) = nullptr;
     void (*allNotesOff)() = nullptr;

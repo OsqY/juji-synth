@@ -216,6 +216,66 @@ void hortator_juji_render(float* left, float* right, uint32_t frames) {
     }
 }
 
+static int16_t s_busHalf[NTRK][HALF_FRAMES];
+
+void hortator_juji_render_multi_bus(
+    float* masterL, float* masterR,
+    float* const* busL, float* const* busR,
+    uint32_t busCount, uint32_t frames) {
+    if (!masterL || !masterR || frames == 0u) return;
+    const uint32_t nBuses = (busCount < (uint32_t)NTRK) ? busCount : (uint32_t)NTRK;
+    if (!s_booted) {
+        memset(masterL, 0, (size_t)frames * sizeof(float));
+        memset(masterR, 0, (size_t)frames * sizeof(float));
+        for (uint32_t ch = 0u; ch < nBuses; ++ch) {
+            if (busL && busL[ch]) memset(busL[ch], 0, (size_t)frames * sizeof(float));
+            if (busR && busR[ch]) memset(busR[ch], 0, (size_t)frames * sizeof(float));
+        }
+        return;
+    }
+    for (uint32_t i = 0u; i < frames; ++i) {
+        if (sim_pos == HALF_FRAMES) {
+            if (sim_samples >= sim_next_frame) {
+                sim_frame();
+                sim_next_frame += SIM_FRAME_SAMPLES;
+            }
+            sim_half ^= 1u;
+            usb10 = 1u;
+            int32_t* const r = &abuf[sim_half * HALF_WORDS];
+            for (uint32_t b = 0u; b < HALF_FRAMES; b += CTL) {
+                audio_block(r + 2u * b, CTL);
+                for (uint32_t k = 0u; k < (uint32_t)NTRK; ++k) {
+                    memcpy(&s_busHalf[k][b], usb8_tap[k], (size_t)CTL * sizeof(int16_t));
+                }
+            }
+            sim_samples += HALF_FRAMES;
+            sim_ms_update();
+            if (sim_half_hook) {
+                sim_half_hook();
+            }
+            sim_pos = 0u;
+        }
+        const int32_t* const h = &abuf[sim_half * HALF_WORDS];
+        masterL[i] = (float)h[2u * sim_pos] * (1.0f / 8388608.0f);
+        masterR[i] = (float)h[2u * sim_pos + 1u] * (1.0f / 8388608.0f);
+        for (uint32_t ch = 0u; ch < nBuses; ++ch) {
+            float* const dstL = (busL != NULL) ? busL[ch] : NULL;
+            float* const dstR = (busR != NULL) ? busR[ch] : NULL;
+            if (!dstL && !dstR) continue;
+            const float s = (float)s_busHalf[ch][sim_pos] * (1.0f / 32768.0f);
+            int32_t pan = trk[ch].p[P_PAN];
+            if (pan < -64) pan = -64;
+            if (pan > 63) pan = 63;
+            const float normPan = (float)pan / 64.0f;
+            const float gL = 0.5f * (1.0f - normPan);
+            const float gR = 0.5f * (1.0f + normPan);
+            if (dstL) dstL[i] = s * gL;
+            if (dstR) dstR[i] = s * gR;
+        }
+        ++sim_pos;
+    }
+}
+
 void hortator_juji_dispatch_midi_now(uint8_t status, uint8_t d1, uint8_t d2) {
     if (!s_booted) return;
     const uint32_t st = (uint32_t)(status & 0xF0u);
