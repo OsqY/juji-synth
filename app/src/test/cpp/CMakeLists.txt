@@ -13,6 +13,8 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/amb/amb.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/fmini/fmini.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/coralflower/coralflower.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/zp12/zp12.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/tastywaves/tastywaves.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/tessera/tessera.cmake)
 
 option(FELUCCA_SANITIZE "Build the bank and tests with ASan + UBSan" OFF)
 
@@ -142,6 +144,8 @@ if(FELUCCA_SANITIZE)
     target_compile_options(fmini_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(coralflower_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
     target_compile_options(zp12_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_compile_options(tastywaves_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_compile_options(tessera_core PRIVATE -fsanitize=address -fno-sanitize-recover=all -fno-omit-frame-pointer)
 endif()
 
 add_executable(jiant_module_host_test
@@ -371,6 +375,44 @@ add_test(NAME zp12_module_host COMMAND zp12_module_host_test)
 add_test(NAME zp12_symbol_hygiene
     COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_zp12_symbols.sh $<TARGET_FILE:zp12_core>)
 
+add_executable(tastywaves_module_host_test
+    TastywavesModuleHostTest.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
+    ../../main/cpp/tastywaves/TastywavesModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+)
+target_include_directories(tastywaves_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1 ../../main/cpp/tastywaves)
+target_link_libraries(tastywaves_module_host_test PRIVATE tastywaves_core soundtouch_host Threads::Threads)
+set_target_properties(tastywaves_module_host_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(tastywaves_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(tastywaves_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(tastywaves_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME tastywaves_module_host COMMAND tastywaves_module_host_test)
+add_test(NAME tastywaves_symbol_hygiene
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_tastywaves_symbols.sh $<TARGET_FILE:tastywaves_core>)
+
+add_executable(tessera_module_host_test
+    TesseraModuleHostTest.cpp
+    ../../main/cpp/fm1/Fm1ModuleHost.cpp
+    ../../main/cpp/tessera/TesseraModuleHost.cpp
+    ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
+)
+target_include_directories(tessera_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1 ../../main/cpp/tessera)
+target_link_libraries(tessera_module_host_test PRIVATE tessera_core soundtouch_host Threads::Threads)
+set_target_properties(tessera_module_host_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(tessera_module_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter)
+if(FELUCCA_SANITIZE)
+    target_compile_options(tessera_module_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(tessera_module_host_test PRIVATE -fsanitize=address,undefined)
+endif()
+add_test(NAME tessera_module_host COMMAND tessera_module_host_test)
+add_test(NAME tessera_symbol_hygiene
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/check_tessera_symbols.sh $<TARGET_FILE:tessera_core>)
+
 add_executable(midi_stream_parser_test
     MidiStreamParserTest.cpp
     ../../main/cpp/midi/MidiStreamParser.cpp
@@ -437,6 +479,8 @@ add_library(audio_engine_host STATIC
     ../../main/cpp/fmini/FminiModuleHost.cpp
     ../../main/cpp/coralflower/CoralflowerModuleHost.cpp
     ../../main/cpp/zp12/Zp12ModuleHost.cpp
+    ../../main/cpp/tastywaves/TastywavesModuleHost.cpp
+    ../../main/cpp/tessera/TesseraModuleHost.cpp
 )
 target_include_directories(audio_engine_host PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}/host_stubs
@@ -452,11 +496,13 @@ target_include_directories(audio_engine_host PUBLIC
     ../../main/cpp/fmini
     ../../main/cpp/coralflower
     ../../main/cpp/zp12
+    ../../main/cpp/tastywaves
+    ../../main/cpp/tessera
 )
 target_link_libraries(audio_engine_host PUBLIC
     soundtouch_host
     felucca_44100 felucca_48000 felucca_96000
-    jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core
+    jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core tastywaves_core tessera_core
     Threads::Threads
 )
 set_target_properties(audio_engine_host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

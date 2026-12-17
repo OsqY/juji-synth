@@ -26,6 +26,8 @@ AudioEngine::AudioEngine() {
     registerFm1Module(&fminiHost_);
     registerFm1Module(&coralflowerHost_);
     registerFm1Module(&zp12Host_);
+    registerFm1Module(&tastywavesHost_);
+    registerFm1Module(&tesseraHost_);
 }
 
 bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {

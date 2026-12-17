@@ -24,6 +24,8 @@
 #include "fmini/FminiModuleHost.h"
 #include "coralflower/CoralflowerModuleHost.h"
 #include "zp12/Zp12ModuleHost.h"
+#include "tastywaves/TastywavesModuleHost.h"
+#include "tessera/TesseraModuleHost.h"
 #include "felucca/FeluccaSynthHost.h"
 #include "fimba/FimbaModuleHost.h"
 #include "fm1/Fm1ModuleHost.h"
@@ -255,6 +257,8 @@ private:
     jujidaw::fmini::FminiModuleHost fminiHost_;
     jujidaw::coralflower::CoralflowerModuleHost coralflowerHost_;
     jujidaw::zp12::Zp12ModuleHost zp12Host_;
+    jujidaw::tastywaves::TastywavesModuleHost tastywavesHost_;
+    jujidaw::tessera::TesseraModuleHost tesseraHost_;
     std::array<jujidaw::modules::SoundModuleHost*, MAX_SOUND_MODULES> soundModules_{};
     std::atomic<int> soundModuleCount_{0};
     std::array<jujidaw::fm1::Fm1ModuleHost*, MAX_SOUND_MODULES> fm1Modules_{};

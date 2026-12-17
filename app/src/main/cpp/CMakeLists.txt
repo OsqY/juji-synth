@@ -75,6 +75,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/coralflower/coralflower.cmake)
 # ZP-12 (GPL-3.0-only): 12-bit sampling drum machine isolated into libzp12_core.a
 include(${CMAKE_CURRENT_SOURCE_DIR}/zp12/zp12.cmake)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/tastywaves/tastywaves.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/tessera/tessera.cmake)
+
 set(SOURCES
     AudioEngine.cpp
     Oscillator.cpp
@@ -119,6 +122,8 @@ set(SOURCES
     fmini/FminiModuleHost.cpp
     coralflower/CoralflowerModuleHost.cpp
     zp12/Zp12ModuleHost.cpp
+    tastywaves/TastywavesModuleHost.cpp
+    tessera/TesseraModuleHost.cpp
 )
 
 set(HEADERS
@@ -181,6 +186,10 @@ set(HEADERS
     coralflower/coralflower_bridge.h
     zp12/Zp12ModuleHost.h
     zp12/zp12_bridge.h
+    tastywaves/TastywavesModuleHost.h
+    tastywaves/tastywaves_bridge.h
+    tessera/TesseraModuleHost.h
+    tessera/tessera_bridge.h
     modules/MidiEventRing.h
     modules/RateAdapter.h
     modules/SoundModuleHost.h
@@ -194,7 +203,7 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch amidi felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core)
+target_link_libraries(jujisynth oboe soundtouch amidi felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core tastywaves_core tessera_core)
 
 target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)
