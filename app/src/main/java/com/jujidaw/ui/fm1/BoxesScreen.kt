@@ -126,9 +126,23 @@ fun BoxesScreen(
     LaunchedEffect(fm1Modules) {
         while (true) {
             if (SynthEngine.isLoaded && fm1Modules.isNotEmpty()) {
-                playingMap = fm1Modules.associate { (backend, _) -> backend.moduleId to backend.isPlaying() }
+                val nextMap =
+                    withContext(Dispatchers.Default) {
+                        fm1Modules.associate { (backend, _) ->
+                            val playing =
+                                if (Fm1NativeBridge.isBooted(backend.moduleId)) {
+                                    backend.isPlaying()
+                                } else {
+                                    false
+                                }
+                            backend.moduleId to playing
+                        }
+                    }
+                if (nextMap != playingMap) {
+                    playingMap = nextMap
+                }
             }
-            delay(200L)
+            delay(500L)
         }
     }
 

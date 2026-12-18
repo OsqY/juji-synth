@@ -6,8 +6,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <dlfcn.h>
 #include <thread>
 #include <utility>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 namespace jujidaw::fm1 {
 
@@ -114,13 +118,68 @@ Fm1ModuleHost::Fm1ModuleHost(Fm1CoreOps ops, bool eagerBootOnInit) noexcept
     }
     lastChannelEng_.fill(-1);
     lastChannelPreset_.fill(-1);
+    cachedTrackChannel_.fill(-1);
     for (int b = 0; b < Fm1CoreOps::kMaxSubBuses; ++b) {
         busPtrL_[b] = busRenderL_[b].data();
         busPtrR_[b] = busRenderR_[b].data();
     }
 }
 
+Fm1ModuleHost::~Fm1ModuleHost() {
+    if (dlHandle_ != nullptr) {
+        dlclose(dlHandle_);
+        dlHandle_ = nullptr;
+    }
+}
+
+bool Fm1ModuleHost::loadDynamicCoreLocked() {
+    if (ops_.render != nullptr) {
+        return true;
+    }
+    if (ops_.libraryName == nullptr || ops_.libraryName[0] == '\0') {
+        return false;
+    }
+    dlerror();
+    void* handle = dlopen(ops_.libraryName, RTLD_NOW | RTLD_LOCAL);
+    if (handle == nullptr) {
+#ifdef __ANDROID__
+        const char* err = dlerror();
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            "Fm1ModuleHost",
+            "dlopen(%s) failed: %s",
+            ops_.libraryName,
+            err != nullptr ? err : "unknown");
+#endif
+        return false;
+    }
+    auto fn = reinterpret_cast<Fm1CoreGetOpsFn>(
+        dlsym(handle, Fm1CoreOps::kPluginEntrySymbol));
+    Fm1CoreOps loaded{};
+    if (fn == nullptr || !fn(&loaded) || loaded.render == nullptr) {
+#ifdef __ANDROID__
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            "Fm1ModuleHost",
+            "dlsym(%s, %s) failed",
+            ops_.libraryName,
+            Fm1CoreOps::kPluginEntrySymbol);
+#endif
+        dlclose(handle);
+        return false;
+    }
+    loaded.libraryName = ops_.libraryName;
+    dlHandle_ = handle;
+    ops_ = loaded;
+    return true;
+}
+
 void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
+    if (ops_.render == nullptr && ops_.libraryName != nullptr) {
+        if (!loadDynamicCoreLocked()) {
+            return;
+        }
+    }
     if (!screenBuffers_) {
         const size_t totalPixels = static_cast<size_t>(kScreenPixels) * 3u;
         screenBuffers_ = std::make_unique<uint16_t[]>(totalPixels);
@@ -195,7 +254,9 @@ void Fm1ModuleHost::bootCoreLocked(double hostSampleRate) {
     selectedTrack_.store(0, std::memory_order_release);
     lastChannelEng_.fill(-1);
     lastChannelPreset_.fill(-1);
+    cachedTrackChannel_.fill(-1);
     lastScreenDraws_ = 0;
+    screenCooldownFrames_ = 0;
     screenGeneration_.store(0, std::memory_order_release);
     // Snapshot initial OLED/telemetry state BEFORE publishing booted_=true so an already-running
     // audio thread never races concurrently on screenBuffers_ / telemetry state during lazy boot.
@@ -303,7 +364,40 @@ bool Fm1ModuleHost::servicePendingStateRequestOnAudio() noexcept {
     return false;
 }
 
-void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
+void Fm1ModuleHost::refreshRoutingCacheOnAudio(int limit) noexcept {
+    const uint32_t rev = routingRevision_.load(std::memory_order_acquire);
+    if (rev == cachedRoutingRevision_ && limit == cachedRoutingTrackLimit_) {
+        return;
+    }
+    cachedRoutingRevision_ = rev;
+    cachedRoutingTrackLimit_ = limit;
+    const int effectiveBusCount = std::clamp(ops_.busCount, 1, Fm1CoreOps::kMaxSubBuses);
+    int primaryTrack = -1;
+    int attachedOnHost = 0;
+    uint32_t activeBusMask = 0u;
+    bool hasOutOfBoundsChannel = false;
+    for (int t = 0; t < limit; ++t) {
+        const int ch = trackChannel_[t].load(std::memory_order_acquire);
+        cachedTrackChannel_[t] = ch;
+        if (ch >= 0) {
+            if (primaryTrack < 0) {
+                primaryTrack = t;
+            }
+            ++attachedOnHost;
+            if (ch < effectiveBusCount) {
+                activeBusMask |= (1u << ch);
+            } else {
+                hasOutOfBoundsChannel = true;
+            }
+        }
+    }
+    cachedPrimaryTrack_ = primaryTrack;
+    cachedAttachedOnHost_ = attachedOnHost;
+    cachedActiveBusMask_ = activeBusMask;
+    cachedHasOutOfBoundsChannel_ = hasOutOfBoundsChannel;
+}
+
+void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio(bool allowScreenCopy) noexcept {
     if (ops_.ledButtons != nullptr) {
         ledButtons_.store(ops_.ledButtons(), std::memory_order_release);
     }
@@ -345,12 +439,13 @@ void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
         }
     }
 
-    if (screenActive_.load(std::memory_order_acquire) &&
+    if (allowScreenCopy &&
+        screenActive_.load(std::memory_order_acquire) &&
         screenBuffers_ != nullptr &&
         ops_.screenDraws != nullptr && ops_.screen != nullptr) {
         const uint32_t draws = ops_.screenDraws();
         const uint32_t curGen = screenGeneration_.load(std::memory_order_relaxed);
-        if (draws != lastScreenDraws_ || curGen == 0u) {
+        if (curGen == 0u || (draws != lastScreenDraws_ && screenCooldownFrames_ <= 0)) {
             const uint16_t* src = ops_.screen();
             if (src != nullptr) {
                 const int readSlot = screenReadSlot_.load(std::memory_order_relaxed);
@@ -360,6 +455,7 @@ void Fm1ModuleHost::publishTelemetryAndScreenLockedOnAudio() noexcept {
                     src,
                     static_cast<size_t>(kScreenPixels) * sizeof(uint16_t));
                 lastScreenDraws_ = draws;
+                screenCooldownFrames_ = kScreenPublishIntervalFrames;
                 screenReadSlot_.store(writeSlot, std::memory_order_release);
                 screenGeneration_.fetch_add(1u, std::memory_order_release);
             }
@@ -387,7 +483,12 @@ void Fm1ModuleHost::prepareForBlock() noexcept {
         lifecycleState_.store(static_cast<int>(LifecycleState::SLEEPING), std::memory_order_release);
         return;
     }
+    const int prevState = lifecycleState_.load(std::memory_order_relaxed);
+    if (prevState != static_cast<int>(LifecycleState::ACTIVE)) {
+        screenCooldownFrames_ = 0;
+    }
     lifecycleState_.store(static_cast<int>(LifecycleState::ACTIVE), std::memory_order_release);
+    refreshRoutingCacheOnAudio(kMaxTracks);
 
     const int chCount = channelCount();
     std::array<uint64_t, kMaxChannelsCap> snapPacks{};
@@ -615,24 +716,11 @@ void Fm1ModuleHost::processToTracksStereo(
     }
     const int limit = std::min(trackCount, kMaxTracks);
     const int effectiveBusCount = std::clamp(ops_.busCount, 1, Fm1CoreOps::kMaxSubBuses);
-    int primaryTrack = -1;
-    int attachedOnHost = 0;
-    uint32_t activeBusMask = 0u;
-    bool hasOutOfBoundsChannel = false;
-    for (int t = 0; t < limit; ++t) {
-        const int ch = trackChannel_[t].load(std::memory_order_acquire);
-        if (ch >= 0) {
-            if (primaryTrack < 0) {
-                primaryTrack = t;
-            }
-            ++attachedOnHost;
-            if (ch < effectiveBusCount) {
-                activeBusMask |= (1u << ch);
-            } else {
-                hasOutOfBoundsChannel = true;
-            }
-        }
-    }
+    refreshRoutingCacheOnAudio(limit);
+    const int primaryTrack = cachedPrimaryTrack_;
+    const int attachedOnHost = cachedAttachedOnHost_;
+    const uint32_t activeBusMask = cachedActiveBusMask_;
+    const bool hasOutOfBoundsChannel = cachedHasOutOfBoundsChannel_;
     const bool resampleActive = resampleActive_.load(std::memory_order_acquire);
     if (primaryTrack < 0 &&
         !uiFocused_.load(std::memory_order_acquire) &&
@@ -666,7 +754,11 @@ void Fm1ModuleHost::processToTracksStereo(
                     dstL[i] = std::isfinite(l) ? l : 0.0f;
                     dstR[i] = std::isfinite(r) ? r : 0.0f;
                 }
-                publishTelemetryAndScreenLockedOnAudio();
+                screenCooldownFrames_ = std::max(0, screenCooldownFrames_ - frames);
+                if (screenCooldownFrames_ == 0 ||
+                    screenGeneration_.load(std::memory_order_relaxed) == 0u) {
+                    publishTelemetryAndScreenLockedOnAudio(true);
+                }
             },
             sampleL,
             sampleR);
@@ -708,7 +800,11 @@ void Fm1ModuleHost::processToTracksStereo(
                         outR[i] = std::isfinite(r) ? r : 0.0f;
                     }
                 }
-                publishTelemetryAndScreenLockedOnAudio();
+                screenCooldownFrames_ = std::max(0, screenCooldownFrames_ - frames);
+                if (screenCooldownFrames_ == 0 ||
+                    screenGeneration_.load(std::memory_order_relaxed) == 0u) {
+                    publishTelemetryAndScreenLockedOnAudio(true);
+                }
             },
             effectiveBusCount,
             activeBusMask,
@@ -761,7 +857,7 @@ void Fm1ModuleHost::processToTracksStereo(
         }
     } else {
         for (int t = 0; t < limit; ++t) {
-            const int ch = trackChannel_[t].load(std::memory_order_acquire);
+            const int ch = cachedTrackChannel_[t];
             if (ch < 0) {
                 continue;
             }
@@ -836,6 +932,7 @@ bool Fm1ModuleHost::attachTrack(int trackIndex, int channel) {
         midiRing_.push(jujidaw::modules::MidiPacket::cc(prevCh, 123, 0, trackIndex));
     }
     trackChannel_[trackIndex].store(channel, std::memory_order_release);
+    routingRevision_.fetch_add(1u, std::memory_order_release);
 
     int active = 0;
     for (int t = 0; t < kMaxTracks; ++t) {
@@ -862,6 +959,7 @@ void Fm1ModuleHost::detachTrack(int trackIndex) {
             midiRing_.push(jujidaw::modules::MidiPacket::cc(prevCh, 123, 0, trackIndex));
         }
         trackChannel_[trackIndex].store(-1, std::memory_order_release);
+        routingRevision_.fetch_add(1u, std::memory_order_release);
 
         int active = 0;
         for (int t = 0; t < kMaxTracks; ++t) {

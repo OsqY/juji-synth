@@ -1,23 +1,32 @@
 #include "DxsloopModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "dxsloop_bridge.h"
+#endif
 
 namespace jujidaw::dxsloop {
 
 namespace {
 
+jujidaw::fm1::Fm1CoreOps makeDxsloopMetadataOps() {
+    jujidaw::fm1::Fm1CoreOps ops{};
+    ops.moduleId = DxsloopModuleHost::kModuleId;
+    ops.libraryName = "libfm1_dxsloop.so";
+    ops.maxChannels = DxsloopModuleHost::kMaxChannels;
+    ops.nativeSampleRate = DxsloopModuleHost::kNativeSampleRate;
+    ops.encoderCount = 7;
+    ops.keyCount = 27;
+    ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 void dxsloopTurnEncoderAdapter(int role, int32_t steps) {
     if (role < 0) return;
     dxsloop_juji_turn_encoder(static_cast<uint32_t>(role), steps);
 }
 
 jujidaw::fm1::Fm1CoreOps makeDxsloopCoreOps() {
-    jujidaw::fm1::Fm1CoreOps ops{};
-    ops.moduleId = DxsloopModuleHost::kModuleId;
-    ops.maxChannels = DxsloopModuleHost::kMaxChannels;
-    ops.nativeSampleRate = DxsloopModuleHost::kNativeSampleRate;
-    ops.encoderCount = 7;
-    ops.keyCount = 27;
-    ops.rgb565BigEndian = true;
+    jujidaw::fm1::Fm1CoreOps ops = makeDxsloopMetadataOps();
 
     ops.booted = dxsloop_juji_booted;
     ops.boot = dxsloop_juji_boot;
@@ -58,10 +67,26 @@ jujidaw::fm1::Fm1CoreOps makeDxsloopCoreOps() {
     ops.presetInfo = dxsloop_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 DxsloopModuleHost::DxsloopModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeDxsloopMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeDxsloopCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::dxsloop
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::dxsloop::makeDxsloopCoreOps();
+    return true;
+}
+#endif

@@ -1,18 +1,27 @@
 #include "tastywaves/TastywavesModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "tastywaves/tastywaves_bridge.h"
+#endif
 
 namespace jujidaw::tastywaves {
 
 namespace {
 
-jujidaw::fm1::Fm1CoreOps makeTastywavesCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeTastywavesMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = TastywavesModuleHost::kModuleId;
+    ops.libraryName = "libfm1_tastywaves.so";
     ops.maxChannels = TastywavesModuleHost::kMaxChannels;
     ops.nativeSampleRate = TastywavesModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = false;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+jujidaw::fm1::Fm1CoreOps makeTastywavesCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeTastywavesMetadataOps();
 
     ops.booted = tastywaves_juji_booted;
     ops.boot = tastywaves_juji_boot;
@@ -48,10 +57,26 @@ jujidaw::fm1::Fm1CoreOps makeTastywavesCoreOps() {
     ops.stateLoad = tastywaves_juji_state_load;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 TastywavesModuleHost::TastywavesModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : Fm1ModuleHost(makeTastywavesMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : Fm1ModuleHost(makeTastywavesCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::tastywaves
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::tastywaves::makeTastywavesCoreOps();
+    return true;
+}
+#endif

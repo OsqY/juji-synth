@@ -95,6 +95,7 @@ target_include_directories(soundtouch_host PUBLIC
 target_compile_definitions(soundtouch_host PRIVATE SOUNDTOUCH_FLOAT_SAMPLES)
 target_compile_options(soundtouch_host PRIVATE -Wno-unused-parameter)
 set_target_properties(soundtouch_host PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(soundtouch_host PUBLIC ${CMAKE_DL_LIBS})
 
 add_executable(juji_dsp_host_test
     SynthVoiceGainTest.cpp
@@ -168,6 +169,23 @@ if(FELUCCA_SANITIZE)
 endif()
 add_test(NAME jiant_module_host COMMAND jiant_module_host_test)
 
+add_library(fm1_fimba_plugin SHARED
+    ../../main/cpp/fimba/FimbaModuleHost.cpp
+)
+target_include_directories(fm1_fimba_plugin PRIVATE ../../main/cpp ../../main/cpp/fm1 ../../main/cpp/fimba)
+target_compile_definitions(fm1_fimba_plugin PRIVATE
+    JUJI_FM1_DYNAMIC_CORES=1
+    JUJI_FM1_BUILD_PLUGIN=1
+)
+set_target_properties(fm1_fimba_plugin PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(fm1_fimba_plugin PRIVATE -O2 -fvisibility=hidden -Wall -Wextra -Werror -Wno-unused-parameter)
+target_link_options(fm1_fimba_plugin PRIVATE -Wl,--exclude-libs,ALL)
+target_link_libraries(fm1_fimba_plugin PRIVATE fimba_core m)
+if(FELUCCA_SANITIZE)
+    target_compile_options(fm1_fimba_plugin PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(fm1_fimba_plugin PRIVATE -fsanitize=address,undefined)
+endif()
+
 add_executable(fm1_module_host_test
     Fm1ModuleHostTest.cpp
     ../../main/cpp/fm1/Fm1ModuleHost.cpp
@@ -175,6 +193,10 @@ add_executable(fm1_module_host_test
     ../../main/cpp/WavWriter.cpp
 )
 target_include_directories(fm1_module_host_test PRIVATE ../../main/cpp ../../main/cpp/fm1)
+target_compile_definitions(fm1_module_host_test PRIVATE
+    JUJI_TEST_FM1_PLUGIN_PATH="$<TARGET_FILE:fm1_fimba_plugin>"
+)
+add_dependencies(fm1_module_host_test fm1_fimba_plugin)
 target_link_libraries(fm1_module_host_test PRIVATE soundtouch_host Threads::Threads)
 set_target_properties(fm1_module_host_test PROPERTIES
     CXX_STANDARD 20

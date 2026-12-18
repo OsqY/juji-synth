@@ -1,22 +1,31 @@
 #include "FimbaModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "fimba_bridge.h"
+#endif
 
 namespace jujidaw::fimba {
 
 namespace {
 
-void fimbaTurnEncoderAdapter(int role, int32_t steps) {
-    fimba_juji_turn_encoder(role, steps);
-}
-
-jujidaw::fm1::Fm1CoreOps makeFimbaCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeFimbaMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = FimbaModuleHost::kModuleId;
+    ops.libraryName = "libfm1_fimba.so";
     ops.maxChannels = FimbaModuleHost::kMaxChannels;
     ops.nativeSampleRate = FimbaModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+void fimbaTurnEncoderAdapter(int role, int32_t steps) {
+    fimba_juji_turn_encoder(role, steps);
+}
+
+jujidaw::fm1::Fm1CoreOps makeFimbaCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeFimbaMetadataOps();
 
     ops.booted = fimba_juji_booted;
     ops.boot = fimba_juji_boot;
@@ -54,10 +63,26 @@ jujidaw::fm1::Fm1CoreOps makeFimbaCoreOps() {
     ops.presetInfo = fimba_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 FimbaModuleHost::FimbaModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeFimbaMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeFimbaCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::fimba
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::fimba::makeFimbaCoreOps();
+    return true;
+}
+#endif

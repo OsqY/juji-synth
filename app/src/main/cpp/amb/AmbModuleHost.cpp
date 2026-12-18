@@ -1,18 +1,27 @@
 #include "AmbModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "amb_bridge.h"
+#endif
 
 namespace jujidaw::amb {
 
 namespace {
 
-jujidaw::fm1::Fm1CoreOps makeAmbCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeAmbMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = AmbModuleHost::kModuleId;
+    ops.libraryName = "libfm1_amb.so";
     ops.maxChannels = AmbModuleHost::kMaxChannels;
     ops.nativeSampleRate = AmbModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+jujidaw::fm1::Fm1CoreOps makeAmbCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeAmbMetadataOps();
 
     ops.booted = amb_juji_booted;
     ops.boot = amb_juji_boot;
@@ -49,10 +58,26 @@ jujidaw::fm1::Fm1CoreOps makeAmbCoreOps() {
     ops.presetInfo = amb_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 AmbModuleHost::AmbModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeAmbMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeAmbCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::amb
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::amb::makeAmbCoreOps();
+    return true;
+}
+#endif

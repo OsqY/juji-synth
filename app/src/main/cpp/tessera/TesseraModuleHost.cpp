@@ -1,19 +1,28 @@
 #include "tessera/TesseraModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "tessera/tessera_bridge.h"
+#endif
 
 namespace jujidaw::tessera {
 
 namespace {
 
-jujidaw::fm1::Fm1CoreOps makeTesseraCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeTesseraMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = TesseraModuleHost::kModuleId;
+    ops.libraryName = "libfm1_tessera.so";
     ops.maxChannels = TesseraModuleHost::kMaxChannels;
     ops.busCount = 4;
     ops.nativeSampleRate = TesseraModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+jujidaw::fm1::Fm1CoreOps makeTesseraCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeTesseraMetadataOps();
 
     ops.booted = tessera_juji_booted;
     ops.boot = tessera_juji_boot;
@@ -53,10 +62,26 @@ jujidaw::fm1::Fm1CoreOps makeTesseraCoreOps() {
     ops.stateLoad = tessera_juji_state_load;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 TesseraModuleHost::TesseraModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : Fm1ModuleHost(makeTesseraMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : Fm1ModuleHost(makeTesseraCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::tessera
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::tessera::makeTesseraCoreOps();
+    return true;
+}
+#endif

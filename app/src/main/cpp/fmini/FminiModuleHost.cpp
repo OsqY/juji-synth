@@ -1,18 +1,27 @@
 #include "FminiModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "fmini_bridge.h"
+#endif
 
 namespace jujidaw::fmini {
 
 namespace {
 
-jujidaw::fm1::Fm1CoreOps makeFminiCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeFminiMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = FminiModuleHost::kModuleId;
+    ops.libraryName = "libfm1_fmini.so";
     ops.maxChannels = FminiModuleHost::kMaxChannels;
     ops.nativeSampleRate = FminiModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+jujidaw::fm1::Fm1CoreOps makeFminiCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeFminiMetadataOps();
 
     ops.booted = fmini_juji_booted;
     ops.boot = fmini_juji_boot;
@@ -49,10 +58,26 @@ jujidaw::fm1::Fm1CoreOps makeFminiCoreOps() {
     ops.presetInfo = fmini_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 FminiModuleHost::FminiModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeFminiMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeFminiCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::fmini
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::fmini::makeFminiCoreOps();
+    return true;
+}
+#endif

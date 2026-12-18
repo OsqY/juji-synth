@@ -303,6 +303,14 @@ int AudioEngine::renderBlock(float* outputBuffer, int numFrames, bool isOffline)
     float blockMasterL = 0.0f;
     float blockMasterR = 0.0f;
 
+    bool anySolo = false;
+    for (int t = 0; t < activeTracks; t++) {
+        if (channels_[t].isSolo()) {
+            anySolo = true;
+            break;
+        }
+    }
+
     for (int i = 0; i < numFrames; i++) {
         transport_.processFrame(*this);
         instrumentSourcesL_.fill(0.0f);
@@ -313,20 +321,12 @@ int AudioEngine::renderBlock(float* outputBuffer, int numFrames, bool isOffline)
             sampler_->processToTracks(instrumentSourcesL_.data(), activeTracks);
         }
         instrumentSourcesR_ = instrumentSourcesL_;
-        for (int m = 0; m < moduleCount; ++m) {
-            if ((activeModuleMask & (1u << m)) != 0u) {
-                soundModules_[m]->processToTracksStereo(
-                    instrumentSourcesL_.data(), instrumentSourcesR_.data(), activeTracks);
-            }
-        }
-
-        // Determine if any channel is soloed
-        bool anySolo = false;
-        for (int t = 0; t < activeTracks; t++) {
-            if (channels_[t].isSolo()) {
-                anySolo = true;
-                break;
-            }
+        uint32_t mask = activeModuleMask;
+        while (mask != 0u) {
+            const int m = __builtin_ctz(mask);
+            mask &= (mask - 1u);
+            soundModules_[m]->processToTracksStereo(
+                instrumentSourcesL_.data(), instrumentSourcesR_.data(), activeTracks);
         }
 
         // Sum stereo channel outputs and sends

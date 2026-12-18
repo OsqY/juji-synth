@@ -1,24 +1,33 @@
 #include "HortatorModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "hortator_bridge.h"
+#endif
 
 namespace jujidaw::hortator {
 
 namespace {
 
-void hortatorTurnEncoderAdapter(int role, int32_t steps) {
-    if (role < 0) return;
-    hortator_juji_turn_encoder(static_cast<uint32_t>(role), steps);
-}
-
-jujidaw::fm1::Fm1CoreOps makeHortatorCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeHortatorMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = HortatorModuleHost::kModuleId;
+    ops.libraryName = "libfm1_hortator.so";
     ops.maxChannels = HortatorModuleHost::kMaxChannels;
     ops.busCount = 8;
     ops.nativeSampleRate = HortatorModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+void hortatorTurnEncoderAdapter(int role, int32_t steps) {
+    if (role < 0) return;
+    hortator_juji_turn_encoder(static_cast<uint32_t>(role), steps);
+}
+
+jujidaw::fm1::Fm1CoreOps makeHortatorCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeHortatorMetadataOps();
 
     ops.booted = hortator_juji_booted;
     ops.boot = hortator_juji_boot;
@@ -60,10 +69,26 @@ jujidaw::fm1::Fm1CoreOps makeHortatorCoreOps() {
     ops.presetInfo = hortator_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 HortatorModuleHost::HortatorModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeHortatorMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeHortatorCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::hortator
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::hortator::makeHortatorCoreOps();
+    return true;
+}
+#endif

@@ -1,22 +1,31 @@
 #include "X0xModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "x0x_bridge.h"
+#endif
 
 namespace jujidaw::x0x {
 
 namespace {
 
-void x0xTurnEncoderAdapter(int role, int32_t steps) {
-    x0x_juji_turn_encoder(role, steps);
-}
-
-jujidaw::fm1::Fm1CoreOps makeX0xCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeX0xMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = X0xModuleHost::kModuleId;
+    ops.libraryName = "libfm1_x0x.so";
     ops.maxChannels = X0xModuleHost::kMaxChannels;
     ops.nativeSampleRate = X0xModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+void x0xTurnEncoderAdapter(int role, int32_t steps) {
+    x0x_juji_turn_encoder(role, steps);
+}
+
+jujidaw::fm1::Fm1CoreOps makeX0xCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeX0xMetadataOps();
 
     ops.booted = x0x_juji_booted;
     ops.boot = x0x_juji_boot;
@@ -56,10 +65,26 @@ jujidaw::fm1::Fm1CoreOps makeX0xCoreOps() {
     ops.presetInfo = x0x_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 X0xModuleHost::X0xModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeX0xMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeX0xCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::x0x
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::x0x::makeX0xCoreOps();
+    return true;
+}
+#endif

@@ -1,18 +1,27 @@
 #include "CoralflowerModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "coralflower_bridge.h"
+#endif
 
 namespace jujidaw::coralflower {
 
 namespace {
 
-jujidaw::fm1::Fm1CoreOps makeCoralflowerCoreOps() {
+jujidaw::fm1::Fm1CoreOps makeCoralflowerMetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = CoralflowerModuleHost::kModuleId;
+    ops.libraryName = "libfm1_coralflower.so";
     ops.maxChannels = CoralflowerModuleHost::kMaxChannels;
     ops.nativeSampleRate = CoralflowerModuleHost::kNativeSampleRate;
     ops.encoderCount = 7;
     ops.keyCount = 27;
     ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+jujidaw::fm1::Fm1CoreOps makeCoralflowerCoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeCoralflowerMetadataOps();
 
     ops.booted = coralflower_juji_booted;
     ops.boot = coralflower_juji_boot;
@@ -49,10 +58,26 @@ jujidaw::fm1::Fm1CoreOps makeCoralflowerCoreOps() {
     ops.presetInfo = coralflower_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 CoralflowerModuleHost::CoralflowerModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeCoralflowerMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeCoralflowerCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::coralflower
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::coralflower::makeCoralflowerCoreOps();
+    return true;
+}
+#endif

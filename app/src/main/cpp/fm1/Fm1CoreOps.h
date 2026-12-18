@@ -25,8 +25,10 @@ namespace jujidaw::fm1 {
  */
 struct Fm1CoreOps {
     static constexpr int kMaxSubBuses = 8;
+    static constexpr const char* kPluginEntrySymbol = "fm1_core_get_ops";
 
     const char* moduleId = "fm1";
+    const char* libraryName = nullptr;
     int maxChannels = 1;
     int busCount = 1;
     double nativeSampleRate = 44100.0;
@@ -79,6 +81,8 @@ struct Fm1CoreOps {
     uint32_t (*genreCount)() = nullptr;
     const char* (*genreName)(uint32_t index) = nullptr;
 };
+
+using Fm1CoreGetOpsFn = bool (*)(Fm1CoreOps* outOps);
 
 }  // namespace jujidaw::fm1
 

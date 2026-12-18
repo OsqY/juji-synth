@@ -203,10 +203,42 @@ target_include_directories(jujisynth PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/soundtouch/include
 )
 
-target_link_libraries(jujisynth oboe soundtouch amidi felucca_44100 felucca_48000 felucca_96000 jiant_core fimba_core x0x_core hortator_core dxsloop_core amb_core fmini_core coralflower_core zp12_core tastywaves_core tessera_core)
+target_link_libraries(jujisynth oboe soundtouch amidi felucca_44100 felucca_48000 felucca_96000 dl log)
 
-target_compile_options(jujisynth PRIVATE -Wall -Wno-unused-parameter)
+target_compile_definitions(jujisynth PRIVATE JUJI_FM1_DYNAMIC_CORES=1)
+target_compile_options(jujisynth PRIVATE -O2 -g -Wall -Wno-unused-parameter)
 target_compile_features(jujisynth PRIVATE cxx_std_20)
 
 target_compile_options(soundtouch PRIVATE -Wno-unused-parameter)
 target_compile_features(soundtouch PRIVATE cxx_std_20)
+
+function(juji_add_fm1_plugin plugin_name host_cpp core_target)
+    add_library(${plugin_name} SHARED ${host_cpp})
+    target_include_directories(${plugin_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(${plugin_name} PRIVATE
+        JUJI_FM1_DYNAMIC_CORES=1
+        JUJI_FM1_BUILD_PLUGIN=1
+    )
+    target_compile_options(${plugin_name} PRIVATE
+        -O2
+        -g
+        -fvisibility=hidden
+        -Wall
+        -Wno-unused-parameter
+    )
+    target_compile_features(${plugin_name} PRIVATE cxx_std_20)
+    target_link_options(${plugin_name} PRIVATE -Wl,--exclude-libs,ALL)
+    target_link_libraries(${plugin_name} PRIVATE ${core_target} m)
+endfunction()
+
+juji_add_fm1_plugin(fm1_jiant jiant/JiantModuleHost.cpp jiant_core)
+juji_add_fm1_plugin(fm1_fimba fimba/FimbaModuleHost.cpp fimba_core)
+juji_add_fm1_plugin(fm1_x0x x0x/X0xModuleHost.cpp x0x_core)
+juji_add_fm1_plugin(fm1_hortator hortator/HortatorModuleHost.cpp hortator_core)
+juji_add_fm1_plugin(fm1_dxsloop dxsloop/DxsloopModuleHost.cpp dxsloop_core)
+juji_add_fm1_plugin(fm1_amb amb/AmbModuleHost.cpp amb_core)
+juji_add_fm1_plugin(fm1_fmini fmini/FminiModuleHost.cpp fmini_core)
+juji_add_fm1_plugin(fm1_coralflower coralflower/CoralflowerModuleHost.cpp coralflower_core)
+juji_add_fm1_plugin(fm1_zp12 zp12/Zp12ModuleHost.cpp zp12_core)
+juji_add_fm1_plugin(fm1_tastywaves tastywaves/TastywavesModuleHost.cpp tastywaves_core)
+juji_add_fm1_plugin(fm1_tessera tessera/TesseraModuleHost.cpp tessera_core)

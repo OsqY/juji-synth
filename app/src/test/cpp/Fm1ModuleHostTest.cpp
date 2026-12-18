@@ -659,6 +659,119 @@ void testStereoSeparationAndRateAdapter() {
     std::remove(wavPath.c_str());
 }
 
+void testDynamicPluginLazyLoad() {
+#ifdef JUJI_TEST_FM1_PLUGIN_PATH
+    Fm1CoreOps metaOps{};
+    metaOps.moduleId = "fimba";
+    metaOps.libraryName = JUJI_TEST_FM1_PLUGIN_PATH;
+    metaOps.maxChannels = 1;
+    metaOps.nativeSampleRate = 44100.0;
+    metaOps.encoderCount = 7;
+    metaOps.keyCount = 27;
+    metaOps.rgb565BigEndian = true;
+
+    Fm1ModuleHost host(metaOps, /*eagerBootOnInit=*/false);
+    host.init(48000.0);
+    CHECK(!host.isBooted());
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::UNINITIALIZED);
+
+    std::array<float, 4> outL{};
+    std::array<float, 4> outR{};
+    host.prepareForBlock();
+    host.processToTracksStereo(outL.data(), outR.data(), 4);
+    CHECK(outL[0] == 0.0f && outR[0] == 0.0f);
+
+    CHECK(host.ensureBooted());
+    CHECK(host.isBooted());
+    CHECK(host.attachTrack(0, 0));
+    host.setScreenActive(true);
+    host.prepareForBlock();
+    CHECK(host.lifecycleState() == Fm1ModuleHost::LifecycleState::ACTIVE);
+    for (int i = 0; i < 64; ++i) {
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    std::vector<uint32_t> pixels(Fm1ModuleHost::kScreenPixels, 0u);
+    CHECK(host.copyScreenArgb(pixels.data(), static_cast<int>(pixels.size()), 0u) > 0u);
+
+    Fm1CoreOps badOps = metaOps;
+    badOps.libraryName = "/nonexistent/libfm1_missing.so";
+    Fm1ModuleHost badHost(badOps, /*eagerBootOnInit=*/false);
+    badHost.init(48000.0);
+    CHECK(!badHost.ensureBooted());
+    CHECK(!badHost.isBooted());
+    CHECK(badHost.lifecycleState() == Fm1ModuleHost::LifecycleState::UNINITIALIZED);
+#endif
+}
+
+void testScreenCopyThrottling() {
+    gStateA = FakeCoreState{};
+    Fm1ModuleHost host(CoreA::makeOps("throttle_box", 1, true), /*eagerBootOnInit=*/false);
+    host.init(44100.0);
+    host.setScreenActive(true);
+    CHECK(host.ensureBooted());
+    CHECK(host.attachTrack(0, 0));
+
+    std::vector<uint32_t> pixels(Fm1ModuleHost::kScreenPixels, 0u);
+    const uint32_t genBoot =
+        host.copyScreenArgb(pixels.data(), static_cast<int>(pixels.size()), 0u);
+    CHECK(genBoot >= 1u);
+
+    std::array<float, 4> outL{};
+    std::array<float, 4> outR{};
+    host.prepareForBlock();
+    for (int i = 0; i < 128; ++i) {
+        gStateA.drawCount += 1u;
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    // Within kScreenPublishIntervalFrames (~1470 frames), screen copy is throttled.
+    const uint32_t genMid =
+        host.copyScreenArgb(pixels.data(), static_cast<int>(pixels.size()), genBoot);
+    CHECK(genMid == 0u || genMid == genBoot + 1u);
+
+    const uint32_t baseline = (genMid != 0u) ? genMid : genBoot;
+    for (int i = 0; i < Fm1ModuleHost::kScreenPublishIntervalFrames + 128; ++i) {
+        gStateA.drawCount += 1u;
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    const uint32_t genAfter =
+        host.copyScreenArgb(pixels.data(), static_cast<int>(pixels.size()), baseline);
+    CHECK(genAfter > baseline);
+}
+
+void testRoutingCacheInvalidation() {
+    gStateA = FakeCoreState{};
+    gStateA.signalLevel = 0.5f;
+    gStateA.playing = true;
+    Fm1ModuleHost host(CoreA::makeOps("route_cache", 1, true), /*eagerBootOnInit=*/false);
+    host.init(44100.0);
+    CHECK(host.ensureBooted());
+    CHECK(host.attachTrack(1, 0));
+
+    std::array<float, 4> outL{};
+    std::array<float, 4> outR{};
+    host.prepareForBlock();
+    for (int i = 0; i < 8; ++i) {
+        outL.fill(0.0f);
+        outR.fill(0.0f);
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    CHECK(std::fabs(outL[1]) > 0.1f);
+    CHECK(outL[2] == 0.0f);
+
+    host.detachTrack(1);
+    CHECK(host.attachTrack(2, 0));
+    outL.fill(0.0f);
+    outR.fill(0.0f);
+    host.prepareForBlock();
+    for (int i = 0; i < 8; ++i) {
+        outL.fill(0.0f);
+        outR.fill(0.0f);
+        host.processToTracksStereo(outL.data(), outR.data(), 4);
+    }
+    CHECK(outL[1] == 0.0f);
+    CHECK(std::fabs(outL[2]) > 0.1f);
+}
+
 }  // namespace
 
 int main() {
@@ -668,6 +781,9 @@ int main() {
     testOffThreadCrcAndEnvelopeRejection();
     testDualConcurrentBoxesAndIsolation();
     testStereoSeparationAndRateAdapter();
+    testDynamicPluginLazyLoad();
+    testScreenCopyThrottling();
+    testRoutingCacheInvalidation();
     std::printf("Fm1ModuleHostTest passed\n");
     return 0;
 }

@@ -46,6 +46,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -374,17 +377,27 @@ fun Fm1GrooveboxView(
     val midiHeldButtonMasks by Fm1NativeBridge.midiHeldButtonsFlow.collectAsStateWithLifecycle()
 
     val pixelBuf = remember(config.moduleId) { IntArray(Fm1NativeBridge.SCREEN_PIXELS) }
-    val oledBitmap = remember(config.moduleId) {
+    val oledBitmapA = remember(config.moduleId) {
         Bitmap.createBitmap(
             Fm1NativeBridge.SCREEN_WIDTH,
             Fm1NativeBridge.SCREEN_HEIGHT,
             Bitmap.Config.ARGB_8888,
         )
     }
-    val telemetryScratch = remember(config.moduleId) { IntArray(6) }
+    val oledBitmapB = remember(config.moduleId) {
+        Bitmap.createBitmap(
+            Fm1NativeBridge.SCREEN_WIDTH,
+            Fm1NativeBridge.SCREEN_HEIGHT,
+            Bitmap.Config.ARGB_8888,
+        )
+    }
+    val imageBitmapA = remember(oledBitmapA) { oledBitmapA.asImageBitmap() }
+    val imageBitmapB = remember(oledBitmapB) { oledBitmapB.asImageBitmap() }
+    val activeImageBitmapState = remember(config.moduleId) { mutableStateOf(imageBitmapA) }
+    val snapshotScratch = remember(config.moduleId) { IntArray(11) }
 
     val frameTickState = remember(config.moduleId) { mutableLongStateOf(0L) }
-    var telemetry by remember(config.moduleId) { mutableStateOf(Fm1Telemetry()) }
+    val telemetryState = remember(config.moduleId) { mutableStateOf(Fm1Telemetry()) }
     var clockSyncEnabled by remember(config.moduleId) {
         mutableStateOf(Fm1NativeBridge.isClockSyncEnabled(config.moduleId))
     }
@@ -620,23 +633,43 @@ fun Fm1GrooveboxView(
         var lastGen = 0L
         var lastObservedSelectedTrack = -1
         var lastObservedProgram = -2
+        var useBNext = true
         while (true) {
-            val nextGen = Fm1NativeBridge.copyScreenArgb(config.moduleId, pixelBuf, lastGen)
+            val backBitmap = if (useBNext) oledBitmapB else oledBitmapA
+            val (nextGen, snapshot) =
+                withContext(Dispatchers.Default) {
+                    val gen = Fm1NativeBridge.copyScreenArgb(config.moduleId, pixelBuf, lastGen)
+                    if (gen != 0L) {
+                        backBitmap.setPixels(
+                            pixelBuf,
+                            0,
+                            Fm1NativeBridge.SCREEN_WIDTH,
+                            0,
+                            0,
+                            Fm1NativeBridge.SCREEN_WIDTH,
+                            Fm1NativeBridge.SCREEN_HEIGHT,
+                        )
+                    }
+                    val snap =
+                        Fm1NativeBridge.pollUiSnapshot(
+                            config.moduleId,
+                            latestSafeChannel,
+                            snapshotScratch,
+                        )
+                    gen to snap
+                }
+
             if (nextGen != 0L) {
                 lastGen = nextGen
-                oledBitmap.setPixels(
-                    pixelBuf,
-                    0,
-                    Fm1NativeBridge.SCREEN_WIDTH,
-                    0,
-                    0,
-                    Fm1NativeBridge.SCREEN_WIDTH,
-                    Fm1NativeBridge.SCREEN_HEIGHT,
-                )
+                activeImageBitmapState.value = if (useBNext) imageBitmapB else imageBitmapA
+                useBNext = !useBNext
                 frameTickState.longValue++
             }
-            Fm1NativeBridge.pollTelemetry(config.moduleId, telemetryScratch)?.let { next ->
-                telemetry = next
+            snapshot?.let { snap ->
+                val next = snap.telemetry
+                if (next != telemetryState.value) {
+                    telemetryState.value = next
+                }
                 if (SynthEngine.isLoaded) {
                     if (config.supportsTrackSelect &&
                         lastObservedSelectedTrack != -1 &&
@@ -655,27 +688,30 @@ fun Fm1GrooveboxView(
                     lastObservedSelectedTrack = next.selectedTrack
 
                     if (config.supportsProgramChange) {
-                        val liveProg = Fm1NativeBridge.channelProgram(config.moduleId, latestSafeChannel)
+                        val liveProg = snap.channelProgram
                         if (lastObservedProgram != -2 && liveProg != lastObservedProgram) {
                             TrackInstrumentRegistry.notifyModuleStateChanged()
                         }
                         lastObservedProgram = liveProg
                     }
+                    if (snap.clockSyncEnabled != clockSyncEnabled) {
+                        clockSyncEnabled = snap.clockSyncEnabled
+                    }
                 }
-            }
-            if (SynthEngine.isLoaded) {
-                clockSyncEnabled = Fm1NativeBridge.isClockSyncEnabled(config.moduleId)
-            }
-            val active = Fm1NativeBridge.isResampling(config.moduleId)
-            val prog = Fm1NativeBridge.resampleProgressFrames(config.moduleId)
-            val target = Fm1NativeBridge.resampleTargetFrames(config.moduleId)
-            isResampling = active
-            resampleProgress = prog
-            resampleTarget = target
+                if (snap.isResampling != isResampling) {
+                    isResampling = snap.isResampling
+                }
+                if (snap.resampleProgressFrames != resampleProgress) {
+                    resampleProgress = snap.resampleProgressFrames
+                }
+                if (snap.resampleTargetFrames != resampleTarget) {
+                    resampleTarget = snap.resampleTargetFrames
+                }
 
-            val readyToSave = pendingDestination
-            if (!active && prog > 0 && readyToSave != null && !isSavingResample) {
-                launchFinalizeResample(readyToSave, prog)
+                val readyToSave = pendingDestination
+                if (!snap.isResampling && snap.resampleProgressFrames > 0 && readyToSave != null && !isSavingResample) {
+                    launchFinalizeResample(readyToSave, snap.resampleProgressFrames)
+                }
             }
             delay(33L)
         }
@@ -740,8 +776,8 @@ fun Fm1GrooveboxView(
                 Fm1FullscreenSurface(
                     config = config,
                     assignedChannel = safeChannel,
-                    telemetry = telemetry,
-                    bitmap = oledBitmap,
+                    telemetryState = telemetryState,
+                    bitmapState = activeImageBitmapState,
                     frameTickState = frameTickState,
                     uiHeldButtons = combinedHeldButtons,
                     midiLearnMode = effectiveLearnMode,
@@ -887,9 +923,9 @@ fun Fm1GrooveboxView(
                         } else {
                             Fm1PanelButtonGrid(
                                 config = config,
-                                ledButtons = telemetry.ledButtons,
+                                ledButtons = telemetryState.value.ledButtons,
                                 heldButtons = combinedHeldButtons,
-                                playing = telemetry.playing,
+                                playing = telemetryState.value.playing,
                                 midiLearnMode = effectiveLearnMode,
                                 armedLearnBit = armedLearnBit,
                                 buttonBadgeByBit = buttonBadgeByBit,
@@ -918,7 +954,7 @@ fun Fm1GrooveboxView(
                         ) {
                             Fm1OledDisplay(
                                 config = config,
-                                bitmap = oledBitmap,
+                                bitmapState = activeImageBitmapState,
                                 frameTickState = frameTickState,
                                 size = landscapeOledSide,
                             )
@@ -1033,7 +1069,7 @@ fun Fm1GrooveboxView(
                                     }
                                     keysExpandedLandscape = !keysExpandedLandscape
                                 },
-                                ledKeys = telemetry.ledKeys,
+                                ledKeys = telemetryState.value.ledKeys,
                                 heldKeys = uiHeldKeys,
                                 pulseScope = uiScope,
                                 onKeyPressChange = updateKeyMask,
@@ -1055,7 +1091,7 @@ fun Fm1GrooveboxView(
                             ) {
                                 Fm1OledFrame(
                                     config = config,
-                                    bitmap = oledBitmap,
+                                    bitmapState = activeImageBitmapState,
                                     frameTickState = frameTickState,
                                     oledSide = 180.dp,
                                     showPinButton = true,
@@ -1081,7 +1117,7 @@ fun Fm1GrooveboxView(
                                 backendIsChannelOccupied = { ch ->
                                     backend?.isChannelOccupied(ch, excludingTrackIndex = trackIndex) ?: false
                                 },
-                                telemetry = telemetry,
+                                telemetry = telemetryState.value,
                                 clockSyncEnabled = clockSyncEnabled,
                                 isResampling = isResampling,
                                 isSavingResample = isSavingResample,
@@ -1159,7 +1195,7 @@ fun Fm1GrooveboxView(
 
                                     Fm1OledDisplay(
                                         config = config,
-                                        bitmap = oledBitmap,
+                                        bitmapState = activeImageBitmapState,
                                         frameTickState = frameTickState,
                                         size = heroOledSide,
                                     )
@@ -1204,7 +1240,7 @@ fun Fm1GrooveboxView(
                                     }
                                     keysExpandedPortrait = !keysExpandedPortrait
                                 },
-                                ledKeys = telemetry.ledKeys,
+                                ledKeys = telemetryState.value.ledKeys,
                                 heldKeys = uiHeldKeys,
                                 pulseScope = uiScope,
                                 onKeyPressChange = updateKeyMask,
@@ -1276,7 +1312,7 @@ fun Fm1GrooveboxView(
                             app.transportController.play()
                             autoStartedTransport = true
                         }
-                    } else if (!telemetry.playing) {
+                    } else if (!telemetryState.value.playing) {
                         Fm1NativeBridge.setPlay(config.moduleId, true)
                         autoStartedBoxPlay = true
                     }
@@ -2281,8 +2317,8 @@ private fun Fm1MidiLearnBanner(
 private fun Fm1FullscreenSurface(
     config: Fm1DeviceConfig,
     assignedChannel: Int,
-    telemetry: Fm1Telemetry,
-    bitmap: Bitmap,
+    telemetryState: State<Fm1Telemetry>,
+    bitmapState: State<ImageBitmap>,
     frameTickState: LongState,
     uiHeldButtons: Int,
     midiLearnMode: Boolean,
@@ -2336,7 +2372,7 @@ private fun Fm1FullscreenSurface(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${telemetry.bpm} BPM",
+                text = "${telemetryState.value.bpm} BPM",
                 style = MonoMedium,
                 color = colors.textSecondary,
                 maxLines = 1,
@@ -2399,16 +2435,16 @@ private fun Fm1FullscreenSurface(
                 ) {
                     Fm1OledDisplay(
                         config = config,
-                        bitmap = bitmap,
+                        bitmapState = bitmapState,
                         frameTickState = frameTickState,
                         size = oledSize,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Fm1PanelButtonGrid(
                             config = config,
-                            ledButtons = telemetry.ledButtons,
+                            ledButtons = telemetryState.value.ledButtons,
                             heldButtons = uiHeldButtons,
-                            playing = telemetry.playing,
+                            playing = telemetryState.value.playing,
                             midiLearnMode = midiLearnMode,
                             armedLearnBit = armedLearnBit,
                             buttonBadgeByBit = buttonBadgeByBit,
@@ -2432,15 +2468,15 @@ private fun Fm1FullscreenSurface(
                 ) {
                     Fm1OledDisplay(
                         config = config,
-                        bitmap = bitmap,
+                        bitmapState = bitmapState,
                         frameTickState = frameTickState,
                         size = oledSize,
                     )
                     Fm1PanelButtonGrid(
                         config = config,
-                        ledButtons = telemetry.ledButtons,
+                        ledButtons = telemetryState.value.ledButtons,
                         heldButtons = uiHeldButtons,
-                        playing = telemetry.playing,
+                        playing = telemetryState.value.playing,
                         midiLearnMode = midiLearnMode,
                         armedLearnBit = armedLearnBit,
                         buttonBadgeByBit = buttonBadgeByBit,
@@ -2496,7 +2532,7 @@ internal fun Fm1BridgeActionButton(
 @Composable
 private fun Fm1OledFrame(
     config: Fm1DeviceConfig,
-    bitmap: Bitmap,
+    bitmapState: State<ImageBitmap>,
     frameTickState: LongState,
     oledSide: Dp,
     showPinButton: Boolean,
@@ -2507,7 +2543,7 @@ private fun Fm1OledFrame(
     Box(contentAlignment = Alignment.TopEnd) {
         Fm1OledDisplay(
             config = config,
-            bitmap = bitmap,
+            bitmapState = bitmapState,
             frameTickState = frameTickState,
             size = oledSide,
         )
@@ -2537,13 +2573,12 @@ private fun Fm1OledFrame(
 @Composable
 private fun Fm1OledDisplay(
     config: Fm1DeviceConfig,
-    bitmap: Bitmap,
+    bitmapState: State<ImageBitmap>,
     frameTickState: LongState,
     size: Dp,
 ) {
     val colors = SootTheme.colors
-    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-    val hasFrames = frameTickState.longValue > 0L
+    val hasFrames by remember(frameTickState) { derivedStateOf { frameTickState.longValue > 0L } }
     Box(
         modifier =
             Modifier
@@ -2560,7 +2595,7 @@ private fun Fm1OledDisplay(
                 @Suppress("UNUSED_EXPRESSION")
                 frameTickState.longValue
                 drawImage(
-                    image = imageBitmap,
+                    image = bitmapState.value,
                     dstSize =
                         IntSize(
                             this.size.width.roundToInt().coerceAtLeast(1),

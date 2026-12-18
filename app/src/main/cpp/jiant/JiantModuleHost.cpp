@@ -1,9 +1,28 @@
 #include "JiantModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "jiant_bridge.h"
+#endif
 
 namespace jujidaw::jiant {
 
 namespace {
+
+jujidaw::fm1::Fm1CoreOps makeJiantMetadataOps() {
+    jujidaw::fm1::Fm1CoreOps ops{};
+    ops.moduleId = "jiant";
+    ops.libraryName = "libfm1_jiant.so";
+    ops.maxChannels = JiantModuleHost::kMaxChannels;
+    ops.busCount = 6;
+    ops.nativeSampleRate = JiantModuleHost::kNativeSampleRate;
+    ops.encoderCount = 7;
+    ops.keyCount = 27;
+    ops.rgb565BigEndian = true;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+static_assert(static_cast<int>(JIANT_NENCODERS) == 7, "JIANT_NENCODERS mismatch");
+static_assert(static_cast<int>(JIANT_KEYS) == 27, "JIANT_KEYS mismatch");
 
 void jiantTurnEncoderAdapter(int role, int32_t steps) {
     jiant_encoder(static_cast<enum jiant_encoder>(role), steps);
@@ -14,14 +33,7 @@ int jiantEnqueueClockMidiAdapter(uint8_t status, uint8_t d1, uint8_t d2) {
 }
 
 jujidaw::fm1::Fm1CoreOps makeJiantCoreOps() {
-    jujidaw::fm1::Fm1CoreOps ops{};
-    ops.moduleId = "jiant";
-    ops.maxChannels = JiantModuleHost::kMaxChannels;
-    ops.busCount = 6;
-    ops.nativeSampleRate = JiantModuleHost::kNativeSampleRate;
-    ops.encoderCount = static_cast<int>(JIANT_NENCODERS);
-    ops.keyCount = static_cast<int>(JIANT_KEYS);
-    ops.rgb565BigEndian = true;
+    jujidaw::fm1::Fm1CoreOps ops = makeJiantMetadataOps();
 
     ops.booted = jiant_booted;
     ops.boot = jiant_boot;
@@ -67,10 +79,26 @@ jujidaw::fm1::Fm1CoreOps makeJiantCoreOps() {
     ops.genreName = jiant_genre_name;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 JiantModuleHost::JiantModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeJiantMetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeJiantCoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::jiant
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::jiant::makeJiantCoreOps();
+    return true;
+}
+#endif

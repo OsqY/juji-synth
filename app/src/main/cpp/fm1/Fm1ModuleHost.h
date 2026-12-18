@@ -40,6 +40,7 @@ public:
     static constexpr int kMaxResampleSeconds = 60;
     static constexpr size_t kStateEnvelopeSize = 20u;
     static constexpr int kStateFadeSamples = kRateBlockFrames;
+    static constexpr int kScreenPublishIntervalFrames = 735;
 
     enum class StateHandoff : int {
         IDLE = 0,
@@ -82,7 +83,7 @@ public:
     };
 
     explicit Fm1ModuleHost(Fm1CoreOps ops, bool eagerBootOnInit = false) noexcept;
-    ~Fm1ModuleHost() override = default;
+    ~Fm1ModuleHost() override;
 
     Fm1ModuleHost(const Fm1ModuleHost&) = delete;
     Fm1ModuleHost& operator=(const Fm1ModuleHost&) = delete;
@@ -189,7 +190,9 @@ private:
     };
 
     void bootCoreLocked(double hostSampleRate);
-    void publishTelemetryAndScreenLockedOnAudio() noexcept;
+    bool loadDynamicCoreLocked();
+    void refreshRoutingCacheOnAudio(int limit) noexcept;
+    void publishTelemetryAndScreenLockedOnAudio(bool allowScreenCopy = true) noexcept;
     bool servicePendingStateRequestOnAudio() noexcept;
     bool isDemandActive() const noexcept;
     bool waitStateAudioQuiescent() const noexcept;
@@ -202,9 +205,18 @@ private:
 
     Fm1CoreOps ops_;
     bool eagerBootOnInit_ = false;
+    void* dlHandle_ = nullptr;
 
     std::array<std::atomic<int>, kMaxTracks> trackChannel_{};
     std::atomic<int> attachedCount_{0};
+    std::atomic<uint32_t> routingRevision_{1};
+    uint32_t cachedRoutingRevision_ = 0;
+    int cachedRoutingTrackLimit_ = 0;
+    std::array<int, kMaxTracks> cachedTrackChannel_{};
+    int cachedPrimaryTrack_ = -1;
+    int cachedAttachedOnHost_ = 0;
+    uint32_t cachedActiveBusMask_ = 0u;
+    bool cachedHasOutOfBoundsChannel_ = false;
     std::atomic<bool> booted_{false};
     std::atomic<int> lifecycleState_{static_cast<int>(LifecycleState::UNINITIALIZED)};
     std::atomic<bool> uiFocused_{false};
@@ -234,6 +246,7 @@ private:
     std::atomic<int> screenReadSlot_{0};
     std::unique_ptr<uint16_t[]> screenBuffers_;
     uint32_t lastScreenDraws_ = 0;
+    int screenCooldownFrames_ = 0;
 
     std::atomic<uint32_t> ledButtons_{0};
     std::atomic<uint32_t> ledKeys_{0};

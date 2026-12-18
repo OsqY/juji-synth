@@ -22,6 +22,16 @@ data class Fm1Telemetry(
     val selectedTrack: Int = 0,
 )
 
+/** Coalesced UI snapshot polled in a single JNI round-trip for [Fm1GrooveboxView]. */
+data class Fm1UiSnapshot(
+    val telemetry: Fm1Telemetry = Fm1Telemetry(),
+    val channelProgram: Int = -1,
+    val clockSyncEnabled: Boolean = false,
+    val isResampling: Boolean = false,
+    val resampleProgressFrames: Int = 0,
+    val resampleTargetFrames: Int = 0,
+)
+
 /**
  * Parameterized JNI bridge to C++ `Fm1ModuleHost` instances keyed by `moduleId`.
  *
@@ -390,6 +400,32 @@ object Fm1NativeBridge {
         )
     }
 
+    fun pollUiSnapshot(
+        moduleId: String,
+        channel: Int,
+        scratchElevenInts: IntArray = IntArray(11),
+    ): Fm1UiSnapshot? {
+        if (!ready || moduleId.isBlank() || scratchElevenInts.size < 11) return null
+        val ok = runCatching { nativePollUiSnapshot(moduleId, channel, scratchElevenInts) }.getOrDefault(false)
+        if (!ok) return null
+        return Fm1UiSnapshot(
+            telemetry =
+                Fm1Telemetry(
+                    ledButtons = scratchElevenInts[0],
+                    ledKeys = scratchElevenInts[1],
+                    playing = scratchElevenInts[2] != 0,
+                    bpm = scratchElevenInts[3],
+                    voicesSounding = scratchElevenInts[4],
+                    selectedTrack = scratchElevenInts[5],
+                ),
+            channelProgram = scratchElevenInts[6],
+            clockSyncEnabled = scratchElevenInts[7] != 0,
+            isResampling = scratchElevenInts[8] != 0,
+            resampleProgressFrames = scratchElevenInts[9],
+            resampleTargetFrames = scratchElevenInts[10],
+        )
+    }
+
     fun saveBinaryState(moduleId: String): ByteArray? =
         if (!ready || moduleId.isBlank()) null else runCatching { nativeSaveBinaryState(moduleId) }.getOrNull()
 
@@ -459,6 +495,7 @@ object Fm1NativeBridge {
     @JvmStatic private external fun nativeSetUiFocused(moduleId: String, focused: Boolean)
     @JvmStatic private external fun nativeCopyScreenArgb(moduleId: String, outPixels: IntArray, lastGeneration: Long): Long
     @JvmStatic private external fun nativeGetTelemetry(moduleId: String, outInts: IntArray): Boolean
+    @JvmStatic private external fun nativePollUiSnapshot(moduleId: String, channel: Int, outInts: IntArray): Boolean
     @JvmStatic private external fun nativeSaveBinaryState(moduleId: String): ByteArray?
     @JvmStatic private external fun nativeLoadBinaryState(moduleId: String, data: ByteArray): Boolean
     @JvmStatic private external fun nativeStartResample(moduleId: String, targetFrames: Int): Boolean

@@ -1,13 +1,16 @@
 #include "Zp12ModuleHost.h"
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
 #include "zp12_bridge.h"
+#endif
 
 namespace jujidaw::zp12 {
 
 namespace {
 
-jujidaw::fm1::Fm1CoreOps makeZp12CoreOps() {
+jujidaw::fm1::Fm1CoreOps makeZp12MetadataOps() {
     jujidaw::fm1::Fm1CoreOps ops{};
     ops.moduleId = Zp12ModuleHost::kModuleId;
+    ops.libraryName = "libfm1_zp12.so";
     ops.maxChannels = Zp12ModuleHost::kMaxChannels;
     ops.busCount = 8;
     ops.nativeSampleRate = Zp12ModuleHost::kNativeSampleRate;
@@ -15,6 +18,12 @@ jujidaw::fm1::Fm1CoreOps makeZp12CoreOps() {
     ops.keyCount = 27;
     // zp12's simulated LCD stores the final RGB565 value (no byte swap).
     ops.rgb565BigEndian = false;
+    return ops;
+}
+
+#if !defined(JUJI_FM1_DYNAMIC_CORES) || defined(JUJI_FM1_BUILD_PLUGIN)
+jujidaw::fm1::Fm1CoreOps makeZp12CoreOps() {
+    jujidaw::fm1::Fm1CoreOps ops = makeZp12MetadataOps();
 
     ops.booted = zp12_juji_booted;
     ops.boot = zp12_juji_boot;
@@ -52,10 +61,26 @@ jujidaw::fm1::Fm1CoreOps makeZp12CoreOps() {
     ops.presetInfo = zp12_juji_preset_info;
     return ops;
 }
+#endif
 
 }  // namespace
 
+#if !defined(JUJI_FM1_BUILD_PLUGIN)
 Zp12ModuleHost::Zp12ModuleHost() noexcept
+#if defined(JUJI_FM1_DYNAMIC_CORES)
+    : jujidaw::fm1::Fm1ModuleHost(makeZp12MetadataOps(), /*eagerBootOnInit=*/false) {}
+#else
     : jujidaw::fm1::Fm1ModuleHost(makeZp12CoreOps(), /*eagerBootOnInit=*/false) {}
+#endif
+#endif
 
 }  // namespace jujidaw::zp12
+
+#if defined(JUJI_FM1_BUILD_PLUGIN)
+extern "C" __attribute__((visibility("default")))
+bool fm1_core_get_ops(jujidaw::fm1::Fm1CoreOps* outOps) {
+    if (outOps == nullptr) return false;
+    *outOps = jujidaw::zp12::makeZp12CoreOps();
+    return true;
+}
+#endif

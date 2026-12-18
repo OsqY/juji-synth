@@ -359,6 +359,34 @@ Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeGetTelemetry(
     return JNI_TRUE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativePollUiSnapshot(
+    JNIEnv* env, jclass /*clazz*/, jstring moduleId, jint channel, jintArray outInts) {
+    auto* h = findHost(env, moduleId);
+    if (h == nullptr || outInts == nullptr) {
+        return JNI_FALSE;
+    }
+    const jsize len = env->GetArrayLength(outInts);
+    if (len < 11) {
+        return JNI_FALSE;
+    }
+    const jint vals[11] = {
+        static_cast<jint>(h->ledButtons()),
+        static_cast<jint>(h->ledKeys()),
+        static_cast<jint>(h->isPlaying() ? 1 : 0),
+        static_cast<jint>(h->bpm()),
+        static_cast<jint>(h->voicesSounding()),
+        static_cast<jint>(h->selectedTrack()),
+        static_cast<jint>(h->channelProgram(static_cast<int>(channel))),
+        static_cast<jint>(h->isClockSyncEnabled() ? 1 : 0),
+        static_cast<jint>(h->isResampling() ? 1 : 0),
+        static_cast<jint>(h->resampleProgressFrames()),
+        static_cast<jint>(h->resampleTargetFrames()),
+    };
+    env->SetIntArrayRegion(outInts, 0, 11, vals);
+    return JNI_TRUE;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeSaveBinaryState(
     JNIEnv* env, jclass /*clazz*/, jstring moduleId) {
