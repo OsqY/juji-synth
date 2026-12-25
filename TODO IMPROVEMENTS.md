@@ -13,15 +13,6 @@
 - **Risk:** Adds CI runtime (~1–2 min) and modifies workflow configuration.
 - **Effort:** Low
 
-### Clean up always-true `Condition is always 'true'` warnings in `SynthScreen.kt`
-- **Category:** Refactor
-- **Flagged by:** Dev Sr
-- **What:** Inspect and simplify the two redundant null/boolean checks reported by `compileDebugKotlin` in `SynthScreen.kt`.
-- **Where:** `app/src/main/java/com/jujidaw/ui/synth/SynthScreen.kt:165, 637`
-- **Why:** Keeps compiler output clean and avoids misleading control flow that looks nullable when it is not.
-- **Risk:** Low, but touches the main `SynthScreen` composition path so requires visual/state review.
-- **Effort:** Low
-
 ### Extract pure WAV header/downmix helpers from `ScrewWavPicker.kt` for unit tests
 - **Category:** Test / Refactor
 - **Flagged by:** Arquiteto de Software, QA

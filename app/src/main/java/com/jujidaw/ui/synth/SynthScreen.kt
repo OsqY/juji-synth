@@ -162,7 +162,7 @@ fun SynthScreen(
     val showingFm1Groovebox = isFm1Module && jiantSurfaceMode == JiantSurfaceMode.GROOVEBOX
     val resolveFm1PreviewChannel: () -> Int? = {
         val cfg = activeFm1Config
-        if (showingFm1Groovebox && cfg != null && cfg.supportsTrackSelect) {
+        if (cfg != null && jiantSurfaceMode == JiantSurfaceMode.GROOVEBOX && cfg.supportsTrackSelect) {
             Fm1NativeBridge.selectedTrack(cfg.moduleId).takeIf { it in 0 until cfg.channelCount }
         } else {
             null
@@ -634,7 +634,7 @@ fun SynthScreen(
                         miniKeysExpanded = false
                     }
                 }
-                if (isFm1Module && activeFm1Config != null) {
+                if (activeFm1Config != null) {
                     val loadScrewWav =
                         if (activeFm1Config.moduleId == "screw") {
                             com.jujidaw.ui.fm1.rememberScrewWavLoader(slot = 0)

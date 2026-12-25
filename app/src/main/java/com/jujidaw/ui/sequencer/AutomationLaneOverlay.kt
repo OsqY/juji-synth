@@ -4,34 +4,109 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jujidaw.project.AutomationPoint
 import com.jujidaw.ui.theme.BgGunmetal
 import com.jujidaw.ui.theme.BgPanel
 import com.jujidaw.ui.theme.KnobAmber
-import com.jujidaw.ui.theme.TextMuted
 import com.jujidaw.ui.theme.TextSecondary
+import kotlin.math.abs
 
 /** Height of one automated lane for a single parameter. */
 private const val LANE_HEIGHT_DP = 48
 
+internal fun automationPointFromTouch(
+    touchX: Float,
+    touchY: Float,
+    widthPx: Float,
+    heightPx: Float,
+    numSteps: Int,
+): AutomationPoint? {
+    if (numSteps <= 0 || !widthPx.isFinite() || widthPx <= 0f || !heightPx.isFinite() || heightPx <= 0f) {
+        return null
+    }
+    val stepWidth = widthPx / numSteps
+    val col = (touchX / stepWidth).toInt().coerceIn(0, numSteps - 1)
+    val value = ((heightPx - touchY) / heightPx).coerceIn(0f, 1f)
+    return AutomationPoint(position = col.toLong(), value = value)
+}
+
+internal fun findNearestAutomationPointIndex(
+    points: List<AutomationPoint>,
+    touchX: Float,
+    touchY: Float,
+    widthPx: Float,
+    heightPx: Float,
+    numSteps: Int,
+    hitRadiusPx: Float,
+): Int {
+    if (
+        points.isEmpty() ||
+        numSteps <= 0 ||
+        !widthPx.isFinite() || widthPx <= 0f ||
+        !heightPx.isFinite() || heightPx <= 0f ||
+        !hitRadiusPx.isFinite() || hitRadiusPx <= 0f
+    ) {
+        return -1
+    }
+    var bestIdx = -1
+    var bestDistSq = Float.POSITIVE_INFINITY
+    for (i in points.indices) {
+        val p = points[i]
+        val px = (p.position.toFloat() / numSteps) * widthPx
+        val py = (1f - p.value) * heightPx
+        val dx = touchX - px
+        val dy = touchY - py
+        if (abs(dx) <= hitRadiusPx && abs(dy) <= hitRadiusPx) {
+            val distSq = dx * dx + dy * dy
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq
+                bestIdx = i
+            }
+        }
+    }
+    return bestIdx
+}
+
+internal fun upsertSortedAutomationPoint(
+    points: List<AutomationPoint>,
+    newPoint: AutomationPoint,
+): List<AutomationPoint> {
+    val updated = points.filterNot { it.position == newPoint.position }.toMutableList()
+    updated.add(newPoint)
+    updated.sortBy { it.position }
+    return updated
+}
+
 /**
  * An automation lane overlay showing points and connecting lines for a set
  * of AutomationPoints. Supports:
- * - Tap on empty space → create point at tapped position and value
- * - Long-press existing point → delete it
- * - Drag existing point → move it
+ * - Tap on empty space → create/replace point at tapped position and value
+ * - Tap or long-press existing point → delete it
+ * - Drag existing point → move it (emits once on release, restores on cancel)
  */
 @Composable
 fun AutomationLaneOverlay(
@@ -41,19 +116,26 @@ fun AutomationLaneOverlay(
     numSteps: Int = 64,
     modifier: Modifier = Modifier
 ) {
-    val scrollState = rememberScrollState()
     val pointRadius = 6.dp
     val lineColor = KnobAmber.copy(alpha = 0.7f)
     val pointColor = KnobAmber
     val gridColor = BgPanel.copy(alpha = 0.4f)
     val bgColor = BgGunmetal
 
+    val latestOnPointsChange by rememberUpdatedState(onPointsChange)
+    val latestPoints by rememberUpdatedState(points)
+
     // Working copy for gesture edit
     val currentPoints = remember { mutableStateListOf<AutomationPoint>() }
+    var draggedIndex by remember { mutableIntStateOf(-1) }
     LaunchedEffect(points) {
-        currentPoints.clear()
-        currentPoints.addAll(points)
+        if (draggedIndex < 0) {
+            currentPoints.clear()
+            currentPoints.addAll(points)
+        }
     }
+
+    val laneDescription = if (label.isNotBlank()) "$label automation lane" else "Automation lane"
 
     Column(modifier = modifier.fillMaxWidth().height((LANE_HEIGHT_DP + 8).dp)) {
         // Lane header
@@ -80,95 +162,104 @@ fun AutomationLaneOverlay(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .semantics { contentDescription = laneDescription }
+                    .pointerInput(numSteps) {
                         detectTapGestures(
                             onTap = { offset ->
-                                val stepWidth = size.width.toFloat() / numSteps
-                                val col = (offset.x / stepWidth).toInt()
-                                    .coerceIn(0, numSteps - 1)
-                                val value =
-                                    (LANE_HEIGHT_DP.dp.toPx() - offset.y) / LANE_HEIGHT_DP.dp
-                                        .toPx()
-                                val clampedValue = value.coerceIn(0f, 1f)
-
-                                val clickedPoint = currentPoints.find { p ->
-                                    val px = (p.position.toFloat() / numSteps) * size.width
-                                    val py =
-                                        (1f - p.value) * LANE_HEIGHT_DP.dp.toPx()
-                                    kotlin.math.abs(offset.x - px) < 12.dp.toPx() &&
-                                        kotlin.math.abs(offset.y - py) < 12.dp.toPx()
-                                }
-
-                                if (clickedPoint != null) {
-                                    // Delete on tap on existing point
-                                    currentPoints.remove(clickedPoint)
-                                    onPointsChange(currentPoints.toList())
-                                } else {
-                                    // Add new point
-                                    val newPoint = AutomationPoint(
-                                        position = col.toLong(),
-                                        value = clampedValue
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                val hitIdx =
+                                    findNearestAutomationPointIndex(
+                                        points = currentPoints,
+                                        touchX = offset.x,
+                                        touchY = offset.y,
+                                        widthPx = w,
+                                        heightPx = h,
+                                        numSteps = numSteps,
+                                        hitRadiusPx = 12.dp.toPx(),
                                     )
-                                    val existingIdx = currentPoints.indexOfFirst {
-                                        it.position.toFloat() / numSteps * size.width >= offset.x &&
-                                            (it.position.toFloat() / numSteps * size.width) > offset.x - stepWidth
-                                    }
-                                    val insertionIdx = currentPoints.indexOfFirst { p ->
-                                        p.position > newPoint.position
-                                    }.let { if (it < 0) currentPoints.size else it }
-                                    currentPoints.add(insertionIdx, newPoint)
-                                    onPointsChange(currentPoints.toList())
+                                if (hitIdx >= 0) {
+                                    currentPoints.removeAt(hitIdx)
+                                    latestOnPointsChange(currentPoints.toList())
+                                } else {
+                                    val newPoint =
+                                        automationPointFromTouch(
+                                            touchX = offset.x,
+                                            touchY = offset.y,
+                                            widthPx = w,
+                                            heightPx = h,
+                                            numSteps = numSteps,
+                                        ) ?: return@detectTapGestures
+                                    val sorted = upsertSortedAutomationPoint(currentPoints, newPoint)
+                                    currentPoints.clear()
+                                    currentPoints.addAll(sorted)
+                                    latestOnPointsChange(sorted)
                                 }
                             },
                             onLongPress = { offset ->
-                                // Delete on long-press
-                                val removed = currentPoints.firstOrNull { p ->
-                                    val px = (p.position.toFloat() / numSteps) * size.width
-                                    val py =
-                                        (1f - p.value) * LANE_HEIGHT_DP.dp.toPx()
-                                    kotlin.math.abs(offset.x - px) < 12.dp.toPx() &&
-                                        kotlin.math.abs(offset.y - py) < 12.dp.toPx()
+                                val hitIdx =
+                                    findNearestAutomationPointIndex(
+                                        points = currentPoints,
+                                        touchX = offset.x,
+                                        touchY = offset.y,
+                                        widthPx = size.width.toFloat(),
+                                        heightPx = size.height.toFloat(),
+                                        numSteps = numSteps,
+                                        hitRadiusPx = 12.dp.toPx(),
+                                    )
+                                if (hitIdx >= 0) {
+                                    currentPoints.removeAt(hitIdx)
+                                    latestOnPointsChange(currentPoints.toList())
                                 }
-                                if (removed != null) {
-                                    currentPoints.remove(removed)
-                                    onPointsChange(currentPoints.toList())
-                                }
-                            }
+                            },
                         )
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(numSteps) {
                         detectDragGestures(
+                            onDragStart = { offset ->
+                                draggedIndex =
+                                    findNearestAutomationPointIndex(
+                                        points = currentPoints,
+                                        touchX = offset.x,
+                                        touchY = offset.y,
+                                        widthPx = size.width.toFloat(),
+                                        heightPx = size.height.toFloat(),
+                                        numSteps = numSteps,
+                                        hitRadiusPx = 20.dp.toPx(),
+                                    )
+                            },
                             onDrag = { change, _ ->
-                                val draggedPoint = currentPoints.firstOrNull { p ->
-                                    val px = (p.position.toFloat() / numSteps) * size.width
-                                    val py =
-                                        (1f - p.value) * LANE_HEIGHT_DP.dp.toPx()
-                                    kotlin.math.abs(change.position.x - px) < 20.dp.toPx() &&
-                                        kotlin.math.abs(change.position.y - py) < 20.dp.toPx()
+                                val idx = draggedIndex
+                                if (idx !in currentPoints.indices) return@detectDragGestures
+                                change.consume()
+                                val moved =
+                                    automationPointFromTouch(
+                                        touchX = change.position.x,
+                                        touchY = change.position.y,
+                                        widthPx = size.width.toFloat(),
+                                        heightPx = size.height.toFloat(),
+                                        numSteps = numSteps,
+                                    ) ?: return@detectDragGestures
+                                currentPoints[idx] = moved
+                            },
+                            onDragEnd = {
+                                val idx = draggedIndex
+                                draggedIndex = -1
+                                if (idx in currentPoints.indices) {
+                                    val sorted = currentPoints.sortedBy { it.position }
+                                    currentPoints.clear()
+                                    currentPoints.addAll(sorted)
+                                    latestOnPointsChange(sorted)
                                 }
-                                if (draggedPoint != null) {
-                                    val stepWidth =
-                                        size.width.toFloat() / numSteps
-                                    val newCol =
-                                        (change.position.x / stepWidth).toInt()
-                                            .coerceIn(0, numSteps - 1)
-                                    val newValue =
-                                        (LANE_HEIGHT_DP.dp.toPx() - change.position.y) / LANE_HEIGHT_DP
-                                            .dp.toPx()
-                                    val idx = currentPoints.indexOf(draggedPoint)
-                                    if (idx >= 0) {
-                                        currentPoints[idx] = currentPoints[idx].copy(
-                                            position = newCol.toLong(),
-                                            value = newValue.coerceIn(0f, 1f)
-                                        )
-                                        onPointsChange(currentPoints.toList())
-                                    }
-                                }
-                            }
+                            },
+                            onDragCancel = {
+                                draggedIndex = -1
+                                currentPoints.clear()
+                                currentPoints.addAll(latestPoints)
+                            },
                         )
                     }
             ) {
-                val stepWidth = size.width / numSteps
                 val laneHeight = size.height
 
                 // Horizontal guide lines at 0%, 25%, 50%, 75%, 100%
