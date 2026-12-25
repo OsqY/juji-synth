@@ -92,14 +92,10 @@ object AudioEngineManager {
         when (type) {
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_HEARING_AID,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_BLE_SPEAKER,
             -> true
-            else ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                        type == AudioDeviceInfo.TYPE_BLE_SPEAKER
-                } else {
-                    false
-                }
+            else -> false
         }
 
     private fun isWiredOrUsbType(type: Int): Boolean =

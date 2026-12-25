@@ -96,4 +96,20 @@ class Fm1PadGridAndPickerTest {
             filterFm1Modules(list, Fm1PickerFilter.AMBIENT, bound, playing).map { it.second.moduleId }.toSet(),
         )
     }
+
+    @Test
+    fun `filterFm1Modules ACTIVE returns empty when nothing is bound or playing`() {
+        val list = listOf("j" to JIANT_FM1_CONFIG, "z" to ZP12_FM1_CONFIG)
+        assertTrue(filterFm1Modules(list, Fm1PickerFilter.ACTIVE, emptySet(), emptyMap()).isEmpty())
+    }
+
+    @Test
+    fun `chromatic MPC grid note labels span F3 to G5 boundaries`() {
+        val bankA = buildFm1MpcPadRows(useWhiteKeys = false, bankIndex = 0)
+        val bankB = buildFm1MpcPadRows(useWhiteKeys = false, bankIndex = 1)
+        assertEquals("F3", bankA[3][0].sublabel)
+        assertEquals("G#4", bankA[0][3].sublabel)
+        assertEquals("E4", bankB[3][0].sublabel)
+        assertEquals("G5", bankB[0][3].sublabel)
+    }
 }

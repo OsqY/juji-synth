@@ -70,7 +70,19 @@ import com.jujidaw.ui.theme.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+internal fun computeDraggedAutomationValue(
+    currentValue: Float,
+    laneHeightPx: Float,
+    dragDeltaY: Float,
+): Float {
+    if (!laneHeightPx.isFinite() || laneHeightPx <= 0f) return currentValue.coerceIn(0f, 1f)
+    val startYPx = (1f - currentValue.coerceIn(0f, 1f)) * laneHeightPx
+    val newYPx = (startYPx + dragDeltaY).coerceIn(0f, laneHeightPx)
+    return (1f - (newYPx / laneHeightPx)).coerceIn(0f, 1f)
+}
 
 internal val TimelineScrollPxSemanticsKey = SemanticsPropertyKey<Float>("TimelineScrollPx")
 
@@ -184,7 +196,7 @@ fun TimelineScreen(
     val scrubPx = with(density) { scrubHeight.toPx() }
     val timelineContentHeight = rulerHeight + scrubHeight + 56.dp * 16
 
-    var scrollX by remember { mutableStateOf(0f) }
+    var scrollX by remember { mutableFloatStateOf(0f) }
     var measuredViewportWidthPx by remember { mutableFloatStateOf(0f) }
     val viewportWidthPx = measuredViewportWidthPx.coerceAtLeast(1f)
     val timelineTransform = remember(viewportWidthPx, scrollX, zoom, density.density) {
@@ -2010,23 +2022,29 @@ private fun AutomationLane(
             )
 
             // Draggable point overlays
+            val halfTargetPx = with(density) { 12.dp.toPx() }
             for (p in points) {
-                val xDp = with(density) { transform.tickToViewportPx(p.point.tick).toDp() } - 12.dp
-                val yDp = with(density) { ((1f - p.point.value) * hPx).toDp() } - 12.dp
-                var dragOffset by remember { mutableStateOf(Offset.Zero) }
+                val baseXPx = transform.tickToViewportPx(p.point.tick) - halfTargetPx
+                val baseYPx = (1f - p.point.value) * hPx - halfTargetPx
+                var dragOffset by remember(p.id) { mutableStateOf(Offset.Zero) }
 
                 Box(
                     modifier =
                         Modifier
-                            .offset(
-                                x = xDp + with(density) { dragOffset.x.toDp() },
-                                y = yDp + with(density) { dragOffset.y.toDp() },
-                            ).size(24.dp)
-                            .pointerInput(p.id) {
+                            .offset {
+                                IntOffset(
+                                    x = (baseXPx + dragOffset.x).roundToInt(),
+                                    y = (baseYPx + dragOffset.y).roundToInt(),
+                                )
+                            }.size(24.dp)
+                            .pointerInput(p.id, transform, hPx, p.point) {
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         dragOffset += dragAmount
+                                    },
+                                    onDragCancel = {
+                                        dragOffset = Offset.Zero
                                     },
                                     onDragEnd = {
                                         val newTick =
@@ -2034,9 +2052,11 @@ private fun AutomationLane(
                                                 transform.tickToViewportPx(p.point.tick) + dragOffset.x,
                                             )
                                         val newValue =
-                                            1f -
-                                                ((p.point.value * hPx + dragOffset.y) / hPx)
-                                                    .coerceIn(0f, 1f)
+                                            computeDraggedAutomationValue(
+                                                currentValue = p.point.value,
+                                                laneHeightPx = hPx,
+                                                dragDeltaY = dragOffset.y,
+                                            )
                                         onMovePoint(p.id, newTick, newValue)
                                         dragOffset = Offset.Zero
                                     },

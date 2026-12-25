@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -314,6 +315,7 @@ fun BoxesScreen(
                                 .background(colors.soot2)
                                 .border(BorderHairline, colors.hairline, BoxPillShape)
                                 .clickable(role = Role.Button) { stepModule(-1) }
+                                .semantics { contentDescription = "Previous FM-1 box" }
                                 .padding(horizontal = 4.dp)
                                 .testTag("boxes-prev-module"),
                         contentAlignment = Alignment.Center,
@@ -331,6 +333,7 @@ fun BoxesScreen(
                                 .background(colors.soot2)
                                 .border(BorderHairline, colors.hairline, BoxPillShape)
                                 .clickable(role = Role.Button) { stepModule(1) }
+                                .semantics { contentDescription = "Next FM-1 box" }
                                 .padding(horizontal = 4.dp)
                                 .testTag("boxes-next-module"),
                         contentAlignment = Alignment.Center,
@@ -914,11 +917,12 @@ private fun Fm1FirmwarePickerDialog(
                 Box(
                     modifier =
                         Modifier
-                            .defaultMinSize(minHeight = 36.dp)
+                            .defaultMinSize(minHeight = TouchTargetMin)
                             .clip(BoxPillShape)
                             .background(colors.soot2)
                             .border(BorderHairline, colors.hairline, BoxPillShape)
                             .clickable(role = Role.Button, onClick = onDismiss)
+                            .semantics { contentDescription = "Close firmware rack picker" }
                             .padding(horizontal = Spacing.sm)
                             .testTag("boxes-picker-close"),
                     contentAlignment = Alignment.Center,

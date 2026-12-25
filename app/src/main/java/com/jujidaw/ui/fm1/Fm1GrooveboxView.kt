@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -3182,6 +3183,7 @@ private fun Fm1MiniKeyboard(
                         .background(colors.soot2)
                         .border(BorderHairline, colors.hairline, ControlShape)
                         .clickable(role = Role.Button, onClick = onToggleExpanded)
+                        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                         .padding(horizontal = Spacing.sm)
                         .testTag("$p-keys-toggle"),
                 contentAlignment = Alignment.Center,

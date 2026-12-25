@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -175,7 +176,7 @@ internal fun ShapePreviewToolbarControls(
     val latestOnNoteOff by rememberUpdatedState(onNoteOff)
     var isHoldingChord by remember { mutableStateOf(false) }
     var quickTapJob by remember { mutableStateOf<Job?>(null) }
-    var quickTapGeneration by remember { mutableStateOf(0L) }
+    var quickTapGeneration by remember { mutableLongStateOf(0L) }
     var quickTapNoteActive by remember { mutableStateOf(false) }
 
     fun stopQuickTapSynchronously() {
