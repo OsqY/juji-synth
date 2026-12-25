@@ -41,12 +41,15 @@ public:
     static constexpr size_t kStateEnvelopeSize = 20u;
     static constexpr int kStateFadeSamples = kRateBlockFrames;
     static constexpr int kScreenPublishIntervalFrames = 735;
+    static constexpr int kMaxUserSampleSlots = 2;
+    static constexpr size_t kMaxUserSampleFrames = 10584000u;
 
     enum class StateHandoff : int {
         IDLE = 0,
         SAVE_REQUESTED = 1,
         SAVE_READY = 2,
         LOAD_READY = 3,
+        SAMPLE_LOAD_READY = 4,
     };
 
     enum class LifecycleState : int {
@@ -159,6 +162,13 @@ public:
     // ---- Producer thread API: Binary state save/load ----
     bool saveBinaryState(std::vector<uint8_t>& out, bool allowDirectFallback = false);
     bool loadBinaryState(const uint8_t* data, size_t len, bool allowDirectFallback = false);
+    bool loadUserSample(
+        int slot,
+        const int16_t* pcm,
+        size_t frames,
+        int sampleRate,
+        const char* name,
+        bool allowDirectFallback = false);
     StateHandoff stateHandoff() const noexcept {
         return static_cast<StateHandoff>(stateHandoff_.load(std::memory_order_acquire));
     }
@@ -270,6 +280,11 @@ private:
     // Audio-thread binary state save/load handshake (pre-allocated in bootCoreLocked)
     mutable std::mutex stateOpMutex_;
     std::vector<uint8_t> stateBuf_;
+    std::array<std::vector<int16_t>, kMaxUserSampleSlots> activeUserSamplePcm_;
+    std::vector<int16_t> pendingSamplePcm_;
+    int pendingSampleSlot_ = 0;
+    int pendingSampleRate_ = 44100;
+    std::array<char, 32> pendingSampleName_{};
     std::atomic<int> stateHandoff_{static_cast<int>(StateHandoff::IDLE)};
     std::atomic<bool> stateAudioInFlight_{false};
     std::atomic<size_t> stateLen_{0};

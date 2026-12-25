@@ -356,6 +356,35 @@ bool Fm1ModuleHost::servicePendingStateRequestOnAudio() noexcept {
         stateAudioInFlight_.store(false, std::memory_order_seq_cst);
         return rc == 0;
     }
+    if (handoff == static_cast<int>(StateHandoff::SAMPLE_LOAD_READY)) {
+        const bool hasAttached = attachedCount_.load(std::memory_order_acquire) > 0;
+        if (hasAttached && loadFadePhase_ == LoadFadePhase::None) {
+            loadFadePhase_ = LoadFadePhase::FadeOut;
+            stateAudioInFlight_.store(false, std::memory_order_seq_cst);
+            return false;
+        }
+        if (hasAttached && loadFadePhase_ == LoadFadePhase::FadeOut) {
+            stateAudioInFlight_.store(false, std::memory_order_seq_cst);
+            return false;
+        }
+        int rc = -1;
+        if (ops_.commitUserSample != nullptr) {
+            rc = ops_.commitUserSample();
+        } else if (ops_.loadUserSample != nullptr && !pendingSamplePcm_.empty()) {
+            rc = ops_.loadUserSample(
+                static_cast<uint32_t>(std::max(0, pendingSampleSlot_)),
+                pendingSamplePcm_.data(),
+                static_cast<uint32_t>(pendingSamplePcm_.size()),
+                static_cast<uint32_t>(std::max(8000, pendingSampleRate_)),
+                pendingSampleName_.data());
+        }
+        stateResult_.store(rc, std::memory_order_release);
+        stateHandoff_.store(static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
+        loadFadeGain_ = 0.0f;
+        loadFadePhase_ = LoadFadePhase::FadeIn;
+        stateAudioInFlight_.store(false, std::memory_order_seq_cst);
+        return rc == 0;
+    }
     if (loadFadePhase_ == LoadFadePhase::FadeOut ||
         loadFadePhase_ == LoadFadePhase::MutedApplyPending) {
         loadFadePhase_ = LoadFadePhase::FadeIn;
@@ -1370,6 +1399,119 @@ bool Fm1ModuleHost::loadBinaryState(
     }
 
     return stateResult_.load(std::memory_order_acquire) == 0;
+}
+
+bool Fm1ModuleHost::loadUserSample(
+    int slot,
+    const int16_t* pcm,
+    size_t frames,
+    int sampleRate,
+    const char* name,
+    bool allowDirectFallback) {
+    if (pcm == nullptr || frames == 0u || frames > kMaxUserSampleFrames ||
+        slot < 0 || slot >= kMaxUserSampleSlots || sampleRate <= 0 || !ensureBooted()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(stateOpMutex_);
+    const bool useTwoPhase = (ops_.prepareUserSample != nullptr && ops_.commitUserSample != nullptr);
+    if (!useTwoPhase && ops_.loadUserSample == nullptr) {
+        return false;
+    }
+
+    pendingSampleSlot_ = slot;
+    pendingSampleName_.fill('\0');
+    if (name != nullptr) {
+        size_t i = 0u;
+        while (i + 1u < pendingSampleName_.size() && name[i] != '\0') {
+            pendingSampleName_[i] = name[i];
+            ++i;
+        }
+    }
+
+    const int safeSr = std::clamp(sampleRate, 8000, 192000);
+    if (useTwoPhase && safeSr != 22050) {
+        constexpr int kTargetSr = 22050;
+        const double ratio = static_cast<double>(safeSr) / static_cast<double>(kTargetSr);
+        const size_t outFrames = std::min(
+            kMaxUserSampleFrames,
+            std::max<size_t>(1u, static_cast<size_t>(static_cast<double>(frames) / ratio)));
+        pendingSamplePcm_.resize(outFrames);
+        for (size_t i = 0u; i < outFrames; ++i) {
+            const double srcPos = static_cast<double>(i) * ratio;
+            const size_t i0 = std::min(static_cast<size_t>(srcPos), frames - 1u);
+            const size_t i1 = std::min(i0 + 1u, frames - 1u);
+            const float frac = static_cast<float>(srcPos - static_cast<double>(i0));
+            const float s0 = static_cast<float>(pcm[i0]);
+            const float s1 = static_cast<float>(pcm[i1]);
+            pendingSamplePcm_[i] = static_cast<int16_t>(
+                std::clamp(s0 + (s1 - s0) * frac, -32768.0f, 32767.0f));
+        }
+        pendingSampleRate_ = kTargetSr;
+    } else {
+        pendingSamplePcm_.assign(pcm, pcm + frames);
+        pendingSampleRate_ = safeSr;
+    }
+
+    if (useTwoPhase) {
+        const int prepRc = ops_.prepareUserSample(
+            static_cast<uint32_t>(pendingSampleSlot_),
+            pendingSamplePcm_.data(),
+            static_cast<uint32_t>(pendingSamplePcm_.size()),
+            static_cast<uint32_t>(pendingSampleRate_),
+            pendingSampleName_.data());
+        if (prepRc != 0) {
+            std::vector<int16_t>().swap(pendingSamplePcm_);
+            return false;
+        }
+    }
+
+    if (allowDirectFallback) {
+        const int rc = useTwoPhase
+            ? ops_.commitUserSample()
+            : ops_.loadUserSample(
+                static_cast<uint32_t>(pendingSampleSlot_),
+                pendingSamplePcm_.data(),
+                static_cast<uint32_t>(pendingSamplePcm_.size()),
+                static_cast<uint32_t>(pendingSampleRate_),
+                pendingSampleName_.data());
+        if (rc == 0) {
+            if (useTwoPhase) {
+                activeUserSamplePcm_[slot].swap(pendingSamplePcm_);
+            }
+            publishTelemetryAndScreenLockedOnAudio();
+        }
+        std::vector<int16_t>().swap(pendingSamplePcm_);
+        return rc == 0;
+    }
+
+    stateResult_.store(-1, std::memory_order_release);
+    stateHandoff_.store(static_cast<int>(StateHandoff::SAMPLE_LOAD_READY), std::memory_order_seq_cst);
+
+    for (int i = 0; i < 250; ++i) {
+        if (stateHandoff_.load(std::memory_order_acquire) == static_cast<int>(StateHandoff::IDLE)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    if (stateHandoff_.load(std::memory_order_acquire) != static_cast<int>(StateHandoff::IDLE)) {
+        int expected = static_cast<int>(StateHandoff::SAMPLE_LOAD_READY);
+        const bool cancelled = stateHandoff_.compare_exchange_strong(
+            expected, static_cast<int>(StateHandoff::IDLE), std::memory_order_seq_cst);
+        waitStateAudioQuiescent();
+        if (cancelled) {
+            std::vector<int16_t>().swap(pendingSamplePcm_);
+            return false;
+        }
+    }
+
+    waitStateAudioQuiescent();
+    const bool ok = (stateResult_.load(std::memory_order_acquire) == 0);
+    if (ok && useTwoPhase) {
+        activeUserSamplePcm_[slot].swap(pendingSamplePcm_);
+    }
+    std::vector<int16_t>().swap(pendingSamplePcm_);
+    return ok;
 }
 
 bool Fm1ModuleHost::waitResampleQuiescent() const noexcept {

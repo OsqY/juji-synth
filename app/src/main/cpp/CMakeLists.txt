@@ -77,6 +77,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/zp12/zp12.cmake)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/tastywaves/tastywaves.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/tessera/tessera.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/loom/loom.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/screw/screw.cmake)
 
 set(SOURCES
     AudioEngine.cpp
@@ -124,6 +126,8 @@ set(SOURCES
     zp12/Zp12ModuleHost.cpp
     tastywaves/TastywavesModuleHost.cpp
     tessera/TesseraModuleHost.cpp
+    loom/LoomModuleHost.cpp
+    screw/ScrewModuleHost.cpp
 )
 
 set(HEADERS
@@ -190,6 +194,10 @@ set(HEADERS
     tastywaves/tastywaves_bridge.h
     tessera/TesseraModuleHost.h
     tessera/tessera_bridge.h
+    loom/LoomModuleHost.h
+    loom/loom_bridge.h
+    screw/ScrewModuleHost.h
+    screw/screw_bridge.h
     modules/MidiEventRing.h
     modules/RateAdapter.h
     modules/SoundModuleHost.h
@@ -242,3 +250,5 @@ juji_add_fm1_plugin(fm1_coralflower coralflower/CoralflowerModuleHost.cpp coralf
 juji_add_fm1_plugin(fm1_zp12 zp12/Zp12ModuleHost.cpp zp12_core)
 juji_add_fm1_plugin(fm1_tastywaves tastywaves/TastywavesModuleHost.cpp tastywaves_core)
 juji_add_fm1_plugin(fm1_tessera tessera/TesseraModuleHost.cpp tessera_core)
+juji_add_fm1_plugin(fm1_loom loom/LoomModuleHost.cpp loom_core)
+juji_add_fm1_plugin(fm1_screw screw/ScrewModuleHost.cpp screw_core)

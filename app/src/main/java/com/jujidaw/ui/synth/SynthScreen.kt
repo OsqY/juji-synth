@@ -635,6 +635,12 @@ fun SynthScreen(
                     }
                 }
                 if (isFm1Module && activeFm1Config != null) {
+                    val loadScrewWav =
+                        if (activeFm1Config.moduleId == "screw") {
+                            com.jujidaw.ui.fm1.rememberScrewWavLoader(slot = 0)
+                        } else {
+                            null
+                        }
                     val fm1Content: @Composable (Modifier) -> Unit = { contentMod ->
                         if (showingFm1Groovebox) {
                             Fm1GrooveboxView(
@@ -643,6 +649,7 @@ fun SynthScreen(
                                 assignedChannel = activeModuleSource.channel,
                                 onAssignChannel = assignModuleChannel,
                                 onResampleToArrange = onResampleToArrange,
+                                onCustomAction = loadScrewWav,
                                 midiLearnMode = if (isTrackTarget) moduleLearnMode else false,
                                 onMidiLearnModeChange = { moduleLearnMode = it },
                                 fullscreenMode = moduleFullscreenMode,

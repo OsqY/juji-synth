@@ -87,6 +87,7 @@ import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.fm1.Fm1ButtonSpec
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
+import com.jujidaw.audio.fm1.Fm1InputMode
 import com.jujidaw.audio.fm1.Fm1NativeBridge
 import com.jujidaw.audio.fm1.Fm1Telemetry
 import com.jujidaw.data.MidiMapping
@@ -412,6 +413,12 @@ fun Fm1GrooveboxView(
     }
     var keysExpandedLandscape by rememberSaveable(config.moduleId) {
         mutableStateOf(defaultFm1KeysExpanded(isLandscapeRail = true))
+    }
+    var inputMode by rememberSaveable(config.moduleId) {
+        mutableStateOf(config.defaultInputMode)
+    }
+    var padBank by rememberSaveable(config.moduleId) {
+        mutableIntStateOf(0)
     }
     var pinOledTop by rememberSaveable(config.moduleId) { mutableStateOf(false) }
     var deckTab by rememberSaveable(config.moduleId) { mutableIntStateOf(0) } // 0 = ENCODERS, 1 = PANEL
@@ -1069,6 +1076,21 @@ fun Fm1GrooveboxView(
                                     }
                                     keysExpandedLandscape = !keysExpandedLandscape
                                 },
+                                inputMode = inputMode,
+                                onInputModeChange = { nextMode ->
+                                    if (nextMode != inputMode) {
+                                        resetKeys()
+                                        inputMode = nextMode
+                                    }
+                                },
+                                padBank = padBank,
+                                onPadBankChange = { nextBank ->
+                                    if (nextBank != padBank) {
+                                        resetKeys()
+                                        padBank = nextBank
+                                    }
+                                },
+                                compactHeight = true,
                                 ledKeys = telemetryState.value.ledKeys,
                                 heldKeys = uiHeldKeys,
                                 pulseScope = uiScope,
@@ -1240,6 +1262,21 @@ fun Fm1GrooveboxView(
                                     }
                                     keysExpandedPortrait = !keysExpandedPortrait
                                 },
+                                inputMode = inputMode,
+                                onInputModeChange = { nextMode ->
+                                    if (nextMode != inputMode) {
+                                        resetKeys()
+                                        inputMode = nextMode
+                                    }
+                                },
+                                padBank = padBank,
+                                onPadBankChange = { nextBank ->
+                                    if (nextBank != padBank) {
+                                        resetKeys()
+                                        padBank = nextBank
+                                    }
+                                },
+                                compactHeight = false,
                                 ledKeys = telemetryState.value.ledKeys,
                                 heldKeys = uiHeldKeys,
                                 pulseScope = uiScope,
@@ -2995,6 +3032,11 @@ private fun Fm1MiniKeyboard(
     config: Fm1DeviceConfig,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
+    inputMode: Fm1InputMode,
+    onInputModeChange: (Fm1InputMode) -> Unit,
+    padBank: Int,
+    onPadBankChange: (Int) -> Unit,
+    compactHeight: Boolean,
     ledKeys: Int,
     heldKeys: Int,
     pulseScope: CoroutineScope,
@@ -3005,6 +3047,12 @@ private fun Fm1MiniKeyboard(
     val whiteKeys = remember { FM1_MINI_KEYS.filter { !it.isBlack } }
     val blackKeys = remember { FM1_MINI_KEYS.filter { it.isBlack } }
     val keyScrollState = remember(config.moduleId) { ScrollState(0) }
+    val loopScrollState = remember(config.moduleId) { ScrollState(0) }
+    val padRows =
+        remember(config.padGridUsesWhiteKeys, padBank) {
+            buildFm1MpcPadRows(useWhiteKeys = config.padGridUsesWhiteKeys, bankIndex = padBank)
+        }
+    val loopPads = remember { buildFm1BlackKeyLoops() }
     val density = LocalDensity.current
     val whiteKeyWidth = 48.dp
     val blackTouchWidth = 44.dp
@@ -3028,12 +3076,46 @@ private fun Fm1MiniKeyboard(
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
         ) {
             Text(
-                text = "KEYS · F3–G5",
+                text = if (inputMode == Fm1InputMode.PADS) "PADS · 4×4" else "KEYS · F3–G5",
                 style = TitleSmall,
                 color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (expanded) {
+            Row(
+                modifier =
+                    Modifier
+                        .clip(ControlShape)
+                        .background(colors.soot0)
+                        .border(BorderHairline, colors.hairline, ControlShape),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(
+                    Fm1InputMode.KEYS to "KEYS",
+                    Fm1InputMode.PADS to "PADS",
+                ).forEach { (mode, label) ->
+                    val active = inputMode == mode
+                    Box(
+                        modifier =
+                            Modifier
+                                .defaultMinSize(minHeight = TouchTargetMin)
+                                .background(if (active) colors.amberSubtle else colors.soot0)
+                                .clickable(role = Role.Button) { onInputModeChange(mode) }
+                                .padding(horizontal = Spacing.xs)
+                                .testTag("$p-input-mode-${mode.name.lowercase()}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = LabelSmall,
+                            color = if (active) colors.amber else colors.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (expanded && inputMode == Fm1InputMode.KEYS) {
                 Fm1BridgeActionButton(
                     label = "<",
                     active = false,
@@ -3062,6 +3144,35 @@ private fun Fm1MiniKeyboard(
                         }
                     },
                 )
+            } else if (expanded && inputMode == Fm1InputMode.PADS && !config.padGridUsesWhiteKeys) {
+                Row(
+                    modifier =
+                        Modifier
+                            .clip(ControlShape)
+                            .background(colors.soot0)
+                            .border(BorderHairline, colors.hairline, ControlShape),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(0 to "A", 1 to "B").forEach { (bank, label) ->
+                        val active = padBank == bank
+                        Box(
+                            modifier =
+                                Modifier
+                                    .defaultMinSize(minWidth = 34.dp, minHeight = TouchTargetMin)
+                                    .background(if (active) colors.soot2 else colors.soot0)
+                                    .clickable(role = Role.Button) { onPadBankChange(bank) }
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("$p-pads-bank-${label.lowercase()}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = LabelSmall,
+                                color = if (active) colors.signalTeal else colors.textSecondary,
+                            )
+                        }
+                    }
+                }
             }
             Box(
                 modifier =
@@ -3083,7 +3194,137 @@ private fun Fm1MiniKeyboard(
             }
         }
 
-        if (expanded) {
+        if (expanded && inputMode == Fm1InputMode.PADS) {
+            val padHeight = if (compactHeight) 46.dp else 56.dp
+            val rowAccents =
+                listOf(
+                    colors.signalTeal,
+                    colors.textSecondary,
+                    colors.amber.copy(alpha = 0.72f),
+                    colors.amber,
+                )
+            Spacer(modifier = Modifier.height(Spacing.xs))
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("$p-mpc-pad-grid"),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+            ) {
+                padRows.forEachIndexed { rowIdx, rowSlots ->
+                    val accentColor = rowAccents.getOrElse(rowIdx) { colors.amber }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    ) {
+                        rowSlots.forEach { slot ->
+                            val bit = 1 shl slot.keyIndex
+                            val held = (heldKeys and bit) != 0
+                            val ledLit = (ledKeys and bit) != 0 || held
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .height(padHeight)
+                                        .clip(ControlShape)
+                                        .background(
+                                            if (held) colors.amber.copy(alpha = 0.28f) else colors.soot2,
+                                        )
+                                        .border(
+                                            BorderHairline,
+                                            if (ledLit) colors.amber else colors.hairline,
+                                            ControlShape,
+                                        )
+                                        .fm1HoldTouch(slot.keyIndex, pulseScope, onKeyPressChange)
+                                        .testTag("$p-pad-${slot.padNumber}"),
+                            ) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(2.dp)
+                                            .background(if (held) colors.amber else accentColor.copy(alpha = 0.7f)),
+                                )
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 6.dp, end = 6.dp)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (ledLit) colors.amber else colors.soot3),
+                                )
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = slot.label,
+                                        style = MonoMedium,
+                                        color = if (held) colors.amber else colors.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = slot.sublabel,
+                                        style = CaptionSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (config.padGridUsesWhiteKeys) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(loopScrollState)
+                                .testTag("$p-loops-strip"),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "LOOPS",
+                            style = CaptionSmall,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(end = 2.dp),
+                        )
+                        loopPads.forEach { slot ->
+                            val bit = 1 shl slot.keyIndex
+                            val held = (heldKeys and bit) != 0
+                            val ledLit = (ledKeys and bit) != 0 || held
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .defaultMinSize(minWidth = 42.dp, minHeight = 36.dp)
+                                        .clip(ControlShape)
+                                        .background(if (held) colors.signalTeal.copy(alpha = 0.25f) else colors.soot0)
+                                        .border(
+                                            BorderHairline,
+                                            if (ledLit) colors.signalTeal else colors.hairline,
+                                            ControlShape,
+                                        )
+                                        .fm1HoldTouch(slot.keyIndex, pulseScope, onKeyPressChange)
+                                        .padding(horizontal = 6.dp)
+                                        .testTag("$p-loop-${slot.padNumber}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = slot.label,
+                                    style = LabelSmall,
+                                    color = if (ledLit) colors.signalTeal else colors.textSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (expanded) {
             Spacer(modifier = Modifier.height(Spacing.xs))
             Box(
                 modifier =

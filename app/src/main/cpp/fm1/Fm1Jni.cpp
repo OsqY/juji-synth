@@ -2,7 +2,11 @@
 #include "Fm1ModuleHost.h"
 
 #include <jni.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -462,6 +466,208 @@ Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeFinishResampleToWav(
     if (h == nullptr || path == nullptr) return JNI_FALSE;
     const std::string wavPath = jstringToStdString(env, path);
     return static_cast<jboolean>(h->finishResampleToWav(wavPath) ? JNI_TRUE : JNI_FALSE);
+}
+
+namespace {
+
+inline uint16_t readWavLe16(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+inline uint32_t readWavLe32(const uint8_t* p) noexcept {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+float decodeWavSample(const uint8_t* p, uint16_t audioFormat, uint16_t bitsPerSample) noexcept {
+    if (audioFormat == 3u && bitsPerSample == 32u) {
+        float f = 0.0f;
+        std::memcpy(&f, p, sizeof(f));
+        return std::isfinite(f) ? std::clamp(f, -1.0f, 1.0f) : 0.0f;
+    }
+    if (audioFormat == 1u) {
+        if (bitsPerSample == 16u) {
+            const int16_t s = static_cast<int16_t>(readWavLe16(p));
+            return static_cast<float>(s) / 32768.0f;
+        }
+        if (bitsPerSample == 8u) {
+            return (static_cast<float>(p[0]) - 128.0f) / 128.0f;
+        }
+        if (bitsPerSample == 24u) {
+            int32_t s = static_cast<int32_t>(p[0]) |
+                        (static_cast<int32_t>(p[1]) << 8) |
+                        (static_cast<int32_t>(p[2]) << 16);
+            if ((s & 0x800000) != 0) s |= ~0xFFFFFF;
+            return static_cast<float>(s) / 8388608.0f;
+        }
+        if (bitsPerSample == 32u) {
+            const int32_t s = static_cast<int32_t>(readWavLe32(p));
+            return static_cast<float>(static_cast<double>(s) / 2147483648.0);
+        }
+    }
+    return 0.0f;
+}
+
+bool streamWavToMono22050(const std::string& path, std::vector<int16_t>& outMono) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+
+    uint8_t riff[12]{};
+    if (!in.read(reinterpret_cast<char*>(riff), sizeof(riff))) return false;
+    if (std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) {
+        return false;
+    }
+
+    uint16_t audioFormat = 0u;
+    uint16_t channels = 0u;
+    uint32_t sampleRate = 0u;
+    uint16_t bitsPerSample = 0u;
+    uint16_t blockAlign = 0u;
+    bool haveFmt = false;
+    bool haveData = false;
+    uint64_t dataBytes = 0u;
+    std::streampos dataPos = 0;
+
+    while (in.good() && !haveData) {
+        uint8_t hdr[8]{};
+        if (!in.read(reinterpret_cast<char*>(hdr), sizeof(hdr))) break;
+        const uint32_t chunkSize = readWavLe32(hdr + 4);
+        if (std::memcmp(hdr, "fmt ", 4) == 0 && chunkSize >= 16u) {
+            uint8_t fmt[16]{};
+            if (!in.read(reinterpret_cast<char*>(fmt), sizeof(fmt))) return false;
+            audioFormat = readWavLe16(fmt);
+            channels = readWavLe16(fmt + 2);
+            sampleRate = readWavLe32(fmt + 4);
+            blockAlign = readWavLe16(fmt + 12);
+            bitsPerSample = readWavLe16(fmt + 14);
+            if (chunkSize > 16u) {
+                in.seekg(static_cast<std::streamoff>(chunkSize - 16u + (chunkSize & 1u)), std::ios::cur);
+            }
+            haveFmt = true;
+        } else if (std::memcmp(hdr, "data", 4) == 0) {
+            dataPos = in.tellg();
+            dataBytes = chunkSize;
+            haveData = true;
+        } else {
+            in.seekg(static_cast<std::streamoff>(chunkSize + (chunkSize & 1u)), std::ios::cur);
+        }
+    }
+
+    if (!haveFmt || !haveData || channels == 0u || sampleRate == 0u) return false;
+    if (!((audioFormat == 1u && (bitsPerSample == 8u || bitsPerSample == 16u ||
+                                 bitsPerSample == 24u || bitsPerSample == 32u)) ||
+          (audioFormat == 3u && bitsPerSample == 32u))) {
+        return false;
+    }
+    const uint32_t bytesPerSample = bitsPerSample / 8u;
+    const uint32_t frameStride = (blockAlign >= channels * bytesPerSample)
+        ? blockAlign
+        : (channels * bytesPerSample);
+    if (frameStride == 0u) return false;
+
+    const uint64_t totalFrames = dataBytes / frameStride;
+    if (totalFrames == 0u) return false;
+
+    constexpr uint32_t kTargetSr = 22050u;
+    constexpr size_t kMaxOutFrames = Fm1ModuleHost::kMaxUserSampleFrames;
+    const uint32_t safeSr = std::clamp(sampleRate, 8000u, 192000u);
+    const double ratio = static_cast<double>(safeSr) / static_cast<double>(kTargetSr);
+    const size_t estOutFrames = std::min(
+        kMaxOutFrames,
+        std::max<size_t>(1u, static_cast<size_t>(static_cast<double>(totalFrames) / ratio)));
+
+    outMono.clear();
+    outMono.reserve(estOutFrames);
+
+    in.seekg(dataPos);
+    constexpr size_t kChunkFrames = 4096u;
+    std::vector<uint8_t> rawBuf(kChunkFrames * frameStride);
+    std::vector<float> chunkMono;
+    chunkMono.reserve(kChunkFrames);
+
+    uint64_t srcBase = 0u;
+    double srcPos = 0.0;
+    float prevTail = 0.0f;
+    bool hasPrevTail = false;
+
+    while (srcBase < totalFrames && outMono.size() < kMaxOutFrames) {
+        const size_t toRead = static_cast<size_t>(
+            std::min<uint64_t>(kChunkFrames, totalFrames - srcBase));
+        const std::streamsize wantBytes = static_cast<std::streamsize>(toRead * frameStride);
+        in.read(reinterpret_cast<char*>(rawBuf.data()), wantBytes);
+        const size_t gotFrames = static_cast<size_t>(in.gcount()) / frameStride;
+        if (gotFrames == 0u) break;
+
+        chunkMono.resize(gotFrames);
+        const float invCh = 1.0f / static_cast<float>(channels);
+        for (size_t f = 0u; f < gotFrames; ++f) {
+            const uint8_t* framePtr = rawBuf.data() + f * frameStride;
+            float acc = 0.0f;
+            for (uint16_t c = 0u; c < channels; ++c) {
+                acc += decodeWavSample(framePtr + c * bytesPerSample, audioFormat, bitsPerSample);
+            }
+            chunkMono[f] = std::clamp(acc * invCh, -1.0f, 1.0f);
+        }
+
+        const double chunkEnd = static_cast<double>(srcBase + gotFrames);
+        while (srcPos < chunkEnd && outMono.size() < kMaxOutFrames) {
+            const double local = srcPos - static_cast<double>(srcBase);
+            float s = 0.0f;
+            if (local < 0.0 && hasPrevTail) {
+                const float frac = static_cast<float>(local + 1.0);
+                s = prevTail + (chunkMono[0] - prevTail) * frac;
+            } else {
+                const size_t i0 = std::min(
+                    static_cast<size_t>(std::max(0.0, local)), gotFrames - 1u);
+                const size_t i1 = std::min(i0 + 1u, gotFrames - 1u);
+                const float frac = static_cast<float>(std::max(0.0, local) - static_cast<double>(i0));
+                s = chunkMono[i0] + (chunkMono[i1] - chunkMono[i0]) * frac;
+            }
+            outMono.push_back(static_cast<int16_t>(std::clamp(s, -1.0f, 1.0f) * 32767.0f));
+            srcPos += ratio;
+        }
+
+        prevTail = chunkMono[gotFrames - 1u];
+        hasPrevTail = true;
+        srcBase += gotFrames;
+    }
+
+    return !outMono.empty();
+}
+
+}  // namespace
+
+JNIEXPORT jboolean JNICALL
+Java_com_jujidaw_audio_fm1_Fm1NativeBridge_nativeLoadUserWav(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jstring moduleId,
+    jint slot,
+    jstring filePath,
+    jstring displayName) {
+    auto* h = findHost(env, moduleId);
+    if (h == nullptr || filePath == nullptr) return JNI_FALSE;
+    const std::string path = jstringToStdString(env, filePath);
+    const std::string name = jstringToStdString(env, displayName);
+    if (path.empty()) return JNI_FALSE;
+
+    std::vector<int16_t> mono;
+    if (!streamWavToMono22050(path, mono) || mono.empty()) {
+        return JNI_FALSE;
+    }
+
+    constexpr int kTargetSr = 22050;
+    return static_cast<jboolean>(
+        h->loadUserSample(
+            static_cast<int>(slot),
+            mono.data(),
+            mono.size(),
+            kTargetSr,
+            name.empty() ? "USER WAV" : name.c_str())
+            ? JNI_TRUE
+            : JNI_FALSE);
 }
 
 }  // extern "C"

@@ -1,7 +1,9 @@
 package com.jujidaw.audio.zp12
 
+import com.jujidaw.audio.fm1.Fm1Category
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
+import com.jujidaw.audio.fm1.Fm1InputMode
 import com.jujidaw.audio.fm1.Fm1NativeBridge
 import com.jujidaw.audio.fm1.defaultFm1PanelButtons
 import com.jujidaw.audio.fm1.defaultFm1PerfEncoders
@@ -33,4 +35,7 @@ val ZP12_FM1_CONFIG =
         supportsClockSync = true,
         supportsResample = true,
         testTagPrefix = "zp12",
+        category = Fm1Category.DRUMS,
+        defaultInputMode = Fm1InputMode.PADS,
+        padGridUsesWhiteKeys = true,
     )

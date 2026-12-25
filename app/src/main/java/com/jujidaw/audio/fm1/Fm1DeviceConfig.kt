@@ -1,5 +1,19 @@
 package com.jujidaw.audio.fm1
 
+/** Category grouping used by the Boxes firmware rack picker. */
+enum class Fm1Category(val label: String) {
+    GROOVE("GROOVE"),
+    DRUMS("DRUMS"),
+    SYNTH("SYNTH"),
+    AMBIENT("AMBIENT"),
+}
+
+/** Playable surface mode for the bottom input deck in [Fm1GrooveboxView]. */
+enum class Fm1InputMode(val label: String) {
+    KEYS("KEYS"),
+    PADS("PADS"),
+}
+
 /** Rotary encoder metadata for a M-VAVE FM-1 firmware module surface. */
 data class Fm1EncoderSpec(
     val role: Int,
@@ -35,6 +49,9 @@ data class Fm1DeviceConfig(
     val supportsResample: Boolean = true,
     val customActionLabel: String? = null,
     val testTagPrefix: String = moduleId,
+    val category: Fm1Category = Fm1Category.GROOVE,
+    val defaultInputMode: Fm1InputMode = Fm1InputMode.KEYS,
+    val padGridUsesWhiteKeys: Boolean = false,
 ) {
     fun channelBadgeLabel(channel: Int): String =
         channelLabels.getOrElse(channel) { "CH${channel + 1}" }
@@ -96,4 +113,5 @@ val JIANT_FM1_CONFIG =
         supportsClockSync = true,
         supportsResample = true,
         testTagPrefix = "jiant",
+        category = Fm1Category.GROOVE,
     )

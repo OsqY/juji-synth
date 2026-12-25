@@ -16,6 +16,8 @@ import com.jujidaw.audio.x0x.X0xModuleBackend
 import com.jujidaw.audio.zp12.Zp12ModuleBackend
 import com.jujidaw.audio.tastywaves.TastywavesModuleBackend
 import com.jujidaw.audio.tessera.TesseraModuleBackend
+import com.jujidaw.audio.loom.LoomModuleBackend
+import com.jujidaw.audio.screw.ScrewModuleBackend
 import com.jujidaw.data.MidiMappingStore
 import com.jujidaw.data.PresetDatabase
 import com.jujidaw.data.SettingsDataStore
@@ -107,6 +109,8 @@ class JujiDawApp : Application() {
         TrackInstrumentRegistry.registerModule(Zp12ModuleBackend)
         TrackInstrumentRegistry.registerModule(TastywavesModuleBackend)
         TrackInstrumentRegistry.registerModule(TesseraModuleBackend)
+        TrackInstrumentRegistry.registerModule(LoomModuleBackend)
+        TrackInstrumentRegistry.registerModule(ScrewModuleBackend)
 
         // Hydrate persisted app settings, MIDI banks, and factory presets on startup.
         midiRouter

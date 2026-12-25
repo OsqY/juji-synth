@@ -1,5 +1,6 @@
 package com.jujidaw.audio.coralflower
 
+import com.jujidaw.audio.fm1.Fm1Category
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
 import com.jujidaw.audio.fm1.Fm1NativeBridge
@@ -29,4 +30,5 @@ val CORALFLOWER_FM1_CONFIG =
         supportsClockSync = true,
         supportsResample = true,
         testTagPrefix = "coralflower",
+        category = Fm1Category.SYNTH,
     )

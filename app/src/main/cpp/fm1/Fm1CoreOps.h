@@ -80,6 +80,24 @@ struct Fm1CoreOps {
     int (*presetInfo)(uint32_t index, char* nameBuf, size_t nameCap, char* engBuf, size_t engCap) = nullptr;
     uint32_t (*genreCount)() = nullptr;
     const char* (*genreName)(uint32_t index) = nullptr;
+
+    // Optional user PCM sample loader (off-audio-thread via state handoff).
+    int (*loadUserSample)(
+        uint32_t slot,
+        const int16_t* pcm,
+        uint32_t frames,
+        uint32_t sampleRate,
+        const char* name) = nullptr;
+    // Preferred two-phase O(1) audio-thread user sample handoff:
+    // prepareUserSample runs off the audio thread (peak extraction/validation);
+    // commitUserSample swaps pointers/metadata strictly O(1) on the audio thread.
+    int (*prepareUserSample)(
+        uint32_t slot,
+        const int16_t* pcm,
+        uint32_t frames,
+        uint32_t sampleRate,
+        const char* name) = nullptr;
+    int (*commitUserSample)() = nullptr;
 };
 
 using Fm1CoreGetOpsFn = bool (*)(Fm1CoreOps* outOps);

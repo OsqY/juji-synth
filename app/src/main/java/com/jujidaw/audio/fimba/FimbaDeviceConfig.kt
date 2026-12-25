@@ -1,6 +1,7 @@
 package com.jujidaw.audio.fimba
 
 import com.jujidaw.audio.fm1.Fm1ButtonSpec
+import com.jujidaw.audio.fm1.Fm1Category
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
 import com.jujidaw.audio.fm1.Fm1NativeBridge
@@ -47,4 +48,5 @@ val FIMBA_FM1_CONFIG =
         supportsClockSync = true,
         supportsResample = true,
         testTagPrefix = "fimba",
+        category = Fm1Category.AMBIENT,
     )

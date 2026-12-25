@@ -1,5 +1,6 @@
 package com.jujidaw.audio.fmini
 
+import com.jujidaw.audio.fm1.Fm1Category
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
 import com.jujidaw.audio.fm1.Fm1NativeBridge
@@ -41,4 +42,5 @@ val FMINI_FM1_CONFIG =
         supportsClockSync = true,
         supportsResample = true,
         testTagPrefix = "fmini",
+        category = Fm1Category.SYNTH,
     )

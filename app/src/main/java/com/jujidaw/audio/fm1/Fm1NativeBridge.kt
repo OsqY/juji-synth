@@ -461,6 +461,15 @@ object Fm1NativeBridge {
         ready && moduleId.isNotBlank() && path.isNotBlank() &&
             runCatching { nativeFinishResampleToWav(moduleId, path) }.getOrDefault(false)
 
+    fun loadUserWav(
+        moduleId: String,
+        slot: Int,
+        filePath: String,
+        displayName: String,
+    ): Boolean =
+        ready && moduleId.isNotBlank() && filePath.isNotBlank() &&
+            runCatching { nativeLoadUserWav(moduleId, slot, filePath, displayName) }.getOrDefault(false)
+
     @JvmStatic private external fun nativeEnsureBooted(moduleId: String): Boolean
     @JvmStatic private external fun nativeIsBooted(moduleId: String): Boolean
     @JvmStatic private external fun nativeVersion(moduleId: String): String?
@@ -504,4 +513,10 @@ object Fm1NativeBridge {
     @JvmStatic private external fun nativeResampleProgressFrames(moduleId: String): Int
     @JvmStatic private external fun nativeResampleTargetFrames(moduleId: String): Int
     @JvmStatic private external fun nativeFinishResampleToWav(moduleId: String, path: String): Boolean
+    @JvmStatic private external fun nativeLoadUserWav(
+        moduleId: String,
+        slot: Int,
+        filePath: String,
+        displayName: String,
+    ): Boolean
 }

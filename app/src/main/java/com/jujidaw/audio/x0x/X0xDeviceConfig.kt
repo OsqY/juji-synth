@@ -1,5 +1,6 @@
 package com.jujidaw.audio.x0x
 
+import com.jujidaw.audio.fm1.Fm1Category
 import com.jujidaw.audio.fm1.Fm1DeviceConfig
 import com.jujidaw.audio.fm1.Fm1EncoderSpec
 import com.jujidaw.audio.fm1.Fm1NativeBridge
@@ -33,4 +34,5 @@ val X0X_FM1_CONFIG =
         supportsClockSync = true,
         supportsResample = true,
         testTagPrefix = "x0x",
+        category = Fm1Category.GROOVE,
     )

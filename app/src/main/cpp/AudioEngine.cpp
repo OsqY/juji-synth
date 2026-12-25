@@ -28,6 +28,8 @@ AudioEngine::AudioEngine() {
     registerFm1Module(&zp12Host_);
     registerFm1Module(&tastywavesHost_);
     registerFm1Module(&tesseraHost_);
+    registerFm1Module(&loomHost_);
+    registerFm1Module(&screwHost_);
 }
 
 bool AudioEngine::registerSoundModule(jujidaw::modules::SoundModuleHost* host) {
