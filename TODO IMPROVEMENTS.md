@@ -130,3 +130,12 @@
 - **Why:** Prevents retaining the idle-timer scope when `AutomationRecorder` instances are created and discarded in tests or future multi-session flows.
 - **Risk:** Adds lifecycle contract on `AutomationRecorder`.
 - **Effort:** Low
+
+### Wire `MixerViewModel.togglePerformFx()` and `reorderInsert()` to native engine APIs
+- **Category:** Feature
+- **Flagged by:** PM, PO
+- **What:** Connect `MixerViewModel.togglePerformFx()` and `reorderInsert()` to the C++ `AudioEngine` instead of showing placeholder toast messages / UI-only swapping.
+- **Where:** `app/src/main/java/com/jujidaw/ui/mixer/MixerViewModel.kt`, `app/src/main/cpp/AudioEngine.cpp`
+- **Why:** Eliminates the gap between Mix Console UI controls and live audio processing.
+- **Risk:** New JNI/audio-engine surface requiring C++ tests and on-device listening verification.
+- **Effort:** Medium

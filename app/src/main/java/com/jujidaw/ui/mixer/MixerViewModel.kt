@@ -119,14 +119,18 @@ class StereoMeterSnapshot(
     val clipped: BooleanArray = BooleanArray(MIXER_STEREO_PEAK_FLOATS),
     val revision: Long = 0L,
 ) {
-    fun leftLevel(channelIndex: Int): Float = levels.getOrElse(channelIndex * 2) { 0f }
-    fun rightLevel(channelIndex: Int): Float = levels.getOrElse(channelIndex * 2 + 1) { 0f }
-    fun leftClipped(channelIndex: Int): Boolean = clipped.getOrElse(channelIndex * 2) { false }
-    fun rightClipped(channelIndex: Int): Boolean = clipped.getOrElse(channelIndex * 2 + 1) { false }
-    val masterLeft: Float get() = levels[32]
-    val masterRight: Float get() = levels[33]
-    val masterLeftClipped: Boolean get() = clipped[32]
-    val masterRightClipped: Boolean get() = clipped[33]
+    fun leftLevel(channelIndex: Int): Float =
+        if (channelIndex in 0..15) levels.getOrElse(channelIndex * 2) { 0f } else 0f
+    fun rightLevel(channelIndex: Int): Float =
+        if (channelIndex in 0..15) levels.getOrElse(channelIndex * 2 + 1) { 0f } else 0f
+    fun leftClipped(channelIndex: Int): Boolean =
+        if (channelIndex in 0..15) clipped.getOrElse(channelIndex * 2) { false } else false
+    fun rightClipped(channelIndex: Int): Boolean =
+        if (channelIndex in 0..15) clipped.getOrElse(channelIndex * 2 + 1) { false } else false
+    val masterLeft: Float get() = levels.getOrElse(32) { 0f }
+    val masterRight: Float get() = levels.getOrElse(33) { 0f }
+    val masterLeftClipped: Boolean get() = clipped.getOrElse(32) { false }
+    val masterRightClipped: Boolean get() = clipped.getOrElse(33) { false }
 }
 
 /**
@@ -241,13 +245,14 @@ class MixerViewModel : ViewModel() {
     // ---- Channel controls ----
 
     fun selectChannel(trackIndex: Int) {
-        _uiState.value = _uiState.value.copy(selectedChannel = trackIndex.coerceIn(0, 15))
+        _uiState.update { it.copy(selectedChannel = trackIndex.coerceIn(0, 15)) }
     }
 
     fun setChannelFader(
         trackIndex: Int,
         db: Float,
     ) {
+        if (trackIndex !in 0..15 || !db.isFinite()) return
         val clamped = db.coerceIn(-60f, 12f)
         recordAutomationIfArmed(39, (clamped + 60f) / 72f)
         AutomationRecorderHub.recordSample(
@@ -263,6 +268,7 @@ class MixerViewModel : ViewModel() {
     }
 
     fun onFaderDragEnd(trackIndex: Int) {
+        if (trackIndex !in 0..15) return
         AutomationRecorderHub.endGesture(AutomationParamCatalog.mixerParamId(trackIndex, "fader"))
         StudioSessionStore.commitGesture(faderGestureKey(trackIndex))
     }
@@ -271,6 +277,7 @@ class MixerViewModel : ViewModel() {
         trackIndex: Int,
         pan: Float,
     ) {
+        if (trackIndex !in 0..15 || !pan.isFinite()) return
         val clamped = pan.coerceIn(-1f, 1f)
         recordAutomationIfArmed(40, (clamped + 1f) / 2f)
         AutomationRecorderHub.recordSample(
@@ -286,23 +293,27 @@ class MixerViewModel : ViewModel() {
     }
 
     fun onPanDragEnd(trackIndex: Int) {
+        if (trackIndex !in 0..15) return
         AutomationRecorderHub.endGesture(AutomationParamCatalog.mixerParamId(trackIndex, "pan"))
         StudioSessionStore.commitGesture(panGestureKey(trackIndex))
     }
 
     fun toggleMute(trackIndex: Int) {
+        if (trackIndex !in 0..15) return
         val newMute = !_uiState.value.channels[trackIndex].mute
         SynthEngine.setChannelMute(trackIndex, newMute)
         commitChannelEdit(trackIndex, "Track ${trackIndex + 1} mute") { it.copy(mute = newMute) }
     }
 
     fun toggleSolo(trackIndex: Int) {
+        if (trackIndex !in 0..15) return
         val newSolo = !_uiState.value.channels[trackIndex].solo
         SynthEngine.setChannelSolo(trackIndex, newSolo)
         commitChannelEdit(trackIndex, "Track ${trackIndex + 1} solo") { it.copy(solo = newSolo) }
     }
 
     fun toggleArm(trackIndex: Int) {
+        if (trackIndex !in 0..15) return
         val newArm = !_uiState.value.channels[trackIndex].arm
         SynthEngine.setChannelArm(trackIndex, newArm)
         commitChannelEdit(trackIndex, "Track ${trackIndex + 1} arm") { it.copy(arm = newArm) }
@@ -313,6 +324,7 @@ class MixerViewModel : ViewModel() {
         bus: Int,
         level: Float,
     ) {
+        if (trackIndex !in 0..15 || !level.isFinite()) return
         val clamped = level.coerceIn(0f, 1f)
         if (bus == 0 || bus == 1) {
             AutomationRecorderHub.recordSample(
@@ -338,6 +350,7 @@ class MixerViewModel : ViewModel() {
         trackIndex: Int,
         bus: Int,
     ) {
+        if (trackIndex !in 0..15) return
         if (bus == 0 || bus == 1) {
             AutomationRecorderHub.endGesture(
                 AutomationParamCatalog.mixerParamId(trackIndex, if (bus == 0) "sendA" else "sendB"),
@@ -349,9 +362,10 @@ class MixerViewModel : ViewModel() {
     // ---- Master controls ----
 
     fun setMasterFader(db: Float) {
+        if (!db.isFinite()) return
         val clamped = db.coerceIn(-60f, 12f)
         SynthEngine.setMasterFader(clamped)
-        _uiState.value = _uiState.value.copy(master = _uiState.value.master.copy(faderDb = clamped))
+        _uiState.update { it.copy(master = it.master.copy(faderDb = clamped)) }
         StudioSessionStore.updateGesture(
             key = MASTER_FADER_GESTURE_KEY,
             kind = StudioEditKind.MIXER,
@@ -372,7 +386,7 @@ class MixerViewModel : ViewModel() {
         slot: Int,
         type: SynthEngine.EffectType,
     ) {
-        if (type == SynthEngine.EffectType.None) return
+        if (trackIndex !in 0..15 || slot !in 0..3 || type == SynthEngine.EffectType.None) return
         SynthEngine.addInsertEffect(trackIndex, slot, type)
         updateChannel(trackIndex) { ch ->
             val inserts = ch.inserts.toMutableList()
@@ -385,6 +399,7 @@ class MixerViewModel : ViewModel() {
         trackIndex: Int,
         slot: Int,
     ) {
+        if (trackIndex !in 0..15 || slot !in 0..3) return
         SynthEngine.removeInsertEffect(trackIndex, slot)
         updateChannel(trackIndex) { ch ->
             val inserts = ch.inserts.toMutableList()
@@ -397,6 +412,7 @@ class MixerViewModel : ViewModel() {
         trackIndex: Int,
         slot: Int,
     ) {
+        if (trackIndex !in 0..15 || slot !in 0..3) return
         val current =
             _uiState.value.channels[trackIndex]
                 .inserts
@@ -416,7 +432,7 @@ class MixerViewModel : ViewModel() {
         fromSlot: Int,
         toSlot: Int,
     ) {
-        if (fromSlot == toSlot) return
+        if (trackIndex !in 0..15 || fromSlot !in 0..3 || toSlot !in 0..3 || fromSlot == toSlot) return
         updateChannel(trackIndex) { ch ->
             val inserts = ch.inserts.toMutableList()
             val tmp = inserts[fromSlot]
@@ -431,55 +447,58 @@ class MixerViewModel : ViewModel() {
     // ---- Perform FX ----
 
     fun togglePerformFx(type: PerformFxType) {
-        val currentlyActive = type in _uiState.value.activePerformFx
-        val newSet =
-            if (currentlyActive) {
-                _uiState.value.activePerformFx - type
-            } else {
-                _uiState.value.activePerformFx + type
-            }
-        _uiState.value = _uiState.value.copy(activePerformFx = newSet)
-        showToast("Perform FX: ${type.label} ${if (currentlyActive) "OFF" else "ON"} (TODO: engine integration)")
+        var wasActive = false
+        _uiState.update { state ->
+            wasActive = type in state.activePerformFx
+            state.copy(
+                activePerformFx =
+                    if (wasActive) state.activePerformFx - type else state.activePerformFx + type,
+            )
+        }
+        showToast("Perform FX: ${type.label} ${if (wasActive) "OFF" else "ON"} (TODO: engine integration)")
     }
 
     // ---- Automation ----
 
     fun selectAutomationParam(paramId: String?) {
-        _uiState.value =
-            _uiState.value.copy(
+        _uiState.update {
+            it.copy(
                 selectedAutomationParam = paramId,
                 showAutomationSheet = paramId != null,
             )
+        }
     }
 
     /** Placeholder for automation point writing. */
 
     /** Call this when the user draws/edits automation points in the lane overlay. */
     fun updateAutomationPoints(points: List<AutomationPoint>) {
-        _uiState.value = _uiState.value.copy(automationPoints = points)
+        _uiState.update { it.copy(automationPoints = points) }
     }
 
     fun toggleAutomationArm(paramId: Int) {
-        val current = _uiState.value.armedAutomationParams
-        _uiState.value =
-            _uiState.value.copy(
+        _uiState.update { state ->
+            val current = state.armedAutomationParams
+            state.copy(
                 armedAutomationParams = if (paramId in current) current - paramId else current + paramId,
             )
+        }
     }
 
     fun recordAutomationIfArmed(
         paramId: Int,
         value: Float,
     ): Boolean {
-        if (paramId !in _uiState.value.armedAutomationParams) return false
+        if (!value.isFinite() || paramId !in _uiState.value.armedAutomationParams) return false
         val transport = JujiDawApp.instance.transportController
         if (!transport.transportState.playing) return false
         val tick =
             transport.transportState.position.toTicks(
                 transport.transportState.timeSignature,
             )
-        val updated = _uiState.value.automationPoints + AutomationPoint(tick, value)
-        _uiState.value = _uiState.value.copy(automationPoints = updated)
+        _uiState.update { state ->
+            state.copy(automationPoints = state.automationPoints + AutomationPoint(tick, value))
+        }
         return true
     }
 
@@ -504,7 +523,7 @@ class MixerViewModel : ViewModel() {
     fun startLearn(target: MidiTarget) {
         val router = midiRouter ?: return
         router.startLearn(target)
-        _uiState.value = _uiState.value.copy(midiLearnTarget = target)
+        _uiState.update { it.copy(midiLearnTarget = target) }
         showToast("MIDI Learn: move a controller for ${target.displayLabel}")
     }
 
@@ -530,23 +549,30 @@ class MixerViewModel : ViewModel() {
     // ---- Sheets ----
 
     fun showInsertSheet() {
-        _uiState.value = _uiState.value.copy(showInsertSheet = true)
+        _uiState.update { it.copy(showInsertSheet = true) }
     }
 
     fun dismissInsertSheet() {
-        _uiState.value = _uiState.value.copy(showInsertSheet = false)
+        _uiState.update { it.copy(showInsertSheet = false) }
     }
 
     fun showAutomationSheet() {
-        _uiState.value = _uiState.value.copy(showAutomationSheet = true)
+        _uiState.update { it.copy(showAutomationSheet = true) }
     }
 
     fun dismissAutomationSheet() {
-        _uiState.value = _uiState.value.copy(showAutomationSheet = false)
+        _uiState.update { it.copy(showAutomationSheet = false) }
     }
 
     fun consumeToast() {
-        _uiState.value = _uiState.value.copy(toastMessage = null)
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    override fun onCleared() {
+        if (_uiState.value.midiLearnTarget != null) {
+            midiRouter?.stopLearn()
+        }
+        super.onCleared()
     }
 
     // ---- Helpers ----
@@ -557,10 +583,15 @@ class MixerViewModel : ViewModel() {
         label: String,
         transform: (ChannelState) -> ChannelState,
     ) {
-        val channels = _uiState.value.channels.toMutableList()
-        if (trackIndex in channels.indices) {
+        var applied = false
+        _uiState.update { state ->
+            if (trackIndex !in state.channels.indices) return@update state
+            applied = true
+            val channels = state.channels.toMutableList()
             channels[trackIndex] = transform(channels[trackIndex])
-            _uiState.value = _uiState.value.copy(channels = channels)
+            state.copy(channels = channels)
+        }
+        if (applied) {
             StudioSessionStore.updateGesture(
                 key = gestureKey,
                 kind = StudioEditKind.MIXER,
@@ -576,10 +607,15 @@ class MixerViewModel : ViewModel() {
         label: String,
         transform: (ChannelState) -> ChannelState,
     ) {
-        val channels = _uiState.value.channels.toMutableList()
-        if (trackIndex in channels.indices) {
+        var applied = false
+        _uiState.update { state ->
+            if (trackIndex !in state.channels.indices) return@update state
+            applied = true
+            val channels = state.channels.toMutableList()
             channels[trackIndex] = transform(channels[trackIndex])
-            _uiState.value = _uiState.value.copy(channels = channels)
+            state.copy(channels = channels)
+        }
+        if (applied) {
             StudioSessionStore.commitEdit(
                 kind = StudioEditKind.MIXER,
                 label = label,
@@ -637,6 +673,6 @@ class MixerViewModel : ViewModel() {
     }
 
     private fun showToast(msg: String) {
-        _uiState.value = _uiState.value.copy(toastMessage = msg)
+        _uiState.update { it.copy(toastMessage = msg) }
     }
 }
