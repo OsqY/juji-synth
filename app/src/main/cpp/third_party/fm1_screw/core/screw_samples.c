@@ -494,6 +494,16 @@ void screw_samples_init(void) {
 
 void screw_samples_load_factory(int bank_idx) {
     int b = screw_clamp32(bank_idx, 0, (int)SCREW_NUM_FACTORY_BANKS - 1);
+#ifndef PLAT_HOST
+    /* On FM-1 hardware, g_factory shares the single .pool buffer with user slots. */
+    {
+        uint32_t i;
+        for (i = 0u; i < SCREW_NUM_USER_SLOTS; i++) {
+            g_user_meta[i].loaded = 0u;
+            g_user_meta[i].len = 0u;
+        }
+    }
+#endif
     switch (b) {
         case 0: synth_purple_rhodes(&g_factory); break;
         case 1: synth_houston_brass(&g_factory); break;

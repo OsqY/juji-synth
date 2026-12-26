@@ -39,7 +39,6 @@ typedef struct {
 } screw_seq_t;
 
 void screw_seq_init(screw_seq_t *sq);
-void screw_seq_load_pattern(screw_seq_t *sq, int pat_idx);
 void screw_seq_update_tempo(screw_seq_t *sq, int32_t screw_pct);
 uint32_t screw_seq_effective_bpm(const screw_seq_t *sq, int32_t screw_pct);
 void screw_seq_set_play(screw_seq_t *sq, int on, screw_dsp_t *d);

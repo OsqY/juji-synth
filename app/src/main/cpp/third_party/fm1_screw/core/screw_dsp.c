@@ -89,6 +89,9 @@ static int32_t  g_snare_body_env = 0;
 static uint32_t g_snare_ph = 0u;
 static int32_t  g_hat_env = 0;
 static int32_t  g_hat_hp_prev = 0;
+static uint8_t  g_hat_roll_rem = 0u;
+static uint32_t g_hat_roll_timer = 0u;
+static int32_t  g_hat_roll_vel = 0;
 
 /* Texture / FX state */
 static uint32_t g_wow_ph = 0u;
@@ -160,6 +163,9 @@ void screw_dsp_init(screw_dsp_t *d) {
     g_kick_env = 0;
     g_snare_env = 0;
     g_hat_env = 0;
+    g_hat_roll_rem = 0u;
+    g_hat_roll_timer = 0u;
+    g_hat_roll_vel = 0;
     g_lp_l = 0;
     g_lp_r = 0;
     g_echo_lp_l = 0;
@@ -235,6 +241,12 @@ void screw_dsp_trigger_drum(screw_dsp_t *d, uint32_t drum_mask, int vel) {
     }
     if (drum_mask & (DRUM_HAT | DRUM_HAT_ROLL)) {
         g_hat_env = v;
+        if (drum_mask & DRUM_HAT_ROLL) {
+            /* Schedule 2 rapid re-hits (~54 ms apart) for crisp Memphis/trap hat rolls */
+            g_hat_roll_rem = 2u;
+            g_hat_roll_timer = 2400u;
+            g_hat_roll_vel = (v * 3) >> 2;
+        }
     }
 }
 
@@ -248,6 +260,8 @@ void screw_dsp_all_off(screw_dsp_t *d) {
     g_kick_env = 0;
     g_snare_env = 0;
     g_hat_env = 0;
+    g_hat_roll_rem = 0u;
+    g_hat_roll_timer = 0u;
     g_slip_active = 0u;
     d->live_fx_mask = 0u;
     d->step_fx_mask = 0u;
@@ -372,27 +386,31 @@ void screw_dsp_render_stereo(screw_dsp_t *d,
             samp = (samp * slice_gain_q15) >> 15;
             g_prev_sample = samp;
 
-            /* Advance Q16.16 split phase */
-            if (!rev_active) {
-                g_pos_frac += (uint32_t)inc;
-                g_pos_int += (g_pos_frac >> 16);
-                g_pos_frac &= 0xFFFFu;
-                if (g_pos_int >= g_slice_end) {
-                    g_pos_int = g_slice_start;
-                }
-            } else {
-                uint32_t step_i = (uint32_t)inc >> 16;
-                uint32_t step_f = (uint32_t)inc & 0xFFFFu;
-                if (g_pos_frac < step_f) {
-                    g_pos_frac = (g_pos_frac + 65536u) - step_f;
-                    step_i++;
+            /* Advance Q16.16 split phase with defensive bounds clamp */
+            {
+                uint32_t sl_end = (g_slice_end > 0u && g_slice_end <= len) ? g_slice_end : len;
+                uint32_t sl_start = (g_slice_start < sl_end) ? g_slice_start : 0u;
+                if (!rev_active) {
+                    g_pos_frac += (uint32_t)inc;
+                    g_pos_int += (g_pos_frac >> 16);
+                    g_pos_frac &= 0xFFFFu;
+                    if (g_pos_int >= sl_end) {
+                        g_pos_int = sl_start;
+                    }
                 } else {
-                    g_pos_frac -= step_f;
-                }
-                if (g_pos_int <= g_slice_start + step_i) {
-                    g_pos_int = (g_slice_end > 0u) ? (g_slice_end - 1u) : 0u;
-                } else {
-                    g_pos_int -= step_i;
+                    uint32_t step_i = (uint32_t)inc >> 16;
+                    uint32_t step_f = (uint32_t)inc & 0xFFFFu;
+                    if (g_pos_frac < step_f) {
+                        g_pos_frac = (g_pos_frac + 65536u) - step_f;
+                        step_i++;
+                    } else {
+                        g_pos_frac -= step_f;
+                    }
+                    if (g_pos_int <= sl_start + step_i) {
+                        g_pos_int = sl_end - 1u;
+                    } else {
+                        g_pos_int -= step_i;
+                    }
                 }
             }
             d->play_pos = g_pos_int;
@@ -404,13 +422,24 @@ void screw_dsp_render_stereo(screw_dsp_t *d,
             }
         }
 
-        /* Slip / stutter ring buffer */
+        /* Slip / stutter ring buffer with 32-sample anti-click crossfade at loop seam */
         if (!g_slip_active) {
             g_slip_buf[g_slip_wr] = screw_sat16(samp);
             g_slip_wr++;
             if (g_slip_wr >= SCREW_SLIP_LEN) g_slip_wr = 0u;
         } else {
-            samp = g_slip_buf[g_slip_rd];
+            int32_t s_cur = g_slip_buf[g_slip_rd];
+            if (g_slip_loop_len > 64u && g_slip_count + 32u >= g_slip_loop_len) {
+                uint32_t tail_idx = g_slip_count + 32u - g_slip_loop_len; /* 0..31 */
+                uint32_t head_pos = g_slip_anchor + tail_idx;
+                if (head_pos >= SCREW_SLIP_LEN) head_pos -= SCREW_SLIP_LEN;
+                int32_t s_head = g_slip_buf[head_pos];
+                int32_t fade_in = (int32_t)((tail_idx + 1u) * 1024u); /* 1024..32768 */
+                int32_t fade_out = 32768 - fade_in;
+                samp = ((s_cur * fade_out) + (s_head * fade_in)) >> 15;
+            } else {
+                samp = s_cur;
+            }
             g_slip_rd++;
             g_slip_count++;
             if (g_slip_rd >= SCREW_SLIP_LEN) g_slip_rd = 0u;
@@ -459,6 +488,15 @@ void screw_dsp_render_stereo(screw_dsp_t *d,
             if (g_snare_env < 0) g_snare_env = 0;
             g_snare_body_env -= 28;
             if (g_snare_body_env < 0) g_snare_body_env = 0;
+        }
+        if (g_hat_roll_rem > 0u) {
+            if (g_hat_roll_timer > 0u) {
+                g_hat_roll_timer--;
+            } else {
+                g_hat_env = g_hat_roll_vel;
+                g_hat_roll_rem--;
+                g_hat_roll_timer = 2400u;
+            }
         }
         if (g_hat_env > 0) {
             int32_t nz = (int32_t)(screw_rng32(&g_rng) >> 17) - 16384;

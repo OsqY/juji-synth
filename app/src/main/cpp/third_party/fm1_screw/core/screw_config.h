@@ -109,7 +109,7 @@ static inline int32_t screw_softclip(int32_t x) {
 
 /* Sine LUT (256-entry full wave, Q15) defined in screw_dsp.c */
 int16_t screw_sin_q15(uint8_t phase8);
-/* Pitch ratio LUT for semitones -12..+12 in Q16 (65536 = 1.0x) */
+/* Pitch ratio LUT for semitones -12..+15 in Q16 (65536 = 1.0x) */
 uint32_t screw_semi_ratio_q16(int32_t semi);
 /* MIDI note (24..84) to Q16 phase increment per 44100 Hz sample (16-bit full cycle = 65536) */
 uint32_t screw_midi_phase_inc_q16(int32_t note);

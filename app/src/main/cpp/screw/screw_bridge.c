@@ -47,7 +47,6 @@
 #define screw_dsp_voices_sounding screw_internal_dsp_voices_sounding
 
 #define screw_seq_init            screw_internal_seq_init
-#define screw_seq_load_pattern    screw_internal_seq_load_pattern
 #define screw_seq_update_tempo    screw_internal_seq_update_tempo
 #define screw_seq_effective_bpm   screw_internal_seq_effective_bpm
 #define screw_seq_set_play        screw_internal_seq_set_play
@@ -343,6 +342,9 @@ int screw_juji_commit_user_sample(void) {
     screw_dsp_all_off(&g_app.dsp);
     screw_dsp_auto_slice(&g_app.dsp, g_active_len);
     g_app.dsp.song_mode = (g_active_len > SCREW_SAMPLE_SR * 10u) ? 1u : 0u;
+    if (g_app.dsp.song_mode) {
+        g_app.dsp.melody_mode = 0u;
+    }
     g_app.dirty_ui = 1u;
     return 0;
 }

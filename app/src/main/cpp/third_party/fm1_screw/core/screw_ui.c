@@ -126,7 +126,7 @@ static void u32_to_str(uint32_t v, char *buf) {
 static void i32_to_str(int32_t v, char *buf) {
     if (v < 0) {
         buf[0] = '-';
-        u32_to_str((uint32_t)(-v), buf + 1);
+        u32_to_str(0u - (uint32_t)v, buf + 1);
     } else {
         u32_to_str((uint32_t)v, buf);
     }
@@ -232,6 +232,8 @@ static void draw_waveform_box(int x, int y, int w, int h, const screw_dsp_t *d, 
         int sx = x + 2 + (int)((sl->start / (len / (uint32_t)inner_w + 1u)));
         int ex = x + 2 + (int)((sl->end   / (len / (uint32_t)inner_w + 1u)));
         if (sx < x + 2) sx = x + 2;
+        if (sx > x + w - 2) sx = x + w - 2;
+        if (ex < x + 2) ex = x + 2;
         if (ex > x + w - 2) ex = x + w - 2;
         if (ex > sx) {
             fill_rect(sx, y + 1, ex - sx, h - 2, COL_PANEL2);
@@ -259,7 +261,9 @@ static void draw_waveform_box(int x, int y, int w, int h, const screw_dsp_t *d, 
         int bx0 = x + 2 + (int)(sl->start / (len / (uint32_t)inner_w + 1u));
         int bx1 = x + 2 + (int)(sl->end   / (len / (uint32_t)inner_w + 1u));
         if (bx0 < x + 2) bx0 = x + 2;
-        if (bx1 >= x + w - 2) bx1 = x + w - 3;
+        if (bx0 > x + w - 3) bx0 = x + w - 3;
+        if (bx1 < x + 2) bx1 = x + 2;
+        if (bx1 > x + w - 3) bx1 = x + w - 3;
         fill_rect(bx0, y + 1, 2, h - 2, COL_GOLD);
         fill_rect(bx1, y + 1, 2, h - 2, COL_MAGENTA);
     }
@@ -317,9 +321,14 @@ static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq
         draw_text(104, 110, "S", COL_DIM, 1);
         u32_to_str((uint32_t)d->melody_slice + 1u, num);
         draw_text(112, 110, num, COL_GOLD, 1);
-        draw_text(134, 110, (d->step_pitch_semi >= 0) ? "+" : "", COL_MINT, 1);
-        i32_to_str((int32_t)d->step_pitch_semi, num);
-        draw_text(140, 110, num, COL_MINT, 1);
+        if (d->step_pitch_semi >= 0) {
+            draw_text(134, 110, "+", COL_MINT, 1);
+            u32_to_str((uint32_t)d->step_pitch_semi, num);
+            draw_text(140, 110, num, COL_MINT, 1);
+        } else {
+            i32_to_str((int32_t)d->step_pitch_semi, num);
+            draw_text(134, 110, num, COL_MINT, 1);
+        }
         draw_text(196, 110, "MELO", COL_MINT, 1);
     } else {
         draw_text(104, 110, "SLC", COL_DIM, 1);
@@ -338,10 +347,11 @@ static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq
         fill_rect(6, 130, 228, 38, COL_PANEL);
         draw_rect(6, 130, 228, 38, COL_BORDER);
         int i;
+        int lit_pad = d->melody_mode ? screw_clamp32((int)d->step_pitch_semi, 0, 15) : (int)d->active_slice;
         for (i = 0; i < 16; i++) {
             int px = 11 + i * 13 + ((i >= 8) ? 8 : 0);
             int py = 138;
-            uint16_t pc = (i == (int)d->active_slice) ? COL_VIOLET :
+            uint16_t pc = (i == lit_pad) ? (d->melody_mode ? COL_MINT : COL_VIOLET) :
                           (i == (int)sq->cur_step && sq->playing) ? COL_GOLD : COL_BG;
             fill_rect(px, py, 11, 22, pc);
             draw_rect(px, py, 11, 22, COL_BORDER);
@@ -422,16 +432,20 @@ static void draw_screen_seq(int cur_bank, const screw_dsp_t *d, const screw_seq_
             draw_text(x + 24, y + 4, FX_TAGS[screw_clamp32(st->fx, 0, SFX_COUNT - 1)], COL_MAGENTA, 1);
         } else if (st->pitch_semi != 0) {
             uint16_t pc = (i == (int)sq->cur_step && sq->playing) ? COL_BG : COL_MINT;
-            draw_text(x + 22, y + 4, (st->pitch_semi > 0) ? "+" : "", pc, 1);
             i32_to_str((int32_t)st->pitch_semi, num);
-            draw_text(x + 28, y + 4, num, pc, 1);
+            if (st->pitch_semi > 0) {
+                draw_text(x + 22, y + 4, "+", pc, 1);
+                draw_text(x + 28, y + 4, num, pc, 1);
+            } else {
+                draw_text(x + 22, y + 4, num, pc, 1);
+            }
         } else {
             draw_text(x + 24, y + 4, "--", COL_DIM, 1);
         }
 
         /* Drum dots: K, S, H */
         int is_play_step = (i == (int)sq->cur_step && sq->playing);
-        fill_rect(x + 5,  y + 16, 6, 4, (st->drums & DRUM_KICK_808) ? (is_play_step ? COL_BG : COL_GOLD) : (is_play_step ? COL_BORDER : COL_BORDER));
+        fill_rect(x + 5,  y + 16, 6, 4, (st->drums & DRUM_KICK_808) ? (is_play_step ? COL_BG : COL_GOLD) : COL_BORDER);
         fill_rect(x + 15, y + 16, 6, 4, (st->drums & DRUM_SNARE)    ? COL_MAGENTA : COL_BORDER);
         fill_rect(x + 25, y + 16, 6, 4, (st->drums & (DRUM_HAT | DRUM_HAT_ROLL)) ? (is_play_step ? COL_PANEL : COL_MINT) : COL_BORDER);
     }

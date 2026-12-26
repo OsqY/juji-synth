@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * SCREW-1 Sequencer with 8 Chopped & Screwed Starter Patterns
+ * SCREW-1 Sequencer with 16 Chopped & Screwed Starter Patterns
  * Pure integer C99: zero malloc, zero double, zero 64-bit divisions. */
 #include "screw_seq.h"
 
@@ -279,11 +279,6 @@ void screw_seq_init(screw_seq_t *sq) {
     screw_seq_update_tempo(sq, SCREW_SPEED_DEFAULT);
 }
 
-void screw_seq_load_pattern(screw_seq_t *sq, int pat_idx) {
-    sq->cur_pat = (uint8_t)screw_clamp32(pat_idx, 0, (int)SCREW_NUM_PATTERNS - 1);
-    screw_seq_update_tempo(sq, SCREW_SPEED_DEFAULT);
-}
-
 void screw_seq_set_play(screw_seq_t *sq, int on, screw_dsp_t *d) {
     if (on) {
         sq->playing = 1u;
@@ -298,6 +293,7 @@ void screw_seq_set_play(screw_seq_t *sq, int on, screw_dsp_t *d) {
     } else {
         sq->playing = 0u;
         sq->pending_slice = -1;
+        sq->pending_pitch = 0;
         d->step_fx_mask = 0u;
         screw_dsp_stop_sample(d);
     }
@@ -367,7 +363,11 @@ void screw_seq_midi_clock(screw_seq_t *sq, uint8_t status, screw_dsp_t *d) {
         sq->playing = 1u;
         sq->cur_step = 0u;
         sq->midi_tick_acc = 0u;
-        screw_seq_trigger_step(sq, 0u, d);
+        if (d->song_mode) {
+            screw_dsp_start_song(d, 0u);
+        } else {
+            screw_seq_trigger_step(sq, 0u, d);
+        }
     } else if (status == 0xFCu) { /* Stop */
         screw_seq_set_play(sq, 0, d);
     } else if (status == 0xF8u && sq->playing && sq->clock_external) {
@@ -375,7 +375,15 @@ void screw_seq_midi_clock(screw_seq_t *sq, uint8_t status, screw_dsp_t *d) {
         if (sq->midi_tick_acc >= 6u) { /* 24 PPQN / 4 = 6 ticks per 16th */
             sq->midi_tick_acc = 0u;
             sq->cur_step = (uint8_t)((sq->cur_step + 1u) & 15u);
-            screw_seq_trigger_step(sq, sq->cur_step, d);
+            if (d->song_mode) {
+                if (sq->auto_chop && (sq->cur_step == 14u || sq->cur_step == 15u)) {
+                    d->step_fx_mask = (sq->cur_step == 14u) ? FX_BIT_CHOP2 : FX_BIT_STUT8;
+                } else {
+                    d->step_fx_mask = 0u;
+                }
+            } else {
+                screw_seq_trigger_step(sq, sq->cur_step, d);
+            }
         }
     }
 }

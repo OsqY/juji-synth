@@ -120,17 +120,22 @@ static void handle_encoder(int role, int32_t delta) {
         case SCR_EDIT: {
             screw_slice_t *sl = &g_app.dsp.slices[g_app.dsp.active_slice];
             uint32_t len = screw_samples_active_len();
+            if (len == 0u) break;
+            int32_t d = screw_clamp32(delta, -64, 64);
             uint32_t step = (len > 100u) ? (len / 50u) : 1u;
+            uint32_t min_len = (len > 128u) ? 128u : 1u;
             if (role == EN_K1) {
-                int32_t ns = (int32_t)sl->start + delta * (int32_t)step;
+                int32_t max_start = (sl->end > min_len) ? (int32_t)(sl->end - min_len) : 0;
+                int32_t ns = (int32_t)sl->start + d * (int32_t)step;
                 if (ns < 0) ns = 0;
-                if ((uint32_t)ns + 128u >= sl->end) ns = (sl->end > 128u) ? (int32_t)(sl->end - 128u) : 0;
+                if (ns > max_start) ns = max_start;
                 sl->start = (uint32_t)ns;
             }
             if (role == EN_K2) {
-                int32_t ne = (int32_t)sl->end + delta * (int32_t)step;
-                if (ne > (int32_t)len) ne = (int32_t)len;
-                if ((uint32_t)ne <= sl->start + 128u) ne = (int32_t)(sl->start + 128u);
+                int32_t min_end = (int32_t)(sl->start + min_len);
+                if (min_end > (int32_t)len) min_end = (int32_t)len;
+                int32_t ne = (int32_t)sl->end + d * (int32_t)step;
+                if (ne < min_end) ne = min_end;
                 if (ne > (int32_t)len) ne = (int32_t)len;
                 sl->end = (uint32_t)ne;
             }
@@ -428,12 +433,14 @@ void screw_select_bank(int bank_idx) {
     int chosen = screw_samples_select_bank(bank_idx);
     g_app.cur_bank = chosen;
     uint32_t len = screw_samples_active_len();
+    screw_dsp_stop_sample(&g_app.dsp);
     screw_dsp_auto_slice(&g_app.dsp, len);
     /* Auto-switch to SONG MODE for full songs (> 10 s), back to CHOP for factory loops */
     if (chosen < (int)SCREW_NUM_FACTORY_BANKS) {
         g_app.dsp.song_mode = 0u;
     } else if (len > 220500u) {
         g_app.dsp.song_mode = 1u;
+        g_app.dsp.melody_mode = 0u;
     }
     g_app.dirty_ui = 1u;
 }
@@ -456,6 +463,7 @@ int screw_load_user_sample(uint32_t slot,
         /* Auto-enable full-song deck mode whenever loaded audio exceeds 10 seconds */
         if (len > 220500u) {
             g_app.dsp.song_mode = 1u;
+            g_app.dsp.melody_mode = 0u;
         }
         g_app.dirty_ui = 1u;
     }
@@ -575,12 +583,58 @@ int screw_state_load(const uint8_t *src, size_t len) {
     g_app.seq.quantize    = pl.quantize ? 1u : 0u;
 
     screw_select_bank((int)pl.cur_bank);
+    screw_dsp_stop_sample(&g_app.dsp);
     g_app.dsp.song_mode = pl.song_mode ? 1u : 0u;
-    g_app.dsp.melody_mode = pl.melody_mode ? 1u : 0u;
+    g_app.dsp.melody_mode = (pl.melody_mode && !g_app.dsp.song_mode) ? 1u : 0u;
     g_app.dsp.melody_slice = (uint8_t)screw_clamp32((int32_t)pl.melody_slice, 0, (int)SCREW_NUM_SLICES - 1);
     g_app.seq.cur_pat = (uint8_t)screw_clamp32((int)pl.cur_pat, 0, (int)SCREW_NUM_PATTERNS - 1);
     mem_copy_bytes((uint8_t *)g_app.dsp.slices, (const uint8_t *)pl.slices, sizeof(pl.slices));
     mem_copy_bytes((uint8_t *)g_app.seq.patterns, (const uint8_t *)pl.patterns, sizeof(pl.patterns));
+
+    /* Sanitize slices against active sample length and bounds */
+    {
+        uint32_t active_len = screw_samples_active_len();
+        uint32_t chunk = (active_len >= SCREW_NUM_SLICES) ? (active_len / SCREW_NUM_SLICES) : 1u;
+        uint32_t i;
+        for (i = 0u; i < SCREW_NUM_SLICES; i++) {
+            screw_slice_t *sl = &g_app.dsp.slices[i];
+            if (active_len == 0u) {
+                sl->start = 0u;
+                sl->end = 0u;
+            } else {
+                if (sl->start >= active_len) {
+                    sl->start = i * chunk;
+                    sl->end = (i + 1u == SCREW_NUM_SLICES) ? active_len : (sl->start + chunk);
+                }
+                if (sl->end > active_len) sl->end = active_len;
+                if (sl->end <= sl->start) sl->end = active_len;
+            }
+            sl->pitch_semi = (int8_t)screw_clamp32((int32_t)sl->pitch_semi, -12, 12);
+            sl->gain = (uint8_t)screw_clamp32((int32_t)sl->gain, 0, 127);
+            sl->reverse = sl->reverse ? 1u : 0u;
+            sl->pad = 0u;
+        }
+    }
+
+    /* Sanitize patterns and steps against enum/table bounds */
+    {
+        uint32_t p, s;
+        for (p = 0u; p < SCREW_NUM_PATTERNS; p++) {
+            screw_pattern_t *pat = &g_app.seq.patterns[p];
+            pat->name[SCREW_NAME_LEN - 1u] = '\0';
+            if (pat->base_bpm < 40u) pat->base_bpm = 40u;
+            if (pat->base_bpm > 220u) pat->base_bpm = 220u;
+            for (s = 0u; s < SCREW_NUM_STEPS; s++) {
+                screw_step_t *st = &pat->steps[s];
+                st->slice = (int8_t)screw_clamp32((int32_t)st->slice, -1, 15);
+                st->fx = (uint8_t)screw_clamp32((int32_t)st->fx, 0, SFX_COUNT - 1);
+                st->drums &= 0x0Fu;
+                st->vel = (uint8_t)screw_clamp32((int32_t)st->vel, 1, 127);
+                st->pitch_semi = (int8_t)screw_clamp32((int32_t)st->pitch_semi, -12, 15);
+            }
+        }
+    }
+
     screw_seq_update_tempo(&g_app.seq, g_app.dsp.screw_pct);
     g_app.dirty_ui = 1u;
     return 0;

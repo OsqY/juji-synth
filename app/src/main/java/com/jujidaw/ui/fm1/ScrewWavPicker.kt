@@ -31,13 +31,18 @@ import com.jujidaw.ui.theme.LabelSmall
 import com.jujidaw.ui.theme.SootTheme
 import com.jujidaw.ui.theme.Spacing
 import com.jujidaw.ui.theme.TitleSmall
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val MAX_PRESET_BYTES = 65_536
+private const val MAX_EMPTY_DRAIN_RETRIES = 200
 
 /**
  * Returns a lambda that opens a Soot-styled dialog for SCREW-1 allowing users to:
@@ -63,28 +68,33 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                     withContext(Dispatchers.IO) {
                         val rawTmp = File(context.cacheDir, "screw_raw_$chosenSlot.bin")
                         val wavTmp = File(context.cacheDir, "screw_user_$chosenSlot.wav")
-                        runCatching {
-                            context.contentResolver.openInputStream(uri)?.use { input ->
-                                rawTmp.outputStream().use { output -> input.copyTo(output) }
-                            } ?: return@withContext false
+                        try {
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.use { input ->
+                                    rawTmp.outputStream().use { output -> input.copyTo(output) }
+                                } ?: return@withContext false
 
-                            val wavPath =
-                                if (isRiffWav(rawTmp)) {
-                                    rawTmp.absolutePath
-                                } else {
-                                    if (!decodeAudioToMonoWav(context, uri, wavTmp)) {
-                                        return@withContext false
+                                val wavPath =
+                                    if (isRiffWav(rawTmp)) {
+                                        rawTmp.absolutePath
+                                    } else {
+                                        if (!decodeAudioToMonoWav(context, uri, wavTmp)) {
+                                            return@withContext false
+                                        }
+                                        wavTmp.absolutePath
                                     }
-                                    wavTmp.absolutePath
-                                }
 
-                            Fm1NativeBridge.loadUserWav(
-                                moduleId = "screw",
-                                slot = chosenSlot,
-                                filePath = wavPath,
-                                displayName = displayName,
-                            )
-                        }.getOrDefault(false)
+                                Fm1NativeBridge.loadUserWav(
+                                    moduleId = "screw",
+                                    slot = chosenSlot,
+                                    filePath = wavPath,
+                                    displayName = displayName,
+                                )
+                            }.getOrDefault(false)
+                        } finally {
+                            rawTmp.delete()
+                            wavTmp.delete()
+                        }
                     }
                 Toast.makeText(
                     context,
@@ -102,7 +112,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                     withContext(Dispatchers.IO) {
                         runCatching {
                             val bytes =
-                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                context.contentResolver.openInputStream(uri)?.use { readBoundedBytes(it, MAX_PRESET_BYTES) }
                                     ?: return@withContext false
                             Fm1NativeBridge.loadBinaryState("screw", bytes)
                         }.getOrDefault(false)
@@ -271,6 +281,7 @@ private fun decodeAudioToMonoWav(
         var inputDone = false
         var outputDone = false
         var writtenSamples = 0L
+        var emptyDrainRetries = 0
 
         FileOutputStream(outWav).use { out ->
             writeMono16WavHeader(out, sampleRate, 0)
@@ -291,7 +302,14 @@ private fun decodeAudioToMonoWav(
                 }
 
                 val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (inputDone) {
+                        emptyDrainRetries++
+                        if (emptyDrainRetries >= MAX_EMPTY_DRAIN_RETRIES) {
+                            break
+                        }
+                    }
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val outFmt = codec.outputFormat
                     if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 192000)
@@ -304,6 +322,7 @@ private fun decodeAudioToMonoWav(
                         pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }
                 } else if (outIdx >= 0) {
+                    emptyDrainRetries = 0
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && info.size > 0) {
                         outBuf.position(info.offset)
@@ -444,6 +463,23 @@ private fun shortLe(v: Int): ByteArray =
         (v and 0xFF).toByte(),
         ((v ushr 8) and 0xFF).toByte(),
     )
+
+private fun readBoundedBytes(
+    input: InputStream,
+    maxBytes: Int,
+): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(4096)
+    var total = 0
+    while (true) {
+        val read = input.read(buf)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) return null
+        out.write(buf, 0, read)
+    }
+    return out.toByteArray()
+}
 
 private fun resolveDisplayName(
     context: Context,

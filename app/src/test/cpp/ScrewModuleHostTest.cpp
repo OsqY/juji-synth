@@ -1,3 +1,4 @@
+#include "fm1/Fm1WavStream.h"
 #include "screw/ScrewModuleHost.h"
 
 #include <array>
@@ -6,10 +7,197 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <limits>
 #include <thread>
 #include <vector>
 
+namespace {
+
+void writeLe16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+}
+
+void writeLe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void writeFileBytes(const char* path, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary);
+    assert(out.is_open());
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    assert(out.good());
+}
+
+void testStreamWavHardening() {
+    // 1. Valid 48 kHz stereo 16-bit WAV resamples cleanly to 22050 Hz mono.
+    {
+        const char* path = "/tmp/juji_wav_stereo48.wav";
+        const uint32_t frames = 480u;
+        const uint32_t dataBytes = frames * 4u;
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 36u + dataBytes);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 2u);
+        writeLe32(bytes, 48000u);
+        writeLe32(bytes, 48000u * 4u);
+        writeLe16(bytes, 4u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, dataBytes);
+        for (uint32_t i = 0u; i < frames; ++i) {
+            const int16_t s = static_cast<int16_t>(16000.0 * std::sin(2.0 * 3.14159265 * 440.0 * i / 48000.0));
+            writeLe16(bytes, static_cast<uint16_t>(s));
+            writeLe16(bytes, static_cast<uint16_t>(s));
+        }
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(jujidaw::fm1::streamWavToMono22050(path, mono));
+        assert(mono.size() >= 215u && mono.size() <= 225u);
+        double sumSq = 0.0;
+        for (int16_t s : mono) sumSq += static_cast<double>(s) * s;
+        assert(sumSq > 1e6);
+        std::remove(path);
+    }
+
+    // 2. Valid 32-bit IEEE float WAV with NaN and over-range samples decodes cleanly.
+    {
+        const char* path = "/tmp/juji_wav_float32.wav";
+        const float samples[4] = {0.5f, std::numeric_limits<float>::quiet_NaN(), -2.0f, 2.0f};
+        const uint32_t dataBytes = sizeof(samples);
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 36u + dataBytes);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 3u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 22050u);
+        writeLe32(bytes, 22050u * 4u);
+        writeLe16(bytes, 4u);
+        writeLe16(bytes, 32u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, dataBytes);
+        const uint8_t* raw = reinterpret_cast<const uint8_t*>(samples);
+        bytes.insert(bytes.end(), raw, raw + dataBytes);
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(jujidaw::fm1::streamWavToMono22050(path, mono));
+        assert(mono.size() == 4u);
+        assert(mono[1] == 0);
+        assert(mono[2] == -32767);
+        assert(mono[3] == 32767);
+        std::remove(path);
+    }
+
+    // 3. Malformed WAV with channels = 65535 must fail cleanly (no huge allocation).
+    {
+        const char* path = "/tmp/juji_wav_bad_ch.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 40u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 65535u);
+        writeLe32(bytes, 44100u);
+        writeLe32(bytes, 44100u * 2u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 4u);
+        writeLe32(bytes, 0u);
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(!jujidaw::fm1::streamWavToMono22050(path, mono));
+        std::remove(path);
+    }
+
+    // 4. Malformed WAV with chunkSize = 0xFFFFFFFF must fail promptly (no infinite loop).
+    {
+        const char* path = "/tmp/juji_wav_bad_chunk.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 16u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'J', 'U', 'N', 'K'});
+        writeLe32(bytes, 0xFFFFFFFFu);
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(!jujidaw::fm1::streamWavToMono22050(path, mono));
+        std::remove(path);
+    }
+
+    // 5. Lying data chunk (100 MB claimed on tiny file) clamps to actual bytes without OOM.
+    {
+        const char* path = "/tmp/juji_wav_lying_data.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 44u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 22050u);
+        writeLe32(bytes, 44100u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 100u * 1024u * 1024u);
+        for (int i = 0; i < 8; ++i) writeLe16(bytes, 1000u);
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(jujidaw::fm1::streamWavToMono22050(path, mono));
+        assert(mono.size() == 8u);
+        std::remove(path);
+    }
+
+    // 6. Multi-chunk (> 2 x 4096) linear ramp preserves smooth interpolation across chunk seams.
+    {
+        const char* path = "/tmp/juji_wav_ramp_seam.wav";
+        const uint32_t frames = 10000u;
+        const uint32_t dataBytes = frames * 2u;
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 36u + dataBytes);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 44100u);
+        writeLe32(bytes, 44100u * 2u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, dataBytes);
+        for (uint32_t i = 0u; i < frames; ++i) {
+            const int16_t s = static_cast<int16_t>(-20000 + static_cast<int32_t>(i) * 4);
+            writeLe16(bytes, static_cast<uint16_t>(s));
+        }
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(jujidaw::fm1::streamWavToMono22050(path, mono));
+        assert(mono.size() >= 4990u && mono.size() <= 5010u);
+        for (size_t i = 1u; i < mono.size(); ++i) {
+            const int32_t diff = static_cast<int32_t>(mono[i]) - static_cast<int32_t>(mono[i - 1u]);
+            assert(diff >= 5 && diff <= 11);
+        }
+        std::remove(path);
+    }
+}
+
+}  // namespace
+
 int main() {
+    testStreamWavHardening();
     jujidaw::screw::ScrewModuleHost host;
     host.updateHostSampleRate(48000.0);
     assert(host.ensureBooted());
@@ -110,6 +298,21 @@ int main() {
         meloSumSq += static_cast<double>(l[0]) * l[0] + static_cast<double>(r[0]) * r[0];
     }
     assert(meloSumSq > 1e-4);
+
+    // Regression: loading a >10 s full-song sample while MELO mode is active clears melody_mode
+    // cleanly so SONG mode renders slice 15 without conflicting state.
+    assert(host.loadUserSample(1, fullSongPcm.data(), fullSongPcm.size(), 22050, "FULL SONG 2", /*allowDirectFallback=*/true));
+    assert(host.enqueueNoteOn(0, 51, 120));
+    host.prepareForBlock();
+    double songAfterMeloSumSq = 0.0;
+    for (int f = 0; f < 1024; ++f) {
+        std::array<float, 2> l{};
+        std::array<float, 2> r{};
+        host.processToTracksStereo(l.data(), r.data(), 2);
+        assert(std::isfinite(l[0]) && std::isfinite(r[0]));
+        songAfterMeloSumSq += static_cast<double>(l[0]) * l[0] + static_cast<double>(r[0]) * r[0];
+    }
+    assert(songAfterMeloSumSq > 1e-4);
 
     // Bounds checks on loadUserSample API
     assert(!host.loadUserSample(0, userPcm.data(), 0u, 22050, "EMPTY", /*allowDirectFallback=*/true));
