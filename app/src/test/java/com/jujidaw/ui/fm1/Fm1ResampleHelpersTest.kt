@@ -155,4 +155,64 @@ class Fm1ResampleHelpersTest {
         assertNotNull(controller.redo())
         assertEquals(1, controller.snapshot().timeline.arrangement.clips.size)
     }
+
+    @Test
+    fun `WavTrimWriter rejects unsupported bit depth and writes trimmed WAV atomically`() {
+        val dir = kotlin.io.path.createTempDirectory("wavtrim-test").toFile()
+        try {
+            // 12-bit PCM WAV header must be rejected
+            val bad12Bit = java.io.File(dir, "bad12.wav")
+            val badHdr = java.nio.ByteBuffer.allocate(48).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            badHdr.put("RIFF".toByteArray(Charsets.US_ASCII))
+            badHdr.putInt(40)
+            badHdr.put("WAVE".toByteArray(Charsets.US_ASCII))
+            badHdr.put("fmt ".toByteArray(Charsets.US_ASCII))
+            badHdr.putInt(16)
+            badHdr.putShort(1) // PCM
+            badHdr.putShort(2) // stereo
+            badHdr.putInt(44100)
+            badHdr.putInt(44100 * 4)
+            badHdr.putShort(4)
+            badHdr.putShort(12) // unsupported non-byte-aligned bit depth
+            badHdr.put("data".toByteArray(Charsets.US_ASCII))
+            badHdr.putInt(4)
+            badHdr.putInt(0)
+            bad12Bit.writeBytes(badHdr.array())
+            assertEquals(null, WavTrimWriter.readMetadata(bad12Bit))
+
+            // Valid 16-bit stereo WAV with 4 frames
+            val src = java.io.File(dir, "src.wav")
+            val pcm = ByteArray(16) // 4 frames * 2 ch * 2 bytes
+            val hdr = java.nio.ByteBuffer.allocate(44 + pcm.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            hdr.put("RIFF".toByteArray(Charsets.US_ASCII))
+            hdr.putInt(36 + pcm.size)
+            hdr.put("WAVE".toByteArray(Charsets.US_ASCII))
+            hdr.put("fmt ".toByteArray(Charsets.US_ASCII))
+            hdr.putInt(16)
+            hdr.putShort(1)
+            hdr.putShort(2)
+            hdr.putInt(48000)
+            hdr.putInt(48000 * 4)
+            hdr.putShort(4)
+            hdr.putShort(16)
+            hdr.put("data".toByteArray(Charsets.US_ASCII))
+            hdr.putInt(pcm.size)
+            hdr.put(pcm)
+            src.writeBytes(hdr.array())
+
+            val dst = java.io.File(dir, "trimmed.wav")
+            assertTrue(WavTrimWriter.trimStereoWav(src, dst, startFrame = 1, endFrame = 3))
+            assertEquals(44L + 8L, dst.length())
+            assertTrue(dir.listFiles()!!.none { it.name.endsWith(".tmp") })
+
+            // Invalid source must leave existing dst untouched
+            val existingContent = byteArrayOf(1, 2, 3, 4)
+            val sentinelDst = java.io.File(dir, "keep.wav")
+            sentinelDst.writeBytes(existingContent)
+            assertEquals(false, WavTrimWriter.trimStereoWav(bad12Bit, sentinelDst, 0, 1))
+            assertEquals(existingContent.toList(), sentinelDst.readBytes().toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

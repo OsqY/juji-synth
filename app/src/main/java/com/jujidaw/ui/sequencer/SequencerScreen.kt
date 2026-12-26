@@ -662,6 +662,7 @@ private fun SequencerPianoRoll(
 
     val currentNotes by rememberUpdatedState(notes)
     val currentOnNotesChange by rememberUpdatedState(onNotesChange)
+    val currentNumSteps by rememberUpdatedState(numSteps)
 
     Box(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -753,21 +754,16 @@ private fun SequencerPianoRoll(
                                         onTap = { offset ->
                                             val cellWpx = cellWidthDp.toPx()
                                             val cellHpx = cellHeightDp.toPx()
-                                            val col = (offset.x / cellWpx).toInt().coerceIn(0, numSteps - 1)
-                                            val row = (offset.y / cellHpx).toInt()
-                                            val note = endNote - row
+                                            val touchCol = offset.x / cellWpx
+                                            val note = pianoRollNoteFromY(offset.y, cellHpx, startNote, endNote)
 
                                             velEditNote = null
 
-                                            val existing =
-                                                currentNotes.find { n ->
-                                                    n.note == note &&
-                                                        col >= n.startStep &&
-                                                        col < n.startStep + n.duration
-                                                }
-                                            if (existing != null) {
-                                                currentOnNotesChange(currentNotes - existing)
+                                            val hitIdx = findPianoRollNoteHitIndex(currentNotes, touchCol, note)
+                                            if (hitIdx >= 0) {
+                                                currentOnNotesChange(currentNotes - currentNotes[hitIdx])
                                             } else {
+                                                val col = touchCol.toInt().coerceIn(0, (currentNumSteps - 1).coerceAtLeast(0))
                                                 val newNote =
                                                     PianoRollNote(
                                                         note = note,
@@ -781,16 +777,10 @@ private fun SequencerPianoRoll(
                                         onLongPress = { offset ->
                                             val cellWpx = cellWidthDp.toPx()
                                             val cellHpx = cellHeightDp.toPx()
-                                            val col = (offset.x / cellWpx).toFloat()
-                                            val row = (offset.y / cellHpx).toInt()
-                                            val note = endNote - row
-                                            val hit =
-                                                currentNotes.find { n ->
-                                                    n.note == note &&
-                                                        col >= n.startStep &&
-                                                        col < n.startStep + n.duration
-                                                }
-                                            if (hit != null) velEditNote = hit
+                                            val touchCol = offset.x / cellWpx
+                                            val note = pianoRollNoteFromY(offset.y, cellHpx, startNote, endNote)
+                                            val hitIdx = findPianoRollNoteHitIndex(currentNotes, touchCol, note)
+                                            if (hitIdx >= 0) velEditNote = currentNotes[hitIdx]
                                         },
                                     )
                                 }.pointerInput(Unit) {
@@ -798,18 +788,12 @@ private fun SequencerPianoRoll(
                                         onDragStart = { offset ->
                                             val cellWpx = cellWidthDp.toPx()
                                             val cellHpx = cellHeightDp.toPx()
-                                            val col = (offset.x / cellWpx).toFloat()
-                                            val row = (offset.y / cellHpx).toInt()
-                                            val note = endNote - row
-                                            val hitIdx =
-                                                currentNotes.indexOfFirst { n ->
-                                                    n.note == note &&
-                                                        col >= n.startStep &&
-                                                        col < n.startStep + n.duration
-                                                }
+                                            val touchCol = offset.x / cellWpx
+                                            val note = pianoRollNoteFromY(offset.y, cellHpx, startNote, endNote)
+                                            val hitIdx = findPianoRollNoteHitIndex(currentNotes, touchCol, note)
                                             if (hitIdx >= 0) {
                                                 val hitNote = currentNotes[hitIdx]
-                                                val isRightEdge = col > hitNote.startStep + hitNote.duration * 0.75f
+                                                val isRightEdge = touchCol > hitNote.startStep + hitNote.duration * 0.75f
                                                 dragOp =
                                                     PianoRollDragOp(
                                                         idx = hitIdx,
@@ -842,7 +826,7 @@ private fun SequencerPianoRoll(
                                                             deltaY = dragAccumulated.y,
                                                             cellWidthPx = cellWpx,
                                                             cellHeightPx = cellHpx,
-                                                            numSteps = numSteps,
+                                                            numSteps = currentNumSteps,
                                                             minNote = startNote,
                                                             maxNote = endNote,
                                                             stepSnap = stepSnap,
@@ -852,7 +836,7 @@ private fun SequencerPianoRoll(
                                                 }
 
                                                 PianoRollDragMode.RESIZE -> {
-                                                    val maxDur = (numSteps - op.startStep).coerceAtLeast(stepSnap)
+                                                    val maxDur = (currentNumSteps - op.startStep).coerceAtLeast(stepSnap)
                                                     val clampedDur =
                                                         computePianoRollResize(
                                                             origDuration = op.origDuration,

@@ -30,28 +30,31 @@ object AudioConverter {
         uri: Uri,
         targetPath: String,
     ): Boolean {
+        var extractor: MediaExtractor? = null
+        var decoder: MediaCodec? = null
+        var decoderStarted = false
         return try {
-            val extractor =
+            val activeExtractor =
                 MediaExtractor().apply {
                     setDataSource(context, uri, null)
                 }
+            extractor = activeExtractor
 
             var trackIndex = -1
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
+            for (i in 0 until activeExtractor.trackCount) {
+                val format = activeExtractor.getTrackFormat(i)
                 if (format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
                     trackIndex = i
                     break
                 }
             }
             if (trackIndex < 0) {
-                extractor.release()
                 android.util.Log.e("JujiDaw", "AudioConverter: no audio track in URI")
                 return false
             }
 
-            extractor.selectTrack(trackIndex)
-            val inputFormat = extractor.getTrackFormat(trackIndex)
+            activeExtractor.selectTrack(trackIndex)
+            val inputFormat = activeExtractor.getTrackFormat(trackIndex)
             val mime = inputFormat.getString(MediaFormat.KEY_MIME) ?: "audio/raw"
 
             var sampleRate =
@@ -80,62 +83,74 @@ object AudioConverter {
                 }
             }
 
-            val decoder = MediaCodec.createDecoderByType(mime)
-            decoder.configure(inputFormat, null, null, 0)
-            decoder.start()
+            val activeDecoder = MediaCodec.createDecoderByType(mime)
+            decoder = activeDecoder
+            activeDecoder.configure(inputFormat, null, null, 0)
+            activeDecoder.start()
+            decoderStarted = true
 
             val bufferInfo = MediaCodec.BufferInfo()
             val pcmStream = ByteArrayOutputStream(65536)
             var isInputEOS = false
             var formatCaptured = false
+            var eosIdleLoops = 0
 
             while (true) {
                 if (!isInputEOS) {
-                    val inputIndex = decoder.dequeueInputBuffer(10_000)
+                    val inputIndex = activeDecoder.dequeueInputBuffer(10_000)
                     if (inputIndex >= 0) {
-                        val inputBuf = decoder.getInputBuffer(inputIndex)!!
-                        val sampleSize = extractor.readSampleData(inputBuf, 0)
+                        val inputBuf = activeDecoder.getInputBuffer(inputIndex)!!
+                        val sampleSize = activeExtractor.readSampleData(inputBuf, 0)
                         if (sampleSize < 0) {
-                            decoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            activeDecoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             isInputEOS = true
                         } else {
-                            decoder.queueInputBuffer(inputIndex, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
+                            activeDecoder.queueInputBuffer(inputIndex, 0, sampleSize, activeExtractor.sampleTime, 0)
+                            activeExtractor.advance()
                         }
                     }
                 }
 
-                val outputIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                val outputIndex = activeDecoder.dequeueOutputBuffer(bufferInfo, 10_000)
                 when {
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        updateFromOutputFormat(decoder.outputFormat)
+                        eosIdleLoops = 0
+                        updateFromOutputFormat(activeDecoder.outputFormat)
                         formatCaptured = true
                     }
                     outputIndex >= 0 -> {
+                        eosIdleLoops = 0
                         if (!formatCaptured) {
-                            runCatching { updateFromOutputFormat(decoder.outputFormat) }
+                            runCatching { updateFromOutputFormat(activeDecoder.outputFormat) }
                             formatCaptured = true
                         }
                         if (bufferInfo.size > 0) {
-                            val outputBuf = decoder.getOutputBuffer(outputIndex)!!
+                            val outputBuf = activeDecoder.getOutputBuffer(outputIndex)!!
                             val chunk = ByteArray(bufferInfo.size)
                             outputBuf.position(bufferInfo.offset)
                             outputBuf.get(chunk)
                             val chunk16 = convertPcmToInt16Le(chunk, pcmEncoding)
                             pcmStream.write(chunk16)
                         }
-                        decoder.releaseOutputBuffer(outputIndex, false)
+                        activeDecoder.releaseOutputBuffer(outputIndex, false)
 
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             break
                         }
                     }
+                    isInputEOS -> {
+                        if (++eosIdleLoops > 500) {
+                            android.util.Log.e("JujiDaw", "AudioConverter: timed out waiting for output EOS on $uri")
+                            return false
+                        }
+                    }
                 }
             }
 
-            decoder.stop()
-            decoder.release()
-            extractor.release()
+            if (pcmStream.size() == 0) {
+                android.util.Log.e("JujiDaw", "AudioConverter: decoded 0 PCM bytes from $uri")
+                return false
+            }
 
             writeWavFile(
                 pcmData = pcmStream.toByteArray(),
@@ -152,19 +167,35 @@ object AudioConverter {
         } catch (e: Exception) {
             android.util.Log.e("JujiDaw", "AudioConverter: error converting $uri", e)
             false
+        } finally {
+            if (decoderStarted) {
+                runCatching { decoder?.stop() }
+            }
+            runCatching { decoder?.release() }
+            runCatching { extractor?.release() }
         }
     }
 
     /**
-     * Converts raw little-endian MediaCodec PCM frames (`ENCODING_PCM_16BIT`,
-     * `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, or `ENCODING_PCM_32BIT`)
-     * into signed 16-bit LE PCM bytes without changing timing or pitch.
+     * Converts raw little-endian MediaCodec PCM frames (`ENCODING_PCM_8BIT`,
+     * `ENCODING_PCM_16BIT`, `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`,
+     * or `ENCODING_PCM_32BIT`) into signed 16-bit LE PCM bytes without changing
+     * timing or pitch.
      */
     internal fun convertPcmToInt16Le(
         rawBytes: ByteArray,
         pcmEncoding: Int,
     ): ByteArray {
         return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val out = ByteArray(rawBytes.size * 2)
+                for (i in rawBytes.indices) {
+                    val scaled = ((rawBytes[i].toInt() and 0xFF) - 128) shl 8
+                    out[i * 2] = (scaled and 0xFF).toByte()
+                    out[i * 2 + 1] = ((scaled shr 8) and 0xFF).toByte()
+                }
+                out
+            }
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 val sampleCount = rawBytes.size / 4
                 val inBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -218,9 +249,11 @@ object AudioConverter {
         path: String,
         normalizePeak: Boolean = false,
     ) {
+        val safeSampleRate = sampleRate.coerceIn(8000, 192000)
         val monoData: ByteArray =
             if (channels <= 1) {
-                pcmData
+                val alignedSize = pcmData.size and 1.inv()
+                if (alignedSize == pcmData.size) pcmData else pcmData.copyOf(alignedSize)
             } else {
                 val frameSize = channels * 2
                 val frameCount = pcmData.size / frameSize
@@ -248,7 +281,7 @@ object AudioConverter {
         FileOutputStream(path).use { out ->
             val dataSize = finalData.size
             val fileSize = 36 + dataSize
-            val byteRate = sampleRate * 1 * 2
+            val byteRate = safeSampleRate * 1 * 2
             val blockAlign = 1 * 2
 
             val header =
@@ -261,7 +294,7 @@ object AudioConverter {
                     putInt(16)
                     putShort(1)
                     putShort(1)
-                    putInt(sampleRate)
+                    putInt(safeSampleRate)
                     putInt(byteRate)
                     putShort(blockAlign.toShort())
                     putShort(16)

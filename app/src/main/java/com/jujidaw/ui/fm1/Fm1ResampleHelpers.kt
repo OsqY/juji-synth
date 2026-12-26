@@ -1,6 +1,7 @@
 package com.jujidaw.ui.fm1
 
 import com.jujidaw.project.PadSettings
+import com.jujidaw.project.ProjectRepository
 import com.jujidaw.project.StudioEditKind
 import com.jujidaw.project.StudioSessionController
 import com.jujidaw.project.TrackSoundSource
@@ -262,7 +263,7 @@ internal object WavTrimWriter {
                     raf.seek(nextPos)
                 }
 
-                if (sampleRate <= 0 || channels <= 0 || bitsPerSample <= 0 || dataOffset < 0) {
+                if (sampleRate <= 0 || channels <= 0 || bitsPerSample !in setOf(8, 16, 24, 32) || dataOffset < 0) {
                     return null
                 }
                 val bytesPerFrame = channels * (bitsPerSample / 8)
@@ -291,7 +292,9 @@ internal object WavTrimWriter {
         val bytesPerFrame = meta.channels * (meta.bitsPerSample / 8)
         val safeStart = startFrame.coerceIn(0, meta.totalFrames - 1)
         val safeEnd = endFrame.coerceIn(safeStart + 1, meta.totalFrames)
-        val byteCount = (safeEnd - safeStart) * bytesPerFrame
+        val byteCountLong = (safeEnd - safeStart).toLong() * bytesPerFrame.toLong()
+        if (byteCountLong <= 0L || byteCountLong > Int.MAX_VALUE.toLong()) return null
+        val byteCount = byteCountLong.toInt()
         return try {
             RandomAccessFile(srcFile, "r").use { raf ->
                 raf.seek(meta.dataOffset.toLong() + safeStart.toLong() * bytesPerFrame.toLong())
@@ -333,9 +336,11 @@ internal object WavTrimWriter {
             header.put("data".toByteArray(Charsets.US_ASCII))
             header.putInt(dataSize)
 
-            dstFile.outputStream().use { out ->
-                out.write(header.array())
-                out.write(pcmBytes)
+            ProjectRepository.writeFileAtomically(dstFile) { tmpFile ->
+                tmpFile.outputStream().use { out ->
+                    out.write(header.array())
+                    out.write(pcmBytes)
+                }
             }
             true
         } catch (_: Exception) {

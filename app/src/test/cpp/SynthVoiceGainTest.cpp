@@ -1,4 +1,8 @@
 #include "AudioClipPlayer.h"
+#include "WavWriter.h"
+#include <cstdio>
+#include <fstream>
+#include <limits>
 #include "Envelope.h"
 #include "Filter.h"
 #include "MasterBus.h"
@@ -323,6 +327,256 @@ void testSamplerAndAudioClipHeadroomParity() {
     REQUIRE(std::abs(samplerSample - clipSample) < 0.01f);
 }
 
+void writeLe16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+}
+
+void writeLe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void writeBytes(const char* path, const std::vector<uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.is_open());
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    REQUIRE(out.good());
+}
+
+void testSampleBufferWavHardeningAndWavWriterNaNSafety() {
+    // 1. Null path must fail cleanly.
+    SampleBuffer nullBuf;
+    REQUIRE(!nullBuf.loadFromWav(nullptr));
+
+    // 2. Odd-sized JUNK chunk (5 bytes + 1 pad byte) before data must stay aligned.
+    {
+        const char* path = "/tmp/juji_sb_odd_junk.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 54u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 44100u);
+        writeLe32(bytes, 88200u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'J', 'U', 'N', 'K'});
+        writeLe32(bytes, 5u);
+        bytes.insert(bytes.end(), {1, 2, 3, 4, 5, 0}); // 5 payload + 1 RIFF pad byte
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 8u);
+        writeLe16(bytes, 0x2000u);
+        writeLe16(bytes, 0x4000u);
+        writeLe16(bytes, 0x6000u);
+        writeLe16(bytes, 0x0000u);
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(buf.loadFromWav(path));
+        REQUIRE(buf.getNumFrames() == 4);
+        REQUIRE(std::abs(buf.getSample(1, 0) - 0.5f) < 1e-4f);
+        std::remove(path);
+    }
+
+    // 3. Malformed WAVs: 0 channels, 0 bits, chunkSize = 0xFFFFFFFF, lying 500 MB data chunk.
+    {
+        const char* path = "/tmp/juji_sb_zero_ch.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 40u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 0u);
+        writeLe32(bytes, 44100u);
+        writeLe32(bytes, 88200u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 4u);
+        writeLe32(bytes, 0u);
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(!buf.loadFromWav(path));
+        std::remove(path);
+    }
+    {
+        const char* path = "/tmp/juji_sb_zero_bps.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 40u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 44100u);
+        writeLe32(bytes, 88200u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 0u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 4u);
+        writeLe32(bytes, 0u);
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(!buf.loadFromWav(path));
+        std::remove(path);
+    }
+    {
+        const char* path = "/tmp/juji_sb_bad_chunk.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 16u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'J', 'U', 'N', 'K'});
+        writeLe32(bytes, 0xFFFFFFFFu);
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(!buf.loadFromWav(path));
+        std::remove(path);
+    }
+    {
+        const char* path = "/tmp/juji_sb_lying_data.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 44u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 44100u);
+        writeLe32(bytes, 88200u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 500u * 1024u * 1024u);
+        for (int i = 0; i < 4; ++i) writeLe16(bytes, 0x1000u);
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(buf.loadFromWav(path));
+        REQUIRE(buf.getNumFrames() == 4);
+        std::remove(path);
+    }
+
+    // 4. Float32 WAV with NaN and +Inf must sanitize to 0.0f.
+    {
+        const char* path = "/tmp/juji_sb_float_nan.wav";
+        const float samples[4] = {0.5f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -2.0f};
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 36u + sizeof(samples));
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 3u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 48000u);
+        writeLe32(bytes, 48000u * 4u);
+        writeLe16(bytes, 4u);
+        writeLe16(bytes, 32u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, sizeof(samples));
+        const uint8_t* raw = reinterpret_cast<const uint8_t*>(samples);
+        bytes.insert(bytes.end(), raw, raw + sizeof(samples));
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(buf.loadFromWav(path));
+        REQUIRE(buf.getNumFrames() == 4);
+        REQUIRE(std::abs(buf.getSample(0, 0) - 0.5f) < 1e-6f);
+        REQUIRE(buf.getSample(1, 0) == 0.0f);
+        REQUIRE(buf.getSample(2, 0) == 0.0f);
+        REQUIRE(buf.getSample(3, 0) == -1.0f);
+        std::remove(path);
+    }
+
+    // 5. 8-bit unsigned PCM WAV decodes accurately.
+    {
+        const char* path = "/tmp/juji_sb_pcm8.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 39u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 22050u);
+        writeLe32(bytes, 22050u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 8u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 3u);
+        bytes.insert(bytes.end(), {0x00u, 0x80u, 0xFFu});
+        writeBytes(path, bytes);
+        SampleBuffer buf;
+        REQUIRE(buf.loadFromWav(path));
+        REQUIRE(buf.getNumFrames() == 3);
+        REQUIRE(std::abs(buf.getSample(0, 0) - (-1.0f)) < 1e-4f);
+        REQUIRE(std::abs(buf.getSample(1, 0) - 0.0f) < 1e-4f);
+        REQUIRE(std::abs(buf.getSample(2, 0) - (127.0f / 128.0f)) < 1e-4f);
+        std::remove(path);
+    }
+
+    // 6. getSampleInterpolated guards NaN and negative frame indices.
+    {
+        SampleBuffer buf({0.25f, 0.75f}, 48000, 1);
+        REQUIRE(buf.getSampleInterpolated(std::numeric_limits<float>::quiet_NaN(), 0) == 0.0f);
+        REQUIRE(buf.getSampleInterpolated(-1.5f, 0) == 0.0f);
+        REQUIRE(buf.getSampleInterpolated(2.0f, 0) == 0.0f);
+        REQUIRE(std::abs(buf.getSampleInterpolated(0.5f, 0) - 0.5f) < 1e-5f);
+    }
+
+    // 7. WavWriter::write handles NaN/Inf without UBSan float-to-int UB.
+    {
+        const char* path = "/tmp/juji_ww_nan.wav";
+        SampleBuffer buf({0.5f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -0.5f}, 48000, 1);
+        REQUIRE(WavWriter::write(buf, path));
+        SampleBuffer roundTrip;
+        REQUIRE(roundTrip.loadFromWav(path));
+        REQUIRE(roundTrip.getNumFrames() == 4);
+        REQUIRE(std::abs(roundTrip.getSample(0, 0) - 0.5f) < 1e-3f);
+        REQUIRE(roundTrip.getSample(1, 0) == 0.0f);
+        REQUIRE(roundTrip.getSample(2, 0) == 0.0f);
+        REQUIRE(std::abs(roundTrip.getSample(3, 0) - (-0.5f)) < 1e-3f);
+        std::remove(path);
+    }
+}
+
+void testAudioClipPlayerEdgeCases() {
+    AudioClipPlayer player;
+    player.init(48000.0);
+    player.setGain(1.0f);
+
+    // Empty buffer or past-end offset deactivates cleanly with 0.0f output.
+    auto emptyBuf = std::make_shared<SampleBuffer>();
+    player.setBuffer(emptyBuf);
+    player.start(0, 0, 0);
+    REQUIRE(!player.isActive());
+
+    auto stereoBuf = std::make_shared<SampleBuffer>(
+        std::vector<float>{0.8f, -0.4f, 0.8f, -0.4f}, 48000, 2);
+    player.setBuffer(stereoBuf);
+    player.start(10, 0, 0);
+    float outL = 1.0f, outR = 1.0f;
+    player.processStereo(outL, outR);
+    REQUIRE(outL == 0.0f && outR == 0.0f);
+    REQUIRE(!player.isActive());
+
+    // Stereo preserves distinct L/R with matched -6 dB headroom.
+    player.start(0, 0, 0);
+    player.processStereo(outL, outR);
+    REQUIRE(std::abs(outL - 0.4f) < 1e-5f);
+    REQUIRE(std::abs(outR - (-0.2f)) < 1e-5f);
+
+    // Mono duplicates cleanly to L and R.
+    auto monoBuf = std::make_shared<SampleBuffer>(std::vector<float>{0.6f, 0.6f}, 48000, 1);
+    player.setBuffer(monoBuf);
+    player.start(0, 0, 0);
+    player.processStereo(outL, outR);
+    REQUIRE(std::abs(outL - 0.3f) < 1e-5f);
+    REQUIRE(std::abs(outR - 0.3f) < 1e-5f);
+}
+
 } // namespace
 
 int main() {
@@ -333,6 +587,8 @@ int main() {
     testExtensibleWavLoadsWithoutOvershoot();
     testMixerPostFaderSendsAndUnityPanAndSoftLimiter();
     testSamplerAndAudioClipHeadroomParity();
+    testSampleBufferWavHardeningAndWavWriterNaNSafety();
+    testAudioClipPlayerEdgeCases();
     std::cout << "Juji DSP host tests passed\n";
     return 0;
 }

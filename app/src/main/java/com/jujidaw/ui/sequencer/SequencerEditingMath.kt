@@ -1,6 +1,41 @@
 package com.jujidaw.ui.sequencer
 
+import com.jujidaw.model.PianoRollNote
 import kotlin.math.roundToInt
+
+/**
+ * Maps a piano-roll vertical touch coordinate into a MIDI note clamped to `[minNote, maxNote]`.
+ */
+internal fun pianoRollNoteFromY(
+    touchY: Float,
+    cellHeightPx: Float,
+    minNote: Int,
+    maxNote: Int,
+): Int {
+    val safeMin = minOf(minNote, maxNote)
+    val safeMax = maxOf(minNote, maxNote)
+    if (!touchY.isFinite() || !cellHeightPx.isFinite() || cellHeightPx <= 0f) {
+        return safeMax
+    }
+    val row = (touchY / cellHeightPx).toInt()
+    return (safeMax - row).coerceIn(safeMin, safeMax)
+}
+
+/**
+ * Finds the index of the piano-roll note hit by a fractional column coordinate `[startStep, startStep + duration)`.
+ */
+internal fun findPianoRollNoteHitIndex(
+    notes: List<PianoRollNote>,
+    touchCol: Float,
+    midiNote: Int,
+): Int {
+    if (!touchCol.isFinite()) return -1
+    return notes.indexOfFirst { n ->
+        n.note == midiNote &&
+            touchCol >= n.startStep &&
+            touchCol < n.startStep + n.duration
+    }
+}
 
 /**
  * Computes snapped piano-roll `(startStep, midiNote)` during a note move drag.

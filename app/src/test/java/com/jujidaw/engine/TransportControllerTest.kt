@@ -1404,4 +1404,23 @@ class TransportControllerTest {
         assertEquals((TICKS_PER_STEP * 2).toLong(), snap.ticks[3])
         assertEquals(1, snap.kinds[3]) // NoteOff
     }
+
+    @Test
+    fun setTempoIgnoresNaNAndNonPositiveValues() {
+        val controller = TransportController(sampleRate = 48000, scheduler = FakeSynthEngineScheduler())
+        controller.setTempo(132f)
+        assertEquals(132f, controller.transportState.tempoBpm, 1e-5f)
+
+        controller.setTempo(Float.NaN)
+        assertEquals(132f, controller.transportState.tempoBpm, 1e-5f)
+
+        controller.setTempo(Float.POSITIVE_INFINITY)
+        assertEquals(132f, controller.transportState.tempoBpm, 1e-5f)
+
+        controller.setTempo(0f)
+        assertEquals(132f, controller.transportState.tempoBpm, 1e-5f)
+
+        controller.setTempo(-120f)
+        assertEquals(132f, controller.transportState.tempoBpm, 1e-5f)
+    }
 }

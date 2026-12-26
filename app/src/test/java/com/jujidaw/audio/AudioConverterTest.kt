@@ -205,4 +205,48 @@ class AudioConverterTest {
         val buf32 = ByteBuffer.wrap(from32).order(ByteOrder.LITTLE_ENDIAN)
         assertEquals(0x2000, buf32.short.toInt())
     }
+
+    @Test
+    fun convertPcmToInt16Le_decodes8BitAndClampsNonFiniteAndOverrangeFloats() {
+        val pcm8 = byteArrayOf(0x00, 0x80.toByte(), 0xFF.toByte())
+        val from8 = AudioConverter.convertPcmToInt16Le(pcm8, AudioFormat.ENCODING_PCM_8BIT)
+        val buf8 = ByteBuffer.wrap(from8).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(-32768, buf8.short.toInt())
+        assertEquals(0, buf8.short.toInt())
+        assertEquals(32512, buf8.short.toInt())
+
+        val floatBytes = ByteArray(16)
+        ByteBuffer.wrap(floatBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(Float.NaN)
+            putFloat(Float.POSITIVE_INFINITY)
+            putFloat(-2.0f)
+            putFloat(2.0f)
+        }
+        val fromFloat = AudioConverter.convertPcmToInt16Le(floatBytes, AudioFormat.ENCODING_PCM_FLOAT)
+        val floatBuf = ByteBuffer.wrap(fromFloat).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0, floatBuf.short.toInt())
+        assertEquals(0, floatBuf.short.toInt())
+        assertEquals(-32767, floatBuf.short.toInt())
+        assertEquals(32767, floatBuf.short.toInt())
+    }
+
+    @Test
+    fun writeWavFile_alignsOddMonoInputAndClampsSampleRate() {
+        tmpDir.mkdirs()
+        val outFile = File(tmpDir, "aligned-clamped.wav")
+        // 5 bytes (odd) -> must align to 4 bytes (2 samples)
+        AudioConverter.writeWavFile(
+            pcmData = byteArrayOf(0x00, 0x10, 0x00, 0x20, 0x7F),
+            sampleRate = 1000, // below 8000 -> clamped to 8000
+            channels = 1,
+            path = outFile.absolutePath,
+        )
+        val buf = ByteBuffer.wrap(outFile.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        buf.position(24)
+        assertEquals(8000, buf.int) // sampleRate clamped
+        assertEquals(16000, buf.int) // byteRate = 8000 * 1 * 2
+        buf.position(40)
+        assertEquals(4, buf.int) // dataSize aligned to 2-byte mono frames
+        outFile.delete()
+    }
 }

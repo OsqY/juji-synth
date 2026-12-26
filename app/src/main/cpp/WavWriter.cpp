@@ -1,9 +1,10 @@
 #include "WavWriter.h"
 #include "SampleBuffer.h"
-#include <fstream>
-#include <cstring>
-#include <cstdint>
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
 
 namespace {
 
@@ -27,6 +28,7 @@ inline void writeFourCC(std::ostream& os, const char (&four)[5]) {
 }
 
 inline float clampSample(float v) {
+    if (!std::isfinite(v)) return 0.0f;
     if (v > 1.0f) return 1.0f;
     if (v < -1.0f) return -1.0f;
     return v;
@@ -37,18 +39,21 @@ inline float clampSample(float v) {
 bool WavWriter::write(const SampleBuffer& buffer, const char* path) {
     if (path == nullptr || !buffer.isLoaded()) return false;
 
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) return false;
-
     const int sampleRate = buffer.getSampleRate();
     const int channels = buffer.getChannels();
     const int numFrames = buffer.getNumFrames();
-    if (channels <= 0 || channels > 2) return false;
+    if (sampleRate <= 0 || numFrames <= 0 || channels <= 0 || channels > 2) return false;
 
     const uint16_t bitsPerSample = 16;
     const uint16_t blockAlign = static_cast<uint16_t>(channels * bitsPerSample / 8);
+    const uint64_t dataBytes64 = static_cast<uint64_t>(numFrames) * blockAlign;
+    if (dataBytes64 > 0xFFFFFFFFu - 36u) return false;
+
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file.is_open()) return false;
+
     const uint32_t byteRate = static_cast<uint32_t>(sampleRate) * blockAlign;
-    const uint32_t dataBytes = static_cast<uint32_t>(numFrames) * blockAlign;
+    const uint32_t dataBytes = static_cast<uint32_t>(dataBytes64);
     const uint32_t riffSize = 36 + dataBytes;
 
     writeFourCC(file, "RIFF");

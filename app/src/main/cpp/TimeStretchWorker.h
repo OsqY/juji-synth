@@ -48,6 +48,7 @@ public:
     using CompletionCallback = void (*)(void* env, void* userData,
                                         int padIndex, int success);
     void setCompletionCallback(CompletionCallback cb, void* userData) {
+        std::lock_guard<std::mutex> lock(mutex_);
         completionCb_ = cb;
         completionUserData_ = userData;
     }

@@ -243,9 +243,11 @@ Java_com_jujidaw_audio_SynthEngine_nativePanic(JNIEnv* env, jclass /*clazz*/) {
 JNIEXPORT void JNICALL
 Java_com_jujidaw_audio_SynthEngine_nativeGetWaveform(JNIEnv* env, jclass /*clazz*/,
                                                        jfloatArray buffer) {
+    if (buffer == nullptr) return;
     jsize size = env->GetArrayLength(buffer);
     if (size <= 0) return;
     jfloat* elements = env->GetFloatArrayElements(buffer, nullptr);
+    if (elements == nullptr) return;
     SynthEngine::getInstance().getAudioEngine().getWaveform(elements, size);
     env->ReleaseFloatArrayElements(buffer, elements, 0);
 }
@@ -339,12 +341,14 @@ Java_com_jujidaw_audio_SynthEngine_nativeGetSequencerLooping(JNIEnv* env, jclass
 JNIEXPORT void JNICALL
 Java_com_jujidaw_audio_SynthEngine_nativeApplySynthState(JNIEnv* env, jclass /*clazz*/,
                                                            jfloatArray values) {
+    if (values == nullptr) return;
     jsize count = env->GetArrayLength(values);
     if (count != AudioEngine::SYNTH_PARAM_COUNT) {
         LOGE("nativeApplySynthState: expected %d params, got %d", AudioEngine::SYNTH_PARAM_COUNT, static_cast<int>(count));
         return;
     }
     jfloat* elements = env->GetFloatArrayElements(values, nullptr);
+    if (elements == nullptr) return;
     SynthEngine::getInstance().getAudioEngine().setAllParamsFromArray(elements, count);
     env->ReleaseFloatArrayElements(values, elements, JNI_ABORT);
 }
@@ -366,6 +370,7 @@ JNIEXPORT void JNICALL
 Java_com_jujidaw_audio_SynthEngine_nativeSetSequencerSteps(JNIEnv* env, jclass /*clazz*/,
                                                               jintArray notes, jintArray velocities,
                                                               jfloatArray gates, jfloatArray automation) {
+    if (notes == nullptr || velocities == nullptr || gates == nullptr || automation == nullptr) return;
     jsize count = env->GetArrayLength(notes);
     if (count != SEQUENCER_STEPS) return;
     if (env->GetArrayLength(velocities) != SEQUENCER_STEPS) return;
@@ -376,6 +381,14 @@ Java_com_jujidaw_audio_SynthEngine_nativeSetSequencerSteps(JNIEnv* env, jclass /
     jint* velArr = env->GetIntArrayElements(velocities, nullptr);
     jfloat* gateArr = env->GetFloatArrayElements(gates, nullptr);
     jfloat* autoArr = env->GetFloatArrayElements(automation, nullptr);
+
+    if (notesArr == nullptr || velArr == nullptr || gateArr == nullptr || autoArr == nullptr) {
+        if (notesArr != nullptr) env->ReleaseIntArrayElements(notes, notesArr, JNI_ABORT);
+        if (velArr != nullptr) env->ReleaseIntArrayElements(velocities, velArr, JNI_ABORT);
+        if (gateArr != nullptr) env->ReleaseFloatArrayElements(gates, gateArr, JNI_ABORT);
+        if (autoArr != nullptr) env->ReleaseFloatArrayElements(automation, autoArr, JNI_ABORT);
+        return;
+    }
 
     std::array<SequencerStep, SEQUENCER_STEPS> steps;
     for (int i = 0; i < SEQUENCER_STEPS; i++) {
@@ -792,6 +805,11 @@ Java_com_jujidaw_audio_SynthEngine_nativeLoadAudioClip(JNIEnv* env, jclass /*cla
     if (clipId == nullptr || path == nullptr) return JNI_FALSE;
     const char* cid = env->GetStringUTFChars(clipId, nullptr);
     const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (cid == nullptr || cpath == nullptr) {
+        if (cid != nullptr) env->ReleaseStringUTFChars(clipId, cid);
+        if (cpath != nullptr) env->ReleaseStringUTFChars(path, cpath);
+        return JNI_FALSE;
+    }
     bool ok = SynthEngine::getInstance().getAudioEngine().loadAudioClip(cid, cpath);
     env->ReleaseStringUTFChars(clipId, cid);
     env->ReleaseStringUTFChars(path, cpath);
@@ -803,6 +821,7 @@ Java_com_jujidaw_audio_SynthEngine_nativeUnloadAudioClip(JNIEnv* env, jclass /*c
                                                           jstring clipId) {
     if (clipId == nullptr) return;
     const char* cid = env->GetStringUTFChars(clipId, nullptr);
+    if (cid == nullptr) return;
     SynthEngine::getInstance().getAudioEngine().unloadAudioClip(cid);
     env->ReleaseStringUTFChars(clipId, cid);
 }
@@ -813,6 +832,7 @@ Java_com_jujidaw_audio_SynthEngine_nativeStartAudioClip(JNIEnv* env, jclass /*cl
                                                          jint startOffsetInBuffer) {
     if (clipId == nullptr || trackIndex < 0) return JNI_FALSE;
     const char* cid = env->GetStringUTFChars(clipId, nullptr);
+    if (cid == nullptr) return JNI_FALSE;
     bool ok = SynthEngine::getInstance().getAudioEngine().startAudioClip(
         cid, trackIndex, startOffsetInBuffer);
     env->ReleaseStringUTFChars(clipId, cid);

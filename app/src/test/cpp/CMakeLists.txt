@@ -115,6 +115,7 @@ add_executable(juji_dsp_host_test
     ../../main/cpp/Chorus.cpp
     ../../main/cpp/SamplerVoice.cpp
     ../../main/cpp/SampleBuffer.cpp
+    ../../main/cpp/WavWriter.cpp
     ../../main/cpp/MixerChannel.cpp
     ../../main/cpp/MasterBus.cpp
     ../../main/cpp/AudioClipPlayer.cpp

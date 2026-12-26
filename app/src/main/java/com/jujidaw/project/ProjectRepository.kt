@@ -5,12 +5,10 @@ import android.net.Uri
 import com.jujidaw.audio.AudioConverter
 import com.jujidaw.audio.SynthEngine
 import com.jujidaw.audio.jiant.JiantModuleBackend
-import com.jujidaw.audio.jiant.JiantNativeBridge
 import com.jujidaw.engine.TransportController
 import com.jujidaw.model.AudioClip
-import com.jujidaw.model.TransportPosition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
@@ -49,8 +47,8 @@ data class ProjectInfo(
  *   `projects/<name>/samples/` with flat file names.
  * - All audio clips store paths relative to the project directory.
  * - `[SynthEngine]` is already initialised before calling [loadProject].
- * - [exportMix] and [exportStems] rely on real-time playback + engine recording
- *   as a fallback. Proper offline render requires future JNI additions.
+ * - [exportMix] and [exportStems] use deterministic offline rendering via
+ *   `SynthEngine.renderOfflineToWav` and restart the engine in a `finally` block.
  */
 class ProjectRepository(private val context: Context) {
 
@@ -133,7 +131,9 @@ class ProjectRepository(private val context: Context) {
             }
 
             val jsonString = json.encodeToString(normalizedProject)
-            File(projectDir, "project.json").writeText(jsonString)
+            writeFileAtomically(File(projectDir, "project.json")) { tmpFile ->
+                tmpFile.writeText(jsonString)
+            }
             val registeredIds =
                 TrackInstrumentRegistry.registeredModules()
                     .filter { it.fm1Config != null }
@@ -159,6 +159,8 @@ class ProjectRepository(private val context: Context) {
                 },
             )
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -180,6 +182,8 @@ class ProjectRepository(private val context: Context) {
                 return@withContext Result.failure(IOException("Project name does not match its directory"))
             }
             validateLoadedAudio(projectDir, project)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -195,6 +199,8 @@ class ProjectRepository(private val context: Context) {
                 projectDir.deleteRecursively()
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -257,6 +263,8 @@ class ProjectRepository(private val context: Context) {
             }
             newDir.resolve(backupJson.name).delete()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -291,6 +299,8 @@ class ProjectRepository(private val context: Context) {
                 ProjectPathPolicy.relativeAudioPath(projectDir, outFile.absolutePath)
                     ?: return@withContext Result.failure(IOException("Cannot normalize imported audio path")),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -313,6 +323,8 @@ class ProjectRepository(private val context: Context) {
                     ProjectPathPolicy.relativeAudioPath(projectDir, wavFile.absolutePath)
                         ?: return@withContext Result.failure(IOException("Cannot normalize imported pad path")),
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -473,15 +485,20 @@ class ProjectRepository(private val context: Context) {
 
             onProgress(0f)
             transportController.pushScheduleSnapshot()
-            SynthEngine.stop()
-            onProgress(0.2f)
-
-            val ok = SynthEngine.renderOfflineToWav(outputPath, trackIndex = -1, totalSamples = timing.totalSamples)
-            onProgress(0.95f)
-            SynthEngine.start()
-            onProgress(1f)
-
-            if (ok) Result.success(Unit) else Result.failure(IOException("Offline render failed"))
+            val result =
+                runWithEngineStoppedForExport(
+                    stop = SynthEngine::stop,
+                    start = SynthEngine::start,
+                ) {
+                    onProgress(0.2f)
+                    val ok = SynthEngine.renderOfflineToWav(outputPath, trackIndex = -1, totalSamples = timing.totalSamples)
+                    onProgress(0.95f)
+                    if (ok) Result.success(Unit) else Result.failure(IOException("Offline render failed"))
+                }
+            if (result.isSuccess) onProgress(1f)
+            result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -507,18 +524,24 @@ class ProjectRepository(private val context: Context) {
                 .getOrElse { return@withContext Result.failure(it) }
 
             transportController.pushScheduleSnapshot()
-            SynthEngine.stop()
-
-            for (track in 0 until trackCount) {
-                val stemPath = File(outputDir, "stem_track_${track + 1}.wav").absolutePath
-                SynthEngine.renderOfflineToWav(stemPath, trackIndex = track, totalSamples = timing.totalSamples)
-                onProgress((track + 1).toFloat() / trackCount)
-            }
-
-            SynthEngine.start()
-
-            onProgress(1f)
-            Result.success(Unit)
+            val result =
+                runWithEngineStoppedForExport(
+                    stop = SynthEngine::stop,
+                    start = SynthEngine::start,
+                ) {
+                    runStemExportLoop(
+                        trackCount = trackCount,
+                        renderTrack = { track ->
+                            val stemPath = File(outputDir, "stem_track_${track + 1}.wav").absolutePath
+                            SynthEngine.renderOfflineToWav(stemPath, trackIndex = track, totalSamples = timing.totalSamples)
+                        },
+                        onProgress = onProgress,
+                    )
+                }
+            if (result.isSuccess) onProgress(1f)
+            result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -649,11 +672,38 @@ class ProjectRepository(private val context: Context) {
             }
         }
 
-        private inline fun writeFileAtomically(
+        internal inline fun runWithEngineStoppedForExport(
+            stop: () -> Unit,
+            start: () -> Unit,
+            block: () -> Result<Unit>,
+        ): Result<Unit> {
+            stop()
+            return try {
+                block()
+            } finally {
+                start()
+            }
+        }
+
+        internal inline fun runStemExportLoop(
+            trackCount: Int,
+            renderTrack: (Int) -> Boolean,
+            onProgress: (Float) -> Unit,
+        ): Result<Unit> {
+            for (track in 0 until trackCount) {
+                if (!renderTrack(track)) {
+                    return Result.failure(IOException("Offline stem render failed for track ${track + 1}"))
+                }
+                onProgress((track + 1).toFloat() / trackCount)
+            }
+            return Result.success(Unit)
+        }
+
+        internal inline fun writeFileAtomically(
             targetFile: File,
             writeToTmp: (File) -> Unit,
         ) {
-            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
             try {
                 writeToTmp(tmpFile)
                 if (!tmpFile.renameTo(targetFile)) {

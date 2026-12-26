@@ -58,3 +58,75 @@
 - **Why:** Clears the `DataExtractionRules` Lint warning and ensures Android 12+ cloud/device-transfer backups behave intentionally for user audio projects.
 - **Risk:** Product decision required on whether large user audio files/projects should be backed up to cloud storage or excluded.
 - **Effort:** Low
+
+### Coalesce Piano Roll note drags into a single `StudioSessionStore` undo transaction
+- **Category:** Refactor
+- **Flagged by:** Arquiteto de Software, UX
+- **What:** Keep a local preview list during Piano Roll `MOVE`/`RESIZE` drags in `SequencerScreen.kt` and emit `onNotesChange` once on `onDragEnd` (restoring on `onDragCancel`) rather than updating state on every drag frame.
+- **Where:** `app/src/main/java/com/jujidaw/ui/sequencer/SequencerScreen.kt`, `SequencerViewModel.kt`
+- **Why:** Matches the single-gesture = single-undo-transaction contract and eliminates unnecessary recompositions during rapid drags.
+- **Risk:** Touches `SequencerScreen` live preview state and `SequencerViewModel` persistence/undo path; requires Compose gesture verification.
+- **Effort:** Medium
+
+### Clean up partial stem WAV files and consider fsync on `saveProject`
+- **Category:** UI-UX / Refactor
+- **Flagged by:** PO, Dev Sr
+- **What:** Decide whether `exportStems()` should delete already-written `stem_track_*.wav` files when a later track fails, and whether `ProjectRepository.writeFileAtomically()` should call `FileOutputStream.fd.sync()` before rename.
+- **Where:** `app/src/main/java/com/jujidaw/project/ProjectRepository.kt`
+- **Why:** Avoids misleading partial stem folders on failed exports and strengthens power-loss durability on Android flash storage.
+- **Risk:** Behavioral change on failed exports (users might or might not want partial stems kept); `fsync` adds minor I/O latency on saves.
+- **Effort:** Low
+
+### Stream `AudioConverter.convertToWav()` directly to disk with WAV header patching
+- **Category:** Refactor
+- **Flagged by:** Dev Sr, Arquiteto de Software
+- **What:** Replace the in-memory `ByteArrayOutputStream` accumulation in `AudioConverter.convertToWav()` with streaming `FileOutputStream` writes and a final 44-byte header patch (matching `ScrewWavPicker.kt`), while preserving `writeWavFile()` for callers/tests.
+- **Where:** `app/src/main/java/com/jujidaw/audio/AudioConverter.kt`
+- **Why:** Prevents OOM spikes when importing very long uncompressed/FLAC audio files on low-RAM Android devices.
+- **Risk:** Changes the decode/write architecture of the main audio import path; requires device testing with mono/stereo/multi-channel MP3/AAC/FLAC/WAV imports.
+- **Effort:** Medium
+
+### Add lifecycle `close()` / `destroy()` to cancel `MidiController.telemetryScope`
+- **Category:** Refactor
+- **Flagged by:** Engenheiro de Software, Arquiteto de Software
+- **What:** Expose an explicit `close()`/`destroy()` method on `MidiController` that calls `stopScanning()` and cancels `telemetryScope` (and `MidiRouter` scopes if owned) when recreated in tests or future multi-session lifecycles.
+- **Where:** `app/src/main/java/com/jujidaw/midi/MidiController.kt`
+- **Why:** Eliminates long-lived coroutine scope retention if `MidiController` is ever instantiated outside a process-lifetime singleton.
+- **Risk:** Adds lifecycle contract on `MidiController`; callers must avoid reusing a destroyed instance.
+- **Effort:** Low
+
+### Introduce RAII `JniUtfChars` / `JniArrayView` helpers across remaining `JniBridge.cpp` entrypoints
+- **Category:** Refactor
+- **Flagged by:** Dev Sr, Arquiteto de Software
+- **What:** Wrap remaining `GetStringUTFChars` and `Get*ArrayElements` calls in `JniBridge.cpp` in tiny scoped RAII wrappers with null checks and guaranteed release on early return.
+- **Where:** `app/src/main/cpp/JniBridge.cpp`
+- **Why:** Eliminates repetitive manual release boilerplate and guarantees zero JNI local-ref/pin leaks across ~20 remaining native entrypoints.
+- **Risk:** Touches many JNI entrypoints in `JniBridge.cpp`; best done in one focused reviewed refactor.
+- **Effort:** Low
+
+### Write `WavWriter::write()` atomically via same-directory temp file and rename
+- **Category:** Refactor
+- **Flagged by:** Dev Sr, Engenheiro de Software
+- **What:** Write exported WAV output in `WavWriter::write()` to a temporary file in the same directory and rename it into `path` on success (removing the temp file on failure).
+- **Where:** `app/src/main/cpp/WavWriter.cpp`
+- **Why:** Prevents truncated/corrupt output WAV files if offline export fails or the app is killed mid-write.
+- **Risk:** Minor behavior difference when overwriting an existing file on platforms where `rename` semantics differ; requires verifying offline render export tests.
+- **Effort:** Low
+
+### Refactor `AudioRecorder::onAudioReady()` to lock-free SPSC ring buffer
+- **Category:** Refactor
+- **Flagged by:** Arquiteto de Software, Dev Sr
+- **What:** Replace `std::mutex` + `std::vector::resize()` inside `AudioRecorder::onAudioReady()` with a pre-allocated lock-free SPSC ring drained by a background recording thread.
+- **Where:** `app/src/main/cpp/AudioRecorder.h`, `app/src/main/cpp/AudioRecorder.cpp`
+- **Why:** Eliminates priority-inversion locks and heap allocations on the Oboe real-time input callback thread.
+- **Risk:** Introduces a dedicated worker thread and ring-buffer lifecycle; requires physical-device mic recording verification.
+- **Effort:** Medium
+
+### Add explicit `close()` / `destroy()` to cancel `AutomationRecorder` coroutine scope
+- **Category:** Refactor
+- **Flagged by:** Engenheiro de Software, Arquiteto de Software
+- **What:** Add a `close()` method on `AutomationRecorder` that flushes pending gestures and cancels its internal `CoroutineScope` when torn down outside the app singleton.
+- **Where:** `app/src/main/java/com/jujidaw/engine/AutomationRecorder.kt`
+- **Why:** Prevents retaining the idle-timer scope when `AutomationRecorder` instances are created and discarded in tests or future multi-session flows.
+- **Risk:** Adds lifecycle contract on `AutomationRecorder`.
+- **Effort:** Low

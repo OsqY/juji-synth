@@ -159,4 +159,76 @@ class AutomationRecorderTest {
         store.redo()
         assertEquals(3, store.document.value.timeline.arrangement.automation.size)
     }
+
+    @Test
+    fun `ignores non-finite values and balances touch sink across flushAll`() {
+        val store = StudioSessionStore
+        store.replaceDocument(
+            store.document.value.copy(
+                timeline = store.document.value.timeline.copy(arrangement = Arrangement()),
+            ),
+        )
+        val touchLog = mutableListOf<Triple<Int, Int, Boolean>>()
+        val recorder =
+            AutomationRecorder(
+                sessionStore = store,
+                tickProvider = { 0L },
+                isPlayingProvider = { true },
+                isRecordingProvider = { true },
+                writeTouchSink = { t, p, active -> touchLog += Triple(t, p, active) },
+                clearTouchesSink = { touchLog += Triple(-1, -1, false) },
+                idleCommitMs = 0L,
+            )
+
+        recorder.beginGesture("track.0.felucca.p.2", Float.NaN)
+        recorder.recordSample("track.0.felucca.p.2", Float.POSITIVE_INFINITY)
+        assertTrue(recorder.activeWritingParams.value.isEmpty())
+        assertEquals(0, store.document.value.timeline.arrangement.automation.size)
+        assertTrue(touchLog.isEmpty())
+
+        recorder.beginGesture("track.0.felucca.p.2", 0.4f)
+        recorder.flushAll()
+        assertEquals(listOf(Triple(0, 102, true), Triple(-1, -1, false)), touchLog)
+        assertTrue(recorder.activeWritingParams.value.isEmpty())
+        assertEquals(1, store.document.value.timeline.arrangement.automation.size)
+    }
+
+    @Test
+    fun `MIDI idle timer coalesces rapid samples into single undo transaction`() {
+        val store = StudioSessionStore
+        store.replaceDocument(
+            store.document.value.copy(
+                timeline = store.document.value.timeline.copy(arrangement = Arrangement()),
+            ),
+        )
+        var tick = 0L
+        val recorder =
+            AutomationRecorder(
+                sessionStore = store,
+                tickProvider = { tick },
+                isPlayingProvider = { true },
+                isRecordingProvider = { true },
+                writeTouchSink = { _, _, _ -> },
+                clearTouchesSink = {},
+                idleCommitMs = 60L,
+            )
+
+        recorder.recordSample("track.0.felucca.p.2", 0.1f, fromMidi = true)
+        Thread.sleep(25L)
+        tick = 120L
+        recorder.recordSample("track.0.felucca.p.2", 0.5f, fromMidi = true)
+        Thread.sleep(25L)
+        tick = 240L
+        recorder.recordSample("track.0.felucca.p.2", 0.9f, fromMidi = true)
+
+        // Still active before idle window expires
+        assertEquals(0, store.document.value.timeline.arrangement.automation.size)
+
+        // Wait past idle window for single commit
+        Thread.sleep(150L)
+        assertTrue(recorder.activeWritingParams.value.isEmpty())
+        assertEquals(3, store.document.value.timeline.arrangement.automation.size)
+        store.undo()
+        assertEquals(0, store.document.value.timeline.arrangement.automation.size)
+    }
 }

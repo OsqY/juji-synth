@@ -1,5 +1,6 @@
 package com.jujidaw.ui.sequencer
 
+import com.jujidaw.model.PianoRollNote
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -116,5 +117,34 @@ class SequencerEditingMathTest {
                 maxDuration = 16f,
             )
         assertEquals(16f, nanOrigDur, 0.001f)
+    }
+
+    @Test
+    fun pianoRollNoteFromYClampsBoundsAndHandlesInvalidHeight() {
+        assertEquals(84, pianoRollNoteFromY(touchY = 0f, cellHeightPx = 14f, minNote = 36, maxNote = 84))
+        assertEquals(83, pianoRollNoteFromY(touchY = 14f, cellHeightPx = 14f, minNote = 36, maxNote = 84))
+        assertEquals(84, pianoRollNoteFromY(touchY = -100f, cellHeightPx = 14f, minNote = 36, maxNote = 84))
+        assertEquals(36, pianoRollNoteFromY(touchY = 5000f, cellHeightPx = 14f, minNote = 36, maxNote = 84))
+        assertEquals(84, pianoRollNoteFromY(touchY = 100f, cellHeightPx = 0f, minNote = 36, maxNote = 84))
+        assertEquals(84, pianoRollNoteFromY(touchY = Float.NaN, cellHeightPx = 14f, minNote = 36, maxNote = 84))
+    }
+
+    @Test
+    fun findPianoRollNoteHitIndexSupportsHalfStepAndExclusiveRightEdge() {
+        val notes =
+            listOf(
+                PianoRollNote(note = 60, startStep = 1.5f, duration = 0.5f, velocity = 100),
+                PianoRollNote(note = 64, startStep = 2.0f, duration = 1.0f, velocity = 100),
+            )
+        // Fractional hit inside half-step note (integer floor 1.0 would have missed)
+        assertEquals(0, findPianoRollNoteHitIndex(notes, touchCol = 1.75f, midiNote = 60))
+        // Exclusive right-edge boundary
+        assertEquals(-1, findPianoRollNoteHitIndex(notes, touchCol = 2.0f, midiNote = 60))
+        // Wrong pitch miss
+        assertEquals(-1, findPianoRollNoteHitIndex(notes, touchCol = 2.5f, midiNote = 60))
+        // Exact hit on second note
+        assertEquals(1, findPianoRollNoteHitIndex(notes, touchCol = 2.5f, midiNote = 64))
+        // Non-finite touchCol safely misses
+        assertEquals(-1, findPianoRollNoteHitIndex(notes, touchCol = Float.NaN, midiNote = 60))
     }
 }

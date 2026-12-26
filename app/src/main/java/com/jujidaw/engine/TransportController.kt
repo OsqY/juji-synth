@@ -189,6 +189,7 @@ class TransportController(
 
     /** Stop all playback and return the transport to the first tick. */
     fun restart() {
+        AutomationRecorderHub.flushAll()
         schedulerJob?.cancel()
         schedulerJob = null
         transportState = transportState.copy(
@@ -210,6 +211,9 @@ class TransportController(
      * notes.
      */
     fun seek(position: TransportPosition) {
+        if (transportState.recording) {
+            AutomationRecorderHub.flushAll()
+        }
         val wasPlaying = transportState.playing
         val wasRecording = transportState.recording
         transportState = transportState.copy(position = position)
@@ -249,6 +253,7 @@ class TransportController(
      * Update transport tempo. Takes effect on the next scheduler tick.
      */
     fun setTempo(bpm: Float) {
+        if (!bpm.isFinite() || bpm <= 0f) return
         transportState = transportState.copy(tempoBpm = bpm)
         if (transportState.playing) {
             scheduler.setTransport(true, transportState.recording, bpm)

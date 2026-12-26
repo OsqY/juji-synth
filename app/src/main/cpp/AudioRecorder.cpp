@@ -2,6 +2,8 @@
 #include "SampleBuffer.h"
 #include "WavWriter.h"
 #include <android/log.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #define LOG_TAG_REC "JujiDawRec"
@@ -49,6 +51,7 @@ bool AudioRecorder::start(int sampleRate) {
     int actualRate = stream_->getSampleRate();
     if (actualRate > 0) sampleRate_ = actualRate;
 
+    samplesRecorded_.store(0, std::memory_order_release);
     result = stream_->requestStart();
     if (result != oboe::Result::OK) {
         LOGE_REC("Failed to start input stream: %s", oboe::convertToText(result));
@@ -58,13 +61,12 @@ bool AudioRecorder::start(int sampleRate) {
     }
 
     recording_.store(true, std::memory_order_release);
-    samplesRecorded_.store(0, std::memory_order_release);
     LOGI_REC("Recording started at %d Hz, %d channels", sampleRate_, channels_);
     return true;
 }
 
 void AudioRecorder::stop() {
-    if (!recording_.load(std::memory_order_acquire)) return;
+    if (!recording_.load(std::memory_order_acquire) && !stream_) return;
     stopRequested_.store(true, std::memory_order_release);
 
     if (stream_) {
@@ -75,7 +77,12 @@ void AudioRecorder::stop() {
     }
 
     recording_.store(false, std::memory_order_release);
-    LOGI_REC("Recording stopped, %zu samples captured", samples_.size());
+    size_t capturedCount = 0u;
+    {
+        std::lock_guard<std::mutex> lock(bufferMutex_);
+        capturedCount = samples_.size();
+    }
+    LOGI_REC("Recording stopped, %zu samples captured", capturedCount);
 }
 
 void AudioRecorder::clear() {
@@ -91,8 +98,9 @@ void AudioRecorder::setPunchRange(int64_t inSample, int64_t outSample) {
 bool AudioRecorder::writeToWav(const std::string& path) {
     std::lock_guard<std::mutex> lock(bufferMutex_);
     if (samples_.empty()) return false;
+    // onAudioReady extracts channel 0 into a mono buffer (1 float per frame).
     auto buffer = std::make_shared<SampleBuffer>(
-        std::vector<float>(samples_), sampleRate_, channels_);
+        std::vector<float>(samples_), sampleRate_, 1);
     return WavWriter::write(*buffer, path.c_str());
 }
 
@@ -119,25 +127,40 @@ oboe::DataCallbackResult AudioRecorder::onAudioReady(
     if (stopRequested_.load(std::memory_order_acquire)) {
         return oboe::DataCallbackResult::Stop;
     }
+    if (audioData == nullptr || numFrames <= 0) {
+        return oboe::DataCallbackResult::Continue;
+    }
 
     const float* input = static_cast<const float*>(audioData);
+    const int stride = channels_ > 0 ? channels_ : 1;
     std::lock_guard<std::mutex> lock(bufferMutex_);
 
-    bool punchEnabled = punchEnabled_.load(std::memory_order_acquire);
-    int64_t punchIn = punchInSample_.load(std::memory_order_acquire);
-    int64_t punchOut = punchOutSample_.load(std::memory_order_acquire);
+    constexpr size_t kMaxRecordedSamples = 48000u * 60u * 10u; // 10 min mono cap
+    const size_t oldSize = samples_.size();
+    if (oldSize >= kMaxRecordedSamples) {
+        stopRequested_.store(true, std::memory_order_release);
+        return oboe::DataCallbackResult::Stop;
+    }
 
-    size_t oldSize = samples_.size();
-    samples_.resize(oldSize + static_cast<size_t>(numFrames));
+    const bool punchEnabled = punchEnabled_.load(std::memory_order_acquire);
+    const int64_t punchIn = punchInSample_.load(std::memory_order_acquire);
+    const int64_t punchOut = punchOutSample_.load(std::memory_order_acquire);
 
-    for (int i = 0; i < numFrames; i++) {
-        int64_t globalSample = samplesRecorded_.fetch_add(1, std::memory_order_relaxed);
-        float sample = input[i * channels_];
-        bool insidePunch = !punchEnabled || (globalSample >= punchIn && globalSample < punchOut);
+    const size_t framesToCopy =
+        std::min<size_t>(static_cast<size_t>(numFrames), kMaxRecordedSamples - oldSize);
+    samples_.resize(oldSize + framesToCopy);
+
+    for (size_t i = 0u; i < framesToCopy; i++) {
+        const int64_t globalSample = samplesRecorded_.fetch_add(1, std::memory_order_relaxed);
+        const float raw = input[i * static_cast<size_t>(stride)];
+        const float sample = std::isfinite(raw) ? raw : 0.0f;
+        const bool insidePunch = !punchEnabled || (globalSample >= punchIn && globalSample < punchOut);
         samples_[oldSize + i] = insidePunch ? sample : 0.0f;
     }
 
-    return oboe::DataCallbackResult::Continue;
+    return (oldSize + framesToCopy >= kMaxRecordedSamples)
+        ? oboe::DataCallbackResult::Stop
+        : oboe::DataCallbackResult::Continue;
 }
 
 void AudioRecorder::onErrorAfterClose(oboe::AudioStream* /*stream*/,

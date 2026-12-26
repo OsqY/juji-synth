@@ -463,32 +463,46 @@ class MidiController(context: Context, val router: MidiRouter) {
             }
 
             val stillAttached = getDeviceList().any { it.id == deviceInfo.id }
+            val aborted: Boolean
+            val previousConn: OpenedMidiDevice?
             synchronized(portLock) {
                 val activeTokenMatches = openingTokens[deviceInfo.id] == openToken
                 if (activeTokenMatches) {
                     openingTokens.remove(deviceInfo.id)
                 }
                 if (!scanning.get() || !activeTokenMatches || !stillAttached) {
-                    openedPorts.forEach { runCatching { it.close() } }
-                    runCatching { device.close() }
-                    return@openDevice
+                    aborted = true
+                    previousConn = null
+                } else {
+                    aborted = false
+                    previousConn = openConnections.remove(deviceInfo.id)
+                    openConnections[deviceInfo.id] =
+                        OpenedMidiDevice(
+                            info = device.info,
+                            device = device,
+                            ports = openedPorts,
+                            displayName = label,
+                        )
+                    publishOpenDeviceStateLocked()
+                    if (attachedNatively) {
+                        startTelemetryPollingLocked()
+                    }
                 }
-                openConnections.remove(deviceInfo.id)?.let { prev ->
-                    prev.ports.forEach { runCatching { it.close() } }
-                    runCatching { prev.device.close() }
+            }
+            if (aborted) {
+                if (attachedNatively) {
+                    SynthEngine.detachNativeMidiDevice(deviceInfo.id)
                 }
-                openConnections[deviceInfo.id] =
-                    OpenedMidiDevice(
-                        info = device.info,
-                        device = device,
-                        ports = openedPorts,
-                        displayName = label,
-                    )
-                publishOpenDeviceStateLocked()
+                openedPorts.forEach { runCatching { it.close() } }
+                runCatching { device.close() }
+                return@openDevice
+            }
+            if (previousConn != null) {
+                previousConn.ports.forEach { runCatching { it.close() } }
+                runCatching { previousConn.device.close() }
             }
             if (attachedNatively) {
                 router.syncNativeRouting()
-                startTelemetryPolling()
             }
             Log.i(TAG, "Connected USB MIDI device: $label (${if (attachedNatively) "native AMidi" else "${openedPorts.size} output port(s)"})")
             refreshDevices()
@@ -500,17 +514,18 @@ class MidiController(context: Context, val router: MidiRouter) {
         val removed =
             synchronized(portLock) {
                 openingTokens.remove(deviceId)
-                openConnections.remove(deviceId)?.also { publishOpenDeviceStateLocked() }
+                openConnections.remove(deviceId)?.also {
+                    publishOpenDeviceStateLocked()
+                    if (openConnections.isEmpty()) {
+                        stopTelemetryPollingLocked()
+                    }
+                }
             }
         if (removed != null) {
             SynthEngine.detachNativeMidiDevice(deviceId)
             removed.ports.forEach { runCatching { it.close() } }
             runCatching { removed.device.close() }
             Log.i(TAG, "Disconnected USB MIDI device: ${removed.displayName}")
-        }
-        if (synchronized(portLock) { openConnections.isEmpty() }) {
-            telemetryJob?.cancel()
-            telemetryJob = null
         }
         releaseAllSustainedAndHeldControls()
     }
@@ -541,6 +556,7 @@ class MidiController(context: Context, val router: MidiRouter) {
         val toClose =
             synchronized(portLock) {
                 openingTokens.clear()
+                stopTelemetryPollingLocked()
                 openConnections.values.toList().also {
                     openConnections.clear()
                     publishOpenDeviceStateLocked()
@@ -551,8 +567,6 @@ class MidiController(context: Context, val router: MidiRouter) {
             conn.ports.forEach { runCatching { it.close() } }
             runCatching { conn.device.close() }
         }
-        telemetryJob?.cancel()
-        telemetryJob = null
         refreshDevices()
     }
 
@@ -701,8 +715,8 @@ class MidiController(context: Context, val router: MidiRouter) {
         }
     }
 
-    private fun startTelemetryPolling() {
-        if (telemetryJob?.isActive == true) return
+    private fun startTelemetryPollingLocked() {
+        if (openConnections.isEmpty() || telemetryJob?.isActive == true) return
         telemetryJob =
             telemetryScope.launch {
                 val outInts = IntArray(32 * 8)
@@ -728,6 +742,11 @@ class MidiController(context: Context, val router: MidiRouter) {
                     delay(16L)
                 }
             }
+    }
+
+    private fun stopTelemetryPollingLocked() {
+        telemetryJob?.cancel()
+        telemetryJob = null
     }
 
     companion object {

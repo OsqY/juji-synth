@@ -71,9 +71,16 @@ void TimeStretchWorker::loop() {
 
         busy_.fetch_sub(1, std::memory_order_acq_rel);
 
-        if (completionCb_) {
+        CompletionCallback cb = nullptr;
+        void* userData = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cb = completionCb_;
+            userData = completionUserData_;
+        }
+        if (cb != nullptr && running_.load(std::memory_order_acquire)) {
             // Pass nullptr for env; the JNI callback layer will re-attach.
-            completionCb_(nullptr, completionUserData_, job.padIndex, success ? 1 : 0);
+            cb(nullptr, userData, job.padIndex, success ? 1 : 0);
         }
     }
     LOGI_TS("TimeStretchWorker stopped");

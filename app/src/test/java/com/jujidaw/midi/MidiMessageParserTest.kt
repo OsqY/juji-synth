@@ -154,4 +154,34 @@ class MidiMessageParserTest {
         assertEquals(64f / 127f, chPres.normalized, 1e-5f)
         assertEquals(ParsedMidiMessage.PolyAftertouch(1, 60, 100), extraParsed[4])
     }
+
+    @Test
+    fun `framer suppresses oversized SysEx and preserves running status across interleaved clock bytes`() {
+        val framer = MidiByteStreamFramer()
+        val oversized =
+            ByteArray(40).apply {
+                this[0] = 0xF0.toByte()
+                for (i in 1..38) this[i] = 0x41
+                this[39] = 0xF7.toByte()
+            }
+        assertEquals(emptyList<ParsedMidiMessage>(), framer.feed(oversized, 0, oversized.size))
+
+        val stream =
+            byteArrayOf(
+                0x90.toByte(),
+                0xF8.toByte(), // real-time clock mid-message
+                60,
+                0xF8.toByte(),
+                100,
+                64, // running status NoteOn ch 0
+                90,
+            )
+        assertEquals(
+            listOf(
+                ParsedMidiMessage.NoteOn(channel = 0, note = 60, velocity = 100),
+                ParsedMidiMessage.NoteOn(channel = 0, note = 64, velocity = 90),
+            ),
+            framer.feed(stream, 0, stream.size),
+        )
+    }
 }

@@ -94,6 +94,7 @@ class AutomationRecorder(
         val segments: MutableList<MutableSegment>,
         var lastTick: Long,
         var lastValue: Float,
+        var idleGeneration: Long = 0L,
     )
 
     private data class MutableSegment(
@@ -132,7 +133,7 @@ class AutomationRecorder(
         _writeArmed.value && isPlayingProvider() && isRecordingProvider()
 
     fun beginGesture(paramId: String, initialValue: Float) {
-        if (!canCapture()) return
+        if (!canCapture() || !initialValue.isFinite()) return
         val clamped = initialValue.coerceIn(0f, 1f)
         val tick = tickProvider().coerceAtLeast(0L)
         synchronized(lock) {
@@ -162,7 +163,7 @@ class AutomationRecorder(
         normalizedValue: Float,
         fromMidi: Boolean = false,
     ) {
-        if (!canCapture()) return
+        if (!canCapture() || !normalizedValue.isFinite()) return
         val clamped = normalizedValue.coerceIn(0f, 1f)
         val tick = tickProvider().coerceAtLeast(0L)
         val (loopEnabled, loopStart, loopEnd) = loopRangeProvider()
@@ -220,15 +221,16 @@ class AutomationRecorder(
                 gesture.lastTick = tick
                 gesture.lastValue = clamped
             }
-        }
 
-        if (fromMidi && idleCommitMs > 0L) {
-            idleJobs.remove(paramId)?.cancel()
-            idleJobs[paramId] =
-                scope.launch {
-                    delay(idleCommitMs)
-                    endGesture(paramId)
-                }
+            if (fromMidi && idleCommitMs > 0L) {
+                val scheduledGen = ++gesture.idleGeneration
+                idleJobs.remove(paramId)?.cancel()
+                idleJobs[paramId] =
+                    scope.launch {
+                        delay(idleCommitMs)
+                        endGestureIfGenerationMatches(paramId, scheduledGen)
+                    }
+            }
         }
     }
 
@@ -248,32 +250,49 @@ class AutomationRecorder(
     }
 
     fun endGesture(paramId: String) {
-        idleJobs.remove(paramId)?.cancel()
         val finished =
             synchronized(lock) {
-                val g = activeGestures.remove(paramId)
+                idleJobs.remove(paramId)?.cancel()
+                val g = activeGestures.remove(paramId) ?: return@synchronized null
                 _activeWritingParams.value = activeGestures.keys.toSet()
+                AutomationParamCatalog.resolveNativeTarget(paramId)?.let { (tr, pi) ->
+                    writeTouchSink(tr, pi, false)
+                }
                 g
             } ?: return
 
-        AutomationParamCatalog.resolveNativeTarget(paramId)?.let { (tr, pi) ->
-            writeTouchSink(tr, pi, false)
-        }
+        commitGestures(listOf(finished))
+    }
+
+    private fun endGestureIfGenerationMatches(paramId: String, expectedGen: Long) {
+        val finished =
+            synchronized(lock) {
+                val active = activeGestures[paramId] ?: return@synchronized null
+                if (active.idleGeneration != expectedGen) return@synchronized null
+                idleJobs.remove(paramId)
+                activeGestures.remove(paramId)
+                _activeWritingParams.value = activeGestures.keys.toSet()
+                AutomationParamCatalog.resolveNativeTarget(paramId)?.let { (tr, pi) ->
+                    writeTouchSink(tr, pi, false)
+                }
+                active
+            } ?: return
+
         commitGestures(listOf(finished))
     }
 
     fun flushAll() {
-        idleJobs.values.forEach { it.cancel() }
-        idleJobs.clear()
         val all =
             synchronized(lock) {
+                idleJobs.values.forEach { it.cancel() }
+                idleJobs.clear()
                 if (activeGestures.isEmpty()) return@synchronized emptyList()
                 val copy = activeGestures.values.toList()
                 activeGestures.clear()
                 _activeWritingParams.value = emptySet()
+                clearTouchesSink()
                 copy
             }
-        clearTouchesSink()
         if (all.isNotEmpty()) {
             commitGestures(all)
         }

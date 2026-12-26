@@ -38,7 +38,7 @@ void AudioClipPlayer::processStereo(float& outL, float& outR) {
 
     int frames = buffer_->getNumFrames();
     int channels = buffer_->getChannels();
-    if (readPos_ >= frames) {
+    if (frames <= 0 || channels <= 0 || readPos_ >= frames) {
         active_.store(false, std::memory_order_release);
         return;
     }
@@ -80,7 +80,7 @@ float AudioClipPlayer::process() {
 
     int frames = buffer_->getNumFrames();
     int channels = buffer_->getChannels();
-    if (readPos_ >= frames) {
+    if (frames <= 0 || channels <= 0 || readPos_ >= frames) {
         active_.store(false, std::memory_order_release);
         return 0.0f;
     }

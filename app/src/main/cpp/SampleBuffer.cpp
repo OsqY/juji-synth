@@ -70,19 +70,34 @@ std::shared_ptr<SampleBuffer> SampleBuffer::createTimeStretched(
 }
 
 bool SampleBuffer::loadFromWav(const char* path) {
+    if (path == nullptr) {
+        return false;
+    }
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
         LOGE("Failed to open WAV file: %s", path);
         return false;
     }
 
+    file.seekg(0, std::ios::end);
+    const std::streampos endPos = file.tellg();
+    if (endPos < 12) {
+        LOGE("WAV file too small: %s", path);
+        return false;
+    }
+    const uint64_t fileSize = static_cast<uint64_t>(endPos);
+    file.seekg(0, std::ios::beg);
+
     struct WavHeader {
         char riff[4];
         uint32_t fileSize;
         char wave[4];
-    } header;
+    } header{};
 
-    file.read(reinterpret_cast<char*>(&header), sizeof(header));
+    if (!file.read(reinterpret_cast<char*>(&header), sizeof(header))) {
+        LOGE("Failed to read WAV header: %s", path);
+        return false;
+    }
     if (std::strncmp(header.riff, "RIFF", 4) != 0 || std::strncmp(header.wave, "WAVE", 4) != 0) {
         LOGE("Invalid WAV header for: %s", path);
         return false;
@@ -93,16 +108,27 @@ bool SampleBuffer::loadFromWav(const char* path) {
     int bitsPerSample = 16;
     int audioFormat = 1; // 1 = PCM
     bool isFloat = false;
+    bool haveFmt = false;
 
-    while (!file.eof()) {
-        char chunkId[4];
-        uint32_t chunkSize;
-        file.read(chunkId, 4);
-        file.read(reinterpret_cast<char*>(&chunkSize), 4);
-        if (file.eof()) break;
+    while (file.good()) {
+        char chunkId[4]{};
+        uint32_t chunkSize = 0u;
+        if (!file.read(chunkId, 4) || !file.read(reinterpret_cast<char*>(&chunkSize), 4)) {
+            break;
+        }
+        const std::streampos payloadStreamPos = file.tellg();
+        if (payloadStreamPos < 0) {
+            return false;
+        }
+        const uint64_t payloadPos = static_cast<uint64_t>(payloadStreamPos);
+        const uint64_t paddedSize = static_cast<uint64_t>(chunkSize) + (chunkSize & 1u);
 
         if (std::strncmp(chunkId, "fmt ", 4) == 0) {
-            uint16_t af;
+            if (chunkSize < 16u || payloadPos > fileSize || chunkSize > fileSize - payloadPos) {
+                LOGE("Invalid fmt chunk size %u in: %s", chunkSize, path);
+                return false;
+            }
+            uint16_t af = 0u;
             file.read(reinterpret_cast<char*>(&af), 2);
             audioFormat = af;
 
@@ -111,37 +137,49 @@ bool SampleBuffer::loadFromWav(const char* path) {
                 return false;
             }
 
-            uint16_t numChannels;
+            uint16_t numChannels = 0u;
             file.read(reinterpret_cast<char*>(&numChannels), 2);
             formatChannels = numChannels;
 
-            uint32_t sampleRate;
+            uint32_t sampleRate = 0u;
             file.read(reinterpret_cast<char*>(&sampleRate), 4);
             formatSampleRate = static_cast<int>(sampleRate);
 
-            uint32_t byteRate;
+            uint32_t byteRate = 0u;
             file.read(reinterpret_cast<char*>(&byteRate), 4);
 
-            uint16_t blockAlign;
+            uint16_t blockAlign = 0u;
             file.read(reinterpret_cast<char*>(&blockAlign), 2);
 
-            uint16_t bps;
+            uint16_t bps = 0u;
             file.read(reinterpret_cast<char*>(&bps), 2);
             bitsPerSample = bps;
+            if (!file.good()) {
+                LOGE("Truncated fmt chunk in: %s", path);
+                return false;
+            }
+            if (formatChannels < 1 || formatChannels > 8 || sampleRate == 0u) {
+                LOGE("Invalid fmt channel/rate (%d ch, %u Hz) in: %s", formatChannels, sampleRate, path);
+                return false;
+            }
             isFloat = (audioFormat == 3) || (bps == 32 && audioFormat == 0xFFFE);
-            uint32_t bytesRead = 16;
+            uint64_t bytesRead = 16u;
 
             // WAVEFORMATEXTENSIBLE: read sub-format GUID to determine float vs PCM.
-            if (audioFormat == 0xFFFE && chunkSize >= 40) {
-                uint16_t cbSize;
-                uint16_t validBitsPerSample;
-                uint32_t channelMask;
-                char subFormat[16];
+            if (audioFormat == 0xFFFE && chunkSize >= 40u) {
+                uint16_t cbSize = 0u;
+                uint16_t validBitsPerSample = 0u;
+                uint32_t channelMask = 0u;
+                char subFormat[16]{};
                 file.read(reinterpret_cast<char*>(&cbSize), 2);
                 file.read(reinterpret_cast<char*>(&validBitsPerSample), 2);
                 file.read(reinterpret_cast<char*>(&channelMask), 4);
                 file.read(subFormat, 16);
-                bytesRead += 24;
+                if (!file.good()) {
+                    LOGE("Truncated extensible fmt chunk in: %s", path);
+                    return false;
+                }
+                bytesRead += 24u;
                 // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: 00000003-0000-0010-8000-00AA00389B71
                 // KSDATAFORMAT_SUBTYPE_PCM:       00000001-0000-0010-8000-00AA00389B71
                 if (subFormat[0] == (char)0x03 && subFormat[1] == (char)0x00 && subFormat[2] == (char)0x00 && subFormat[3] == (char)0x00 &&
@@ -154,71 +192,128 @@ bool SampleBuffer::loadFromWav(const char* path) {
                 }
             }
 
-            if (chunkSize > bytesRead) {
-                file.seekg(chunkSize - bytesRead, std::ios::cur);
+            if (paddedSize > bytesRead) {
+                const uint64_t skipBytes = paddedSize - bytesRead;
+                if (skipBytes > fileSize - (payloadPos + bytesRead)) {
+                    return false;
+                }
+                file.seekg(static_cast<std::streamoff>(skipBytes), std::ios::cur);
             }
+            haveFmt = true;
         } else if (std::strncmp(chunkId, "data", 4) == 0) {
-            sampleRate_ = formatSampleRate;
-            channels_ = formatChannels;
-
-            int numBytes = static_cast<int>(chunkSize);
-            int numSamples = numBytes / (bitsPerSample / 8);
-            samples_.clear();
-            samples_.reserve(numSamples);
-
-            if (isFloat && bitsPerSample == 32) {
-                std::vector<float> raw(numSamples);
-                file.read(reinterpret_cast<char*>(raw.data()), numBytes);
-                size_t read = file.gcount();
-                size_t frames = read / (sizeof(float) * channels_);
-                samples_.resize(frames * channels_);
-                for (size_t i = 0; i < frames * channels_; i++) {
-                    samples_[i] = std::clamp(raw[i], -1.0f, 1.0f);
-                }
-                return true;
-                } else if (bitsPerSample == 16) {
-                    std::vector<int16_t> raw(numSamples);
-                    file.read(reinterpret_cast<char*>(raw.data()), numBytes);
-                    size_t read = file.gcount();
-                    if (numBytes < 0 || read != static_cast<size_t>(numBytes)) {
-                        LOGE("WAV data chunk size mismatch: header says %d bytes, "
-                             "but only %zu bytes on disk — audio may be truncated. "
-                             "Source: %s", numBytes, read, path);
-                    }
-                    size_t frames = read / (sizeof(int16_t) * channels_);
-                    samples_.resize(frames * channels_);
-                    for (size_t i = 0; i < frames * channels_; i++) {
-                        samples_[i] = raw[i] / 32768.0f;
-                    }
-                    return true;
-            } else if (bitsPerSample == 24) {
-                std::vector<uint8_t> raw(numBytes);
-                file.read(reinterpret_cast<char*>(raw.data()), numBytes);
-                size_t read = file.gcount();
-                size_t frames = read / (3 * channels_);
-                samples_.resize(frames * channels_);
-                for (size_t i = 0; i < frames * channels_; i++) {
-                    int32_t value = (raw[i * 3] | (raw[i * 3 + 1] << 8) | (raw[i * 3 + 2] << 16));
-                    if (value & 0x800000) value |= 0xFF000000;
-                    samples_[i] = value / 8388608.0f;
-                }
-                return true;
-            } else if (bitsPerSample == 32) {
-                std::vector<int32_t> raw(numSamples);
-                file.read(reinterpret_cast<char*>(raw.data()), numBytes);
-                size_t read = file.gcount();
-                size_t frames = read / (sizeof(int32_t) * channels_);
-                samples_.resize(frames * channels_);
-                for (size_t i = 0; i < frames * channels_; i++) {
-                    samples_[i] = raw[i] / 2147483648.0f;
-                }
-                return true;
-            } else {
+            if (!haveFmt) {
+                LOGE("WAV data chunk appeared before fmt chunk: %s", path);
+                return false;
+            }
+            if (bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32) {
                 LOGE("Unsupported bits per sample %d in WAV: %s", bitsPerSample, path);
                 return false;
             }
+            if (isFloat && bitsPerSample != 32) {
+                LOGE("Unsupported float bits per sample %d in WAV: %s", bitsPerSample, path);
+                return false;
+            }
+            if (payloadPos > fileSize) {
+                return false;
+            }
+            constexpr uint64_t kMaxDataBytes = 256ull * 1024ull * 1024ull;
+            const uint64_t availBytes = std::min<uint64_t>(chunkSize, fileSize - payloadPos);
+            if (availBytes == 0u || availBytes > kMaxDataBytes) {
+                LOGE("Invalid WAV data size %llu in: %s", static_cast<unsigned long long>(availBytes), path);
+                return false;
+            }
+
+            const size_t bytesPerSample = static_cast<size_t>(bitsPerSample / 8);
+            const size_t frameBytes = bytesPerSample * static_cast<size_t>(formatChannels);
+            const size_t frames = static_cast<size_t>(availBytes / frameBytes);
+            if (frames == 0u) {
+                return false;
+            }
+
+            sampleRate_ = formatSampleRate;
+            channels_ = formatChannels;
+            const size_t totalSamples = frames * static_cast<size_t>(channels_);
+            const size_t readBytes = frames * frameBytes;
+            samples_.clear();
+            samples_.reserve(totalSamples);
+
+            if (isFloat && bitsPerSample == 32) {
+                std::vector<float> raw(totalSamples);
+                file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(readBytes));
+                const size_t read = static_cast<size_t>(file.gcount());
+                const size_t gotFrames = read / frameBytes;
+                if (gotFrames == 0u) return false;
+                const size_t gotSamples = gotFrames * static_cast<size_t>(channels_);
+                samples_.resize(gotSamples);
+                for (size_t i = 0; i < gotSamples; i++) {
+                    samples_[i] = std::isfinite(raw[i]) ? std::clamp(raw[i], -1.0f, 1.0f) : 0.0f;
+                }
+                return true;
+            } else if (bitsPerSample == 8) {
+                std::vector<uint8_t> raw(readBytes);
+                file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(readBytes));
+                const size_t read = static_cast<size_t>(file.gcount());
+                const size_t gotFrames = read / frameBytes;
+                if (gotFrames == 0u) return false;
+                const size_t gotSamples = gotFrames * static_cast<size_t>(channels_);
+                samples_.resize(gotSamples);
+                for (size_t i = 0; i < gotSamples; i++) {
+                    samples_[i] = (static_cast<float>(raw[i]) - 128.0f) / 128.0f;
+                }
+                return true;
+            } else if (bitsPerSample == 16) {
+                std::vector<int16_t> raw(totalSamples);
+                file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(readBytes));
+                const size_t read = static_cast<size_t>(file.gcount());
+                if (read != static_cast<size_t>(chunkSize)) {
+                    LOGE("WAV data chunk size mismatch: header says %u bytes, "
+                         "but only %zu bytes on disk — audio may be truncated. "
+                         "Source: %s", chunkSize, read, path);
+                }
+                const size_t gotFrames = read / frameBytes;
+                if (gotFrames == 0u) return false;
+                const size_t gotSamples = gotFrames * static_cast<size_t>(channels_);
+                samples_.resize(gotSamples);
+                for (size_t i = 0; i < gotSamples; i++) {
+                    samples_[i] = raw[i] / 32768.0f;
+                }
+                return true;
+            } else if (bitsPerSample == 24) {
+                std::vector<uint8_t> raw(readBytes);
+                file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(readBytes));
+                const size_t read = static_cast<size_t>(file.gcount());
+                const size_t gotFrames = read / frameBytes;
+                if (gotFrames == 0u) return false;
+                const size_t gotSamples = gotFrames * static_cast<size_t>(channels_);
+                samples_.resize(gotSamples);
+                for (size_t i = 0; i < gotSamples; i++) {
+                    uint32_t uval = static_cast<uint32_t>(raw[i * 3]) |
+                                    (static_cast<uint32_t>(raw[i * 3 + 1]) << 8) |
+                                    (static_cast<uint32_t>(raw[i * 3 + 2]) << 16);
+                    if ((uval & 0x800000u) != 0u) {
+                        uval |= 0xFF000000u;
+                    }
+                    samples_[i] = static_cast<int32_t>(uval) / 8388608.0f;
+                }
+                return true;
+            } else {
+                std::vector<int32_t> raw(totalSamples);
+                file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(readBytes));
+                const size_t read = static_cast<size_t>(file.gcount());
+                const size_t gotFrames = read / frameBytes;
+                if (gotFrames == 0u) return false;
+                const size_t gotSamples = gotFrames * static_cast<size_t>(channels_);
+                samples_.resize(gotSamples);
+                for (size_t i = 0; i < gotSamples; i++) {
+                    samples_[i] = raw[i] / 2147483648.0f;
+                }
+                return true;
+            }
         } else {
-            file.seekg(chunkSize, std::ios::cur);
+            if (payloadPos > fileSize || paddedSize > fileSize - payloadPos) {
+                break;
+            }
+            file.seekg(static_cast<std::streamoff>(paddedSize), std::ios::cur);
         }
     }
 
@@ -238,9 +333,13 @@ float SampleBuffer::getSample(int frame, int channel) const {
 }
 
 float SampleBuffer::getSampleInterpolated(float frame, int channel) const {
-    int frameInt = static_cast<int>(frame);
-    float frac = frame - frameInt;
-    float s0 = getSample(frameInt, channel);
-    float s1 = getSample(frameInt + 1, channel);
+    const int numFrames = getNumFrames();
+    if (!std::isfinite(frame) || frame < 0.0f || frame >= static_cast<float>(numFrames)) {
+        return 0.0f;
+    }
+    const int frameInt = static_cast<int>(frame);
+    const float frac = frame - static_cast<float>(frameInt);
+    const float s0 = getSample(frameInt, channel);
+    const float s1 = getSample(frameInt + 1, channel);
     return s0 + frac * (s1 - s0);
 }
