@@ -27,6 +27,9 @@ int      screw_load_user_sample(uint32_t slot,
 int      screw_is_playing(void);
 int      screw_is_song_mode(void);
 int      screw_is_melody_mode(void);
+int      screw_is_sample_muted(void);
+int      screw_is_drum_muted(void);
+int      screw_slice_mode(void);
 uint32_t screw_bpm(void);
 uint32_t screw_voices_sounding(void);
 uint32_t screw_screen_draws(void);

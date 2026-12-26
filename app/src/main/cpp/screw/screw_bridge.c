@@ -37,6 +37,7 @@
 
 #define screw_dsp_init            screw_internal_dsp_init
 #define screw_dsp_auto_slice      screw_internal_dsp_auto_slice
+#define screw_dsp_auto_slice_ex   screw_internal_dsp_auto_slice_ex
 #define screw_dsp_start_song      screw_internal_dsp_start_song
 #define screw_dsp_trigger_slice   screw_internal_dsp_trigger_slice
 #define screw_dsp_trigger_slice_pitched screw_internal_dsp_trigger_slice_pitched
@@ -72,6 +73,9 @@
 #define screw_is_playing          screw_internal_is_playing
 #define screw_is_song_mode        screw_internal_is_song_mode
 #define screw_is_melody_mode      screw_internal_is_melody_mode
+#define screw_is_sample_muted     screw_internal_is_sample_muted
+#define screw_is_drum_muted       screw_internal_is_drum_muted
+#define screw_slice_mode          screw_internal_slice_mode
 #define screw_bpm                 screw_internal_bpm
 #define screw_voices_sounding     screw_internal_voices_sounding
 #define screw_screen_draws        screw_internal_screen_draws

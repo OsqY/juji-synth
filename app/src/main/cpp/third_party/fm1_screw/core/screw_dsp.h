@@ -35,6 +35,9 @@ typedef struct {
     uint8_t melody_slice;  /* slice index used in MELO mode (0..15) */
     int8_t  step_pitch_semi; /* live/sequenced semitone offset (-12..+15) */
     uint8_t master_gain;   /* 0..127 */
+    uint8_t slice_mode;    /* 0 = EVEN, 1 = TRANSIENT + zero-crossing */
+    uint8_t sample_mute;   /* 1 = mute sample chopper (drums + echo ring) */
+    uint8_t drum_mute;     /* 1 = mute 808/snare/hat layer */
 
     /* Slice table */
     screw_slice_t slices[SCREW_NUM_SLICES];
@@ -55,6 +58,7 @@ typedef struct {
 
 void screw_dsp_init(screw_dsp_t *d);
 void screw_dsp_auto_slice(screw_dsp_t *d, uint32_t sample_len);
+void screw_dsp_auto_slice_ex(screw_dsp_t *d, const int16_t *pcm, uint32_t sample_len, uint8_t transient_mode);
 void screw_dsp_start_song(screw_dsp_t *d, uint32_t start_pos);
 void screw_dsp_trigger_slice(screw_dsp_t *d, int slice_idx, int vel);
 void screw_dsp_trigger_slice_pitched(screw_dsp_t *d, int slice_idx, int vel, int8_t pitch_offset);

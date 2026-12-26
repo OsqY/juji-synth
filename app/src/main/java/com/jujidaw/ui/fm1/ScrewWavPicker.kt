@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,12 +38,22 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val MAX_PRESET_BYTES = 65_536
 private const val MAX_EMPTY_DRAIN_RETRIES = 200
+
+private data class ScrewImportProgress(
+    val fileName: String,
+    val slot: Int,
+    val decodedSec: Int,
+    val totalSec: Int?,
+)
 
 /**
  * Returns a lambda that opens a Soot-styled dialog for SCREW-1 allowing users to:
@@ -56,52 +67,95 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
     val scope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
     var targetSlot by remember { mutableIntStateOf(slot.coerceIn(0, 1)) }
+    var importProgress by remember { mutableStateOf<ScrewImportProgress?>(null) }
+    var importJob by remember { mutableStateOf<Job?>(null) }
 
     val wavLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             if (uri == null) return@rememberLauncherForActivityResult
             val chosenSlot = targetSlot
-            scope.launch {
-                val displayName = resolveDisplayName(context, uri)
-                Toast.makeText(context, "Loading $displayName...", Toast.LENGTH_SHORT).show()
-                val ok =
-                    withContext(Dispatchers.IO) {
-                        val rawTmp = File(context.cacheDir, "screw_raw_$chosenSlot.bin")
-                        val wavTmp = File(context.cacheDir, "screw_user_$chosenSlot.wav")
-                        try {
-                            runCatching {
-                                context.contentResolver.openInputStream(uri)?.use { input ->
-                                    rawTmp.outputStream().use { output -> input.copyTo(output) }
-                                } ?: return@withContext false
+            importJob?.cancel()
+            importJob =
+                scope.launch {
+                    val displayName = resolveDisplayName(context, uri)
+                    importProgress = ScrewImportProgress(displayName, chosenSlot, decodedSec = 0, totalSec = null)
+                    var cancelled = false
+                    val ok =
+                        withContext(Dispatchers.IO) {
+                            val rawTmp = File(context.cacheDir, "screw_raw_$chosenSlot.bin")
+                            val wavTmp = File(context.cacheDir, "screw_user_$chosenSlot.wav")
+                            try {
+                                runCatching {
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        rawTmp.outputStream().use { output -> input.copyTo(output) }
+                                    } ?: return@withContext false
 
-                                val wavPath =
-                                    if (isRiffWav(rawTmp)) {
-                                        rawTmp.absolutePath
-                                    } else {
-                                        if (!decodeAudioToMonoWav(context, uri, wavTmp)) {
-                                            return@withContext false
-                                        }
-                                        wavTmp.absolutePath
+                                    if (!isActive) {
+                                        cancelled = true
+                                        return@withContext false
                                     }
 
-                                Fm1NativeBridge.loadUserWav(
-                                    moduleId = "screw",
-                                    slot = chosenSlot,
-                                    filePath = wavPath,
-                                    displayName = displayName,
-                                )
-                            }.getOrDefault(false)
-                        } finally {
-                            rawTmp.delete()
-                            wavTmp.delete()
+                                    val wavPath =
+                                        if (isRiffWav(rawTmp)) {
+                                            rawTmp.absolutePath
+                                        } else {
+                                            val decoded =
+                                                decodeAudioToMonoWav(
+                                                    context = context,
+                                                    uri = uri,
+                                                    outWav = wavTmp,
+                                                    isCancelled = { !isActive },
+                                                    onProgress = { decSec, totSec ->
+                                                        scope.launch(Dispatchers.Main) {
+                                                            if (importProgress != null) {
+                                                                importProgress =
+                                                                    ScrewImportProgress(
+                                                                        fileName = displayName,
+                                                                        slot = chosenSlot,
+                                                                        decodedSec = decSec,
+                                                                        totalSec = totSec,
+                                                                    )
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            if (!isActive) {
+                                                cancelled = true
+                                                return@withContext false
+                                            }
+                                            if (!decoded) {
+                                                return@withContext false
+                                            }
+                                            wavTmp.absolutePath
+                                        }
+
+                                    Fm1NativeBridge.loadUserWav(
+                                        moduleId = "screw",
+                                        slot = chosenSlot,
+                                        filePath = wavPath,
+                                        displayName = displayName,
+                                    )
+                                }.getOrElse { err ->
+                                    if (err is CancellationException) {
+                                        cancelled = true
+                                    }
+                                    false
+                                }
+                            } finally {
+                                rawTmp.delete()
+                                wavTmp.delete()
+                            }
                         }
-                    }
-                Toast.makeText(
-                    context,
-                    if (ok) "Loaded $displayName into USER ${chosenSlot + 1}" else "Failed to load audio file",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
+                    importProgress = null
+                    importJob = null
+                    val msg =
+                        when {
+                            cancelled -> "Cancelled loading $displayName"
+                            ok -> "Loaded $displayName into USER ${chosenSlot + 1}"
+                            else -> "Failed to load audio file"
+                        }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
         }
 
     val importPresetLauncher =
@@ -146,6 +200,70 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                 ).show()
             }
         }
+
+    importProgress?.let { prog ->
+        val colors = SootTheme.colors
+        val total = prog.totalSec?.takeIf { it > 0 }
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = colors.soot1,
+            title = {
+                Text(
+                    text = "IMPORTING → USER ${prog.slot + 1}",
+                    style = TitleSmall,
+                    color = colors.amber,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    Text(
+                        text = prog.fileName,
+                        style = BodyMedium,
+                        color = colors.textPrimary,
+                    )
+                    if (total != null) {
+                        val frac = (prog.decodedSec.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.amber,
+                            trackColor = colors.soot3,
+                        )
+                        Text(
+                            text = "Decoded ${prog.decodedSec}s / ${total}s",
+                            style = LabelSmall,
+                            color = colors.textSecondary,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.amber,
+                            trackColor = colors.soot3,
+                        )
+                        Text(
+                            text = "Decoded ${prog.decodedSec}s...",
+                            style = LabelSmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        importJob?.cancel()
+                        importProgress = null
+                    },
+                ) {
+                    Text("CANCEL", style = LabelSmall, color = colors.textSecondary)
+                }
+            },
+        )
+    }
 
     if (showMenu) {
         val colors = SootTheme.colors
@@ -242,6 +360,8 @@ private fun decodeAudioToMonoWav(
     context: Context,
     uri: Uri,
     outWav: File,
+    isCancelled: () -> Boolean = { false },
+    onProgress: (decodedSec: Int, totalSec: Int?) -> Unit = { _, _ -> },
 ): Boolean {
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
@@ -272,6 +392,13 @@ private fun decodeAudioToMonoWav(
                 AudioFormat.ENCODING_PCM_16BIT
             }
         var maxMonoSamples = sampleRate.toLong() * 480L // 8 full minutes cap
+        val totalDurationSec: Int? =
+            if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                (format.getLong(MediaFormat.KEY_DURATION) / 1_000_000L).toInt().coerceIn(1, 480)
+            } else {
+                null
+            }
+        var lastReportedSamples = -1L
 
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
@@ -286,6 +413,10 @@ private fun decodeAudioToMonoWav(
         FileOutputStream(outWav).use { out ->
             writeMono16WavHeader(out, sampleRate, 0)
             while (!outputDone && writtenSamples < maxMonoSamples) {
+                if (isCancelled()) {
+                    outWav.delete()
+                    return false
+                }
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(10_000L)
                     if (inIdx >= 0) {
@@ -389,6 +520,10 @@ private fun decodeAudioToMonoWav(
                             }
                         if (temp.isNotEmpty()) {
                             out.write(temp)
+                        }
+                        if (writtenSamples - lastReportedSamples >= sampleRate / 2) {
+                            lastReportedSamples = writtenSamples
+                            onProgress((writtenSamples / sampleRate).toInt(), totalDurationSec)
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)

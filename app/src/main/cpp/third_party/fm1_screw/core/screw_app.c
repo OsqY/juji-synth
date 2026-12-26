@@ -54,6 +54,10 @@ typedef struct {
     uint8_t         song_mode;
     uint8_t         melody_mode;
     uint8_t         melody_slice;
+    uint8_t         slice_mode;
+    uint8_t         sample_mute;
+    uint8_t         drum_mute;
+    uint8_t         pad_hdr[3];
     screw_slice_t   slices[SCREW_NUM_SLICES];
     screw_pattern_t patterns[SCREW_NUM_PATTERNS];
 } screw_save_payload_t;
@@ -210,6 +214,9 @@ void screw_step_ms(void) {
             st->fx = SFX_NONE;
             st->drums = 0u;
             st->pitch_semi = 0;
+        } else if (g_app.screen == SCR_EDIT) {
+            g_app.dsp.slice_mode ^= 1u;
+            screw_dsp_auto_slice(&g_app.dsp, screw_samples_active_len());
         } else {
             screw_dsp_auto_slice(&g_app.dsp, screw_samples_active_len());
         }
@@ -397,6 +404,12 @@ void screw_midi_in(uint8_t status, uint8_t d1, uint8_t d2) {
                     g_app.dsp.song_mode = 1u;
                 }
                 break;
+            case 23u:
+                g_app.dsp.slice_mode = (d2 >= 64u) ? 1u : 0u;
+                screw_dsp_auto_slice(&g_app.dsp, screw_samples_active_len());
+                break;
+            case 24u: g_app.dsp.sample_mute = (d2 >= 64u) ? 1u : 0u; break;
+            case 25u: g_app.dsp.drum_mute   = (d2 >= 64u) ? 1u : 0u; break;
             default: break;
         }
         g_app.dirty_ui = 1u;
@@ -473,6 +486,9 @@ int screw_load_user_sample(uint32_t slot,
 int      screw_is_playing(void)        { return (int)g_app.seq.playing; }
 int      screw_is_song_mode(void)      { return (int)g_app.dsp.song_mode; }
 int      screw_is_melody_mode(void)    { return (int)g_app.dsp.melody_mode; }
+int      screw_is_sample_muted(void)   { return (int)g_app.dsp.sample_mute; }
+int      screw_is_drum_muted(void)     { return (int)g_app.dsp.drum_mute; }
+int      screw_slice_mode(void)        { return (int)g_app.dsp.slice_mode; }
 uint32_t screw_bpm(void)               { return screw_seq_effective_bpm(&g_app.seq, g_app.dsp.screw_pct); }
 uint32_t screw_voices_sounding(void)   { return screw_dsp_voices_sounding(&g_app.dsp); }
 uint32_t screw_screen_draws(void)      { return g_app.screen_draws; }
@@ -534,6 +550,12 @@ size_t screw_state_save(uint8_t *dst, size_t cap) {
     pl.song_mode   = g_app.dsp.song_mode;
     pl.melody_mode = g_app.dsp.melody_mode;
     pl.melody_slice = g_app.dsp.melody_slice;
+    pl.slice_mode  = g_app.dsp.slice_mode;
+    pl.sample_mute = g_app.dsp.sample_mute;
+    pl.drum_mute   = g_app.dsp.drum_mute;
+    pl.pad_hdr[0]  = 0u;
+    pl.pad_hdr[1]  = 0u;
+    pl.pad_hdr[2]  = 0u;
     mem_copy_bytes((uint8_t *)pl.slices, (const uint8_t *)g_app.dsp.slices, sizeof(pl.slices));
     mem_copy_bytes((uint8_t *)pl.patterns, (const uint8_t *)g_app.seq.patterns, sizeof(pl.patterns));
 
@@ -587,6 +609,9 @@ int screw_state_load(const uint8_t *src, size_t len) {
     g_app.dsp.song_mode = pl.song_mode ? 1u : 0u;
     g_app.dsp.melody_mode = (pl.melody_mode && !g_app.dsp.song_mode) ? 1u : 0u;
     g_app.dsp.melody_slice = (uint8_t)screw_clamp32((int32_t)pl.melody_slice, 0, (int)SCREW_NUM_SLICES - 1);
+    g_app.dsp.slice_mode = pl.slice_mode ? 1u : 0u;
+    g_app.dsp.sample_mute = pl.sample_mute ? 1u : 0u;
+    g_app.dsp.drum_mute = pl.drum_mute ? 1u : 0u;
     g_app.seq.cur_pat = (uint8_t)screw_clamp32((int)pl.cur_pat, 0, (int)SCREW_NUM_PATTERNS - 1);
     mem_copy_bytes((uint8_t *)g_app.dsp.slices, (const uint8_t *)pl.slices, sizeof(pl.slices));
     mem_copy_bytes((uint8_t *)g_app.seq.patterns, (const uint8_t *)pl.patterns, sizeof(pl.patterns));

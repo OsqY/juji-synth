@@ -302,6 +302,14 @@ static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq
     fill_rect(6, 30, 86, 92, COL_PANEL);
     draw_rect(6, 30, 86, 92, COL_BORDER);
     draw_vinyl_reel(49, 69, d->vinyl_angle, fx_mask);
+    if (d->sample_mute) {
+        fill_rect(10, 34, 28, 10, COL_RED);
+        draw_text(12, 35, "SMP", COL_BG, 1);
+    }
+    if (d->drum_mute) {
+        fill_rect(60, 34, 28, 10, COL_RED);
+        draw_text(62, 35, "DRM", COL_BG, 1);
+    }
     draw_text(10, 108, screw_samples_bank_name(cur_bank), COL_GOLD, 1);
 
     /* Right Waveform Card */
@@ -377,10 +385,11 @@ static void draw_screen_edit(int cur_bank, const screw_dsp_t *d, const screw_seq
 
     fill_rect(6, 32, 228, 136, COL_PANEL);
     draw_rect(6, 32, 228, 136, COL_BORDER);
-    draw_text(12, 40, "SLICE", COL_DIM, 1);
+    draw_text(12, 40, "SLC", COL_DIM, 1);
     u32_to_str((uint32_t)d->active_slice + 1u, num);
-    draw_text(48, 40, num, COL_GOLD, 1);
-    draw_text(86, 40, sl->reverse ? "DIR:REV" : "DIR:FWD", sl->reverse ? COL_MAGENTA : COL_MINT, 1);
+    draw_text(34, 40, num, COL_GOLD, 1);
+    draw_text(58, 40, d->slice_mode ? "TRNS" : "EVEN", d->slice_mode ? COL_GOLD : COL_DIM, 1);
+    draw_text(94, 40, sl->reverse ? "DIR:REV" : "DIR:FWD", sl->reverse ? COL_MAGENTA : COL_MINT, 1);
     draw_text(152, 40, "PITCH:", COL_DIM, 1);
     i32_to_str(sl->pitch_semi, num);
     draw_text(192, 40, num, COL_TEXT, 1);
@@ -514,6 +523,8 @@ static void draw_screen_fx(int cur_bank, const screw_dsp_t *d, const screw_seq_t
     draw_text(14, 80, "K20 ST16   K21 BRK   K22 REV", COL_MAGENTA, 1);
     draw_text(14, 96, "K23 DROP   K24 HALF", COL_GOLD, 1);
     draw_text(14, 118, "K25 808    K26 SNR   K27 HAT", COL_MINT, 1);
+    draw_text(14, 130, d->sample_mute ? "SMP:MUTE" : "SMP:ON", d->sample_mute ? COL_RED : COL_DIM, 1);
+    draw_text(120, 130, d->drum_mute ? "DRM:MUTE" : "DRM:ON", d->drum_mute ? COL_RED : COL_DIM, 1);
     draw_text(14, 144, "BRAKE VEL:", COL_DIM, 1);
     int bpct = (d->brake_vel_q15 * 100) >> 15;
     fill_rect(84, 142, 136, 12, COL_BG);

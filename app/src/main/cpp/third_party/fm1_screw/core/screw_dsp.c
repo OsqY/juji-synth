@@ -103,12 +103,101 @@ static int32_t  g_echo_lp_l = 0, g_echo_lp_r = 0;
 static uint32_t g_echo_wr_l = 0u, g_echo_wr_r = 0u;
 static int32_t  g_crackle_lp = 0;
 
-void screw_dsp_auto_slice(screw_dsp_t *d, uint32_t sample_len) {
+static uint32_t window_abs_sum(const int16_t *pcm, uint32_t start, uint32_t end) {
+    uint32_t sum = 0u;
+    uint32_t j;
+    for (j = start; j < end; j += 4u) {
+        int32_t v = pcm[j];
+        sum += (uint32_t)(v < 0 ? -v : v);
+    }
+    return sum;
+}
+
+static uint32_t snap_zero_crossing(const int16_t *pcm, uint32_t pos, uint32_t lo, uint32_t hi) {
+    uint32_t best = pos;
+    uint32_t best_dist = 1000u;
+    uint32_t best_abs_pos = pos;
+    int32_t  best_abs = 32768;
+    uint32_t j;
+    uint32_t w0 = (pos > lo + 64u) ? (pos - 64u) : lo;
+    uint32_t w1 = (pos + 64u < hi) ? (pos + 64u) : hi;
+    if (w0 < 1u) w0 = 1u;
+    for (j = w0; j < w1; j++) {
+        int32_t a = pcm[j - 1u];
+        int32_t b = pcm[j];
+        int32_t av = (b < 0) ? -b : b;
+        if (av < best_abs) {
+            best_abs = av;
+            best_abs_pos = j;
+        }
+        if ((a <= 0 && b > 0) || (a >= 0 && b < 0)) {
+            uint32_t dist = (j > pos) ? (j - pos) : (pos - j);
+            if (dist < best_dist) {
+                best_dist = dist;
+                best = j;
+            }
+        }
+    }
+    return (best_dist < 1000u) ? best : best_abs_pos;
+}
+
+void screw_dsp_auto_slice_ex(screw_dsp_t *d,
+                             const int16_t *pcm,
+                             uint32_t sample_len,
+                             uint8_t transient_mode) {
+    uint32_t bounds[SCREW_NUM_SLICES + 1u];
     uint32_t i;
     uint32_t chunk = (sample_len >= SCREW_NUM_SLICES) ? (sample_len / SCREW_NUM_SLICES) : 1u;
+
+    bounds[0] = 0u;
+    for (i = 1u; i < SCREW_NUM_SLICES; i++) {
+        uint32_t nom = i * chunk;
+        bounds[i] = (nom < sample_len) ? nom : sample_len;
+    }
+    bounds[SCREW_NUM_SLICES] = sample_len;
+
+    if (transient_mode != 0u && pcm != 0 && sample_len >= 512u) {
+        uint32_t search = chunk >> 2;
+        if (search > 1024u) search = 1024u;
+        uint32_t min_gap = (chunk > 64u) ? 64u : 1u;
+
+        for (i = 1u; i < SCREW_NUM_SLICES; i++) {
+            uint32_t nom = bounds[i];
+            uint32_t lo = (nom > search) ? (nom - search) : min_gap;
+            uint32_t hi = (nom + search < sample_len) ? (nom + search) : sample_len;
+            if (lo < bounds[i - 1u] + min_gap) lo = bounds[i - 1u] + min_gap;
+            if (lo < 64u) lo = 64u;
+            if (hi + 64u > sample_len) hi = (sample_len > 64u) ? (sample_len - 64u) : 0u;
+
+            uint32_t chosen = nom;
+            if (hi > lo + 16u) {
+                int32_t best_delta = 2048;
+                uint32_t best_pos = nom;
+                uint32_t p;
+                for (p = lo; p <= hi; p += 16u) {
+                    uint32_t pre = window_abs_sum(pcm, p - 64u, p);
+                    uint32_t post = window_abs_sum(pcm, p, p + 64u);
+                    int32_t delta = (int32_t)post - (int32_t)pre;
+                    if (delta > best_delta) {
+                        best_delta = delta;
+                        best_pos = p;
+                    }
+                }
+                chosen = best_pos;
+            }
+            if (hi > lo) {
+                uint32_t max_b = (sample_len > min_gap) ? (sample_len - min_gap) : sample_len;
+                chosen = snap_zero_crossing(pcm, chosen, bounds[i - 1u] + min_gap, max_b);
+            }
+            if (chosen < bounds[i - 1u] + min_gap) chosen = bounds[i - 1u] + min_gap;
+            if (chosen + min_gap > sample_len) chosen = (sample_len > min_gap) ? (sample_len - min_gap) : sample_len;
+            bounds[i] = chosen;
+        }
+    }
+
     for (i = 0u; i < SCREW_NUM_SLICES; i++) {
-        uint32_t s = i * chunk;
-        uint32_t e = (i + 1u == SCREW_NUM_SLICES) ? sample_len : (s + chunk);
+        uint32_t s = bounds[i];
+        uint32_t e = bounds[i + 1u];
         if (s >= sample_len) s = 0u;
         if (e > sample_len) e = sample_len;
         if (e <= s && sample_len > 0u) e = sample_len;
@@ -119,6 +208,10 @@ void screw_dsp_auto_slice(screw_dsp_t *d, uint32_t sample_len) {
         d->slices[i].reverse = 0u;
         d->slices[i].pad = 0u;
     }
+}
+
+void screw_dsp_auto_slice(screw_dsp_t *d, uint32_t sample_len) {
+    screw_dsp_auto_slice_ex(d, screw_samples_active_pcm(), sample_len, d->slice_mode);
 }
 
 void screw_dsp_init(screw_dsp_t *d) {
@@ -142,6 +235,9 @@ void screw_dsp_init(screw_dsp_t *d) {
     d->melody_slice = 0u;
     d->step_pitch_semi = 0;
     d->master_gain = 112u;
+    d->slice_mode  = 0u;
+    d->sample_mute = 0u;
+    d->drum_mute   = 0u;
     d->active_slice = 0u;
     d->live_fx_mask = 0u;
     d->step_fx_mask = 0u;
@@ -449,8 +545,8 @@ void screw_dsp_render_stereo(screw_dsp_t *d,
             }
         }
 
-        /* Beat Drop mutes sample while drums + echo ring */
-        if (drop_active) {
+        /* Beat Drop or Sample Mute silences sample while drums + echo ring */
+        if (drop_active || d->sample_mute) {
             samp = 0;
         }
 
@@ -507,6 +603,9 @@ void screw_dsp_render_stereo(screw_dsp_t *d,
             if (g_hat_env < 0) g_hat_env = 0;
         }
         drum_out = (drum_out * drum_q15) >> 15;
+        if (d->drum_mute) {
+            drum_out = 0;
+        }
 
         /* Vinyl crackle texture */
         int32_t crk = 0;

@@ -66,9 +66,19 @@ inline bool streamWavToMono22050(
 
     uint8_t riff[12]{};
     if (!in.read(reinterpret_cast<char*>(riff), sizeof(riff))) return false;
-    if (std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) {
+    const bool isRf64 = (std::memcmp(riff, "RF64", 4) == 0);
+    if ((!isRf64 && std::memcmp(riff, "RIFF", 4) != 0) || std::memcmp(riff + 8, "WAVE", 4) != 0) {
         return false;
     }
+
+    static constexpr uint8_t kGuidPcm[16] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+        0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+    };
+    static constexpr uint8_t kGuidIeeeFloat[16] = {
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+        0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+    };
 
     uint16_t audioFormat = 0u;
     uint16_t channels = 0u;
@@ -77,6 +87,8 @@ inline bool streamWavToMono22050(
     uint16_t blockAlign = 0u;
     bool haveFmt = false;
     bool haveData = false;
+    bool haveRf64DataSize = false;
+    uint64_t rf64DataSize = 0u;
     uint64_t dataBytes = 0u;
     uint64_t dataPosU64 = 0u;
 
@@ -89,7 +101,21 @@ inline bool streamWavToMono22050(
         const uint32_t chunkSize = readWavLe32(hdr + 4);
         const uint64_t paddedSize = static_cast<uint64_t>(chunkSize) + (chunkSize & 1u);
 
-        if (std::memcmp(hdr, "fmt ", 4) == 0) {
+        if (isRf64 && std::memcmp(hdr, "ds64", 4) == 0) {
+            if (chunkSize < 24u || payloadPos > fileSize || chunkSize > fileSize - payloadPos) {
+                return false;
+            }
+            uint8_t ds[24]{};
+            if (!in.read(reinterpret_cast<char*>(ds), sizeof(ds))) return false;
+            rf64DataSize = static_cast<uint64_t>(readWavLe32(ds + 8)) |
+                           (static_cast<uint64_t>(readWavLe32(ds + 12)) << 32);
+            haveRf64DataSize = true;
+            if (paddedSize > 24u) {
+                const uint64_t extra = paddedSize - 24u;
+                if (extra > fileSize - (payloadPos + 24u)) return false;
+                in.seekg(static_cast<std::streamoff>(extra), std::ios::cur);
+            }
+        } else if (std::memcmp(hdr, "fmt ", 4) == 0) {
             if (chunkSize < 16u || payloadPos > fileSize || chunkSize > fileSize - payloadPos) {
                 return false;
             }
@@ -100,16 +126,35 @@ inline bool streamWavToMono22050(
             sampleRate = readWavLe32(fmt + 4);
             blockAlign = readWavLe16(fmt + 12);
             bitsPerSample = readWavLe16(fmt + 14);
-            if (paddedSize > 16u) {
-                const uint64_t extra = paddedSize - 16u;
-                if (extra > fileSize - (payloadPos + 16u)) return false;
+            uint64_t consumed = 16u;
+            if (audioFormat == 0xFFFEu) {
+                if (chunkSize < 40u || 40u > fileSize - payloadPos) {
+                    return false;
+                }
+                uint8_t ext[24]{};
+                if (!in.read(reinterpret_cast<char*>(ext), sizeof(ext))) return false;
+                consumed = 40u;
+                if (std::memcmp(ext + 8, kGuidPcm, 16) == 0) {
+                    audioFormat = 1u;
+                } else if (std::memcmp(ext + 8, kGuidIeeeFloat, 16) == 0) {
+                    audioFormat = 3u;
+                } else {
+                    return false;
+                }
+            }
+            if (paddedSize > consumed) {
+                const uint64_t extra = paddedSize - consumed;
+                if (extra > fileSize - (payloadPos + consumed)) return false;
                 in.seekg(static_cast<std::streamoff>(extra), std::ios::cur);
             }
             haveFmt = true;
         } else if (std::memcmp(hdr, "data", 4) == 0) {
             if (payloadPos > fileSize) return false;
             dataPosU64 = payloadPos;
-            dataBytes = std::min<uint64_t>(chunkSize, fileSize - dataPosU64);
+            const uint64_t rawDataSize = (isRf64 && chunkSize == 0xFFFFFFFFu && haveRf64DataSize)
+                ? rf64DataSize
+                : static_cast<uint64_t>(chunkSize);
+            dataBytes = std::min<uint64_t>(rawDataSize, fileSize - dataPosU64);
             haveData = true;
         } else {
             if (payloadPos > fileSize || paddedSize > fileSize - payloadPos) {

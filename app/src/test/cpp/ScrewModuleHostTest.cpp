@@ -192,6 +192,100 @@ void testStreamWavHardening() {
         }
         std::remove(path);
     }
+
+    // 7. WAVE_FORMAT_EXTENSIBLE (0xFFFE) 24-bit PCM decodes cleanly.
+    {
+        const char* path = "/tmp/juji_wav_ext24.wav";
+        static const uint8_t kGuidPcm[16] = {
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+            0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+        };
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 4u + 48u + 8u + 6u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 40u);
+        writeLe16(bytes, 0xFFFEu);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 22050u);
+        writeLe32(bytes, 22050u * 3u);
+        writeLe16(bytes, 3u);
+        writeLe16(bytes, 24u);
+        writeLe16(bytes, 22u);
+        writeLe16(bytes, 24u);
+        writeLe32(bytes, 0x4u);
+        bytes.insert(bytes.end(), kGuidPcm, kGuidPcm + 16);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 6u);
+        bytes.insert(bytes.end(), {0x00, 0x00, 0x40, 0x00, 0x00, 0xC0});
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(jujidaw::fm1::streamWavToMono22050(path, mono));
+        assert(mono.size() == 2u);
+        assert(mono[0] > 16000 && mono[1] < -16000);
+        std::remove(path);
+    }
+
+    // 8. WAVE_FORMAT_EXTENSIBLE with unknown GUID is rejected cleanly.
+    {
+        const char* path = "/tmp/juji_wav_ext_bad.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
+        writeLe32(bytes, 4u + 48u + 8u + 4u);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        writeLe32(bytes, 40u);
+        writeLe16(bytes, 0xFFFEu);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 22050u);
+        writeLe32(bytes, 44100u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        writeLe16(bytes, 22u);
+        writeLe16(bytes, 16u);
+        writeLe32(bytes, 0x4u);
+        for (int i = 0; i < 16; ++i) bytes.push_back(0x99u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 4u);
+        writeLe32(bytes, 0u);
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(!jujidaw::fm1::streamWavToMono22050(path, mono));
+        std::remove(path);
+    }
+
+    // 9. RF64 container with ds64 chunk decodes cleanly.
+    {
+        const char* path = "/tmp/juji_wav_rf64.wav";
+        std::vector<uint8_t> bytes;
+        bytes.insert(bytes.end(), {'R', 'F', '6', '4'});
+        writeLe32(bytes, 0xFFFFFFFFu);
+        bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'd', 's', '6', '4'});
+        writeLe32(bytes, 28u);
+        writeLe32(bytes, 80u); writeLe32(bytes, 0u);   // riffSize
+        writeLe32(bytes, 8u);  writeLe32(bytes, 0u);   // dataSize
+        writeLe32(bytes, 4u);  writeLe32(bytes, 0u);   // sampleCount
+        writeLe32(bytes, 0u);                          // tableLength
+        bytes.insert(bytes.end(), {'f', 'm', 't', ' '});
+        writeLe32(bytes, 16u);
+        writeLe16(bytes, 1u);
+        writeLe16(bytes, 1u);
+        writeLe32(bytes, 22050u);
+        writeLe32(bytes, 44100u);
+        writeLe16(bytes, 2u);
+        writeLe16(bytes, 16u);
+        bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
+        writeLe32(bytes, 0xFFFFFFFFu);
+        writeLe16(bytes, 0u);
+        writeLe16(bytes, 12000u);
+        writeLe16(bytes, static_cast<uint16_t>(-12000));
+        writeLe16(bytes, 6000u);
+        writeFileBytes(path, bytes);
+        std::vector<int16_t> mono;
+        assert(jujidaw::fm1::streamWavToMono22050(path, mono));
+        assert(mono.size() == 4u);
+        assert(mono[1] > 11000 && mono[2] < -11000);
+        std::remove(path);
+    }
 }
 
 }  // namespace

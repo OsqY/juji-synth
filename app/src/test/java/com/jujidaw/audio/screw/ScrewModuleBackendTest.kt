@@ -41,6 +41,9 @@ class ScrewModuleBackendTest {
         assertEquals(ccs.size, ccs.distinct().size)
         assertTrue(ccs.all { it in 0..127 })
         assertTrue(22 in ccs)
+        assertTrue(23 in ccs)
+        assertTrue(24 in ccs)
+        assertTrue(25 in ccs)
         assertNotNull(ScrewModuleBackend.fm1Config)
         assertEquals("SCRW TAPE", ScrewModuleBackend.trackBadgeLabel(0, 0))
     }
