@@ -171,16 +171,16 @@ static void draw_header(const screw_dsp_t *d, const screw_seq_t *sq, const char 
     draw_text(104, 8, num, COL_TEXT, 1);
     draw_text(124, 8, "BPM", COL_DIM, 1);
 
-    /* Play / Rec / Auto badges */
+    /* Play / Rec / Stop badges */
     if (sq->recording) {
-        fill_rect(152, 5, 26, 14, COL_RED);
-        draw_text(156, 8, "REC", COL_BG, 1);
+        fill_rect(148, 5, 30, 14, COL_RED);
+        draw_text(154, 8, "REC", COL_BG, 1);
     } else if (sq->playing) {
-        fill_rect(152, 5, 26, 14, COL_MINT);
-        draw_text(156, 8, "PLY", COL_BG, 1);
+        fill_rect(148, 5, 30, 14, COL_MINT);
+        draw_text(151, 8, "PLAY", COL_BG, 1);
     } else {
-        fill_rect(152, 5, 26, 14, COL_BG);
-        draw_text(156, 8, "STP", COL_DIM, 1);
+        fill_rect(148, 5, 30, 14, COL_BG);
+        draw_text(151, 8, "STOP", COL_DIM, 1);
     }
 
     draw_text(184, 8, page_tag, sq->auto_chop ? COL_MAGENTA : COL_VIOLET, 1);
@@ -292,7 +292,7 @@ static void format_mmss(uint32_t samples, char *out) {
 
 static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq_t *sq) {
     char num[12];
-    static const char *const CHOP_LABELS[CHOP_COUNT] = {"1/1", "1/2", "1/4", "1/8", "1/16", "TRIP"};
+    static const char *const CHOP_LABELS[CHOP_COUNT] = {"1/1", "1/2", "1/4", "1/8", "1/16", "1/3"};
     uint32_t fx_mask = d->live_fx_mask | d->step_fx_mask;
     const char *banner = fx_banner_text(fx_mask);
 
@@ -303,12 +303,12 @@ static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq
     draw_rect(6, 30, 86, 92, COL_BORDER);
     draw_vinyl_reel(49, 69, d->vinyl_angle, fx_mask);
     if (d->sample_mute) {
-        fill_rect(10, 34, 28, 10, COL_RED);
-        draw_text(12, 35, "SMP", COL_BG, 1);
+        fill_rect(8, 33, 40, 10, COL_RED);
+        draw_text(10, 34, "SAMPLE", COL_BG, 1);
     }
     if (d->drum_mute) {
-        fill_rect(60, 34, 28, 10, COL_RED);
-        draw_text(62, 35, "DRM", COL_BG, 1);
+        fill_rect(52, 33, 36, 10, COL_RED);
+        draw_text(54, 34, "DRUMS", COL_BG, 1);
     }
     draw_text(10, 108, screw_samples_bank_name(cur_bank), COL_GOLD, 1);
 
@@ -326,24 +326,24 @@ static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq
         draw_text(140, 110, tot, COL_TEXT, 1);
         draw_text(196, 110, "SONG", COL_MAGENTA, 1);
     } else if (d->melody_mode) {
-        draw_text(104, 110, "S", COL_DIM, 1);
+        draw_text(104, 110, "SLICE", COL_DIM, 1);
         u32_to_str((uint32_t)d->melody_slice + 1u, num);
-        draw_text(112, 110, num, COL_GOLD, 1);
+        draw_text(136, 110, num, COL_GOLD, 1);
         if (d->step_pitch_semi >= 0) {
-            draw_text(134, 110, "+", COL_MINT, 1);
+            draw_text(154, 110, "+", COL_MINT, 1);
             u32_to_str((uint32_t)d->step_pitch_semi, num);
-            draw_text(140, 110, num, COL_MINT, 1);
+            draw_text(160, 110, num, COL_MINT, 1);
         } else {
             i32_to_str((int32_t)d->step_pitch_semi, num);
-            draw_text(134, 110, num, COL_MINT, 1);
+            draw_text(154, 110, num, COL_MINT, 1);
         }
-        draw_text(196, 110, "MELO", COL_MINT, 1);
+        draw_text(196, 110, "NOTES", COL_MINT, 1);
     } else {
-        draw_text(104, 110, "SLC", COL_DIM, 1);
+        draw_text(104, 110, "SLICE", COL_DIM, 1);
         u32_to_str((uint32_t)d->active_slice + 1u, num);
-        draw_text(126, 110, num, COL_GOLD, 1);
-        draw_text(162, 110, sq->quantize ? "Q:ON" : "Q:OFF", sq->quantize ? COL_MINT : COL_DIM, 1);
-        draw_text(198, 110, d->wow_on ? "WOW" : "---", d->wow_on ? COL_VIOLET : COL_DIM, 1);
+        draw_text(138, 110, num, COL_GOLD, 1);
+        draw_text(158, 110, sq->quantize ? "SNAP" : "FREE", sq->quantize ? COL_MINT : COL_DIM, 1);
+        draw_text(196, 110, d->wow_on ? "WOW" : "FLAT", d->wow_on ? COL_VIOLET : COL_DIM, 1);
     }
 
     /* Middle 16-slice pad strip OR FX Flash Banner */
@@ -368,13 +368,13 @@ static void draw_screen_home(int cur_bank, const screw_dsp_t *d, const screw_seq
 
     /* Bottom 4 HUD Cards */
     u32_to_str((uint32_t)d->tape_lp, num);
-    draw_hud_card(0, "K1 TAPE", num, (d->tape_lp * 100) / 127, COL_VIOLET);
-    draw_hud_card(1, "K2 CHOP", CHOP_LABELS[screw_clamp32(d->chop_size, 0, CHOP_COUNT - 1)],
+    draw_hud_card(0, "TAPE", num, (d->tape_lp * 100) / 127, COL_VIOLET);
+    draw_hud_card(1, "CHOP", CHOP_LABELS[screw_clamp32(d->chop_size, 0, CHOP_COUNT - 1)],
                   ((d->chop_size + 1) * 100) / CHOP_COUNT, COL_GOLD);
     u32_to_str((uint32_t)d->drum_mix, num);
-    draw_hud_card(2, "K3 808", num, (d->drum_mix * 100) / 127, COL_MAGENTA);
+    draw_hud_card(2, "DRUMS", num, (d->drum_mix * 100) / 127, COL_MAGENTA);
     u32_to_str((uint32_t)d->syrup_mix, num);
-    draw_hud_card(3, "K4 SYRP", num, (d->syrup_mix * 100) / 127, COL_MINT);
+    draw_hud_card(3, "SYRUP", num, (d->syrup_mix * 100) / 127, COL_MINT);
 }
 
 static void draw_screen_edit(int cur_bank, const screw_dsp_t *d, const screw_seq_t *sq) {
@@ -385,14 +385,14 @@ static void draw_screen_edit(int cur_bank, const screw_dsp_t *d, const screw_seq
 
     fill_rect(6, 32, 228, 136, COL_PANEL);
     draw_rect(6, 32, 228, 136, COL_BORDER);
-    draw_text(12, 40, "SLC", COL_DIM, 1);
+    draw_text(12, 40, "SLICE", COL_DIM, 1);
     u32_to_str((uint32_t)d->active_slice + 1u, num);
-    draw_text(34, 40, num, COL_GOLD, 1);
-    draw_text(58, 40, d->slice_mode ? "TRNS" : "EVEN", d->slice_mode ? COL_GOLD : COL_DIM, 1);
-    draw_text(94, 40, sl->reverse ? "DIR:REV" : "DIR:FWD", sl->reverse ? COL_MAGENTA : COL_MINT, 1);
-    draw_text(152, 40, "PITCH:", COL_DIM, 1);
+    draw_text(46, 40, num, COL_GOLD, 1);
+    draw_text(66, 40, d->slice_mode ? "AUTO" : "EVEN", d->slice_mode ? COL_GOLD : COL_DIM, 1);
+    draw_text(98, 40, sl->reverse ? "REVERSE" : "FORWARD", sl->reverse ? COL_MAGENTA : COL_MINT, 1);
+    draw_text(154, 40, "PITCH", COL_DIM, 1);
     i32_to_str(sl->pitch_semi, num);
-    draw_text(192, 40, num, COL_TEXT, 1);
+    draw_text(190, 40, num, COL_TEXT, 1);
 
     draw_waveform_box(12, 56, 216, 100, d, 1);
 
@@ -400,19 +400,20 @@ static void draw_screen_edit(int cur_bank, const screw_dsp_t *d, const screw_seq
     int sp = (len > 0u) ? (int)((sl->start / (len / 100u + 1u))) : 0;
     int ep = (len > 0u) ? (int)((sl->end   / (len / 100u + 1u))) : 100;
     u32_to_str((uint32_t)sp, num);
-    draw_hud_card(0, "K1 STR", num, sp, COL_GOLD);
+    draw_hud_card(0, "START", num, sp, COL_GOLD);
     u32_to_str((uint32_t)ep, num);
-    draw_hud_card(1, "K2 END", num, ep, COL_MAGENTA);
+    draw_hud_card(1, "END", num, ep, COL_MAGENTA);
     i32_to_str(sl->pitch_semi, num);
-    draw_hud_card(2, "K3 PIT", num, ((sl->pitch_semi + 12) * 100) / 24, COL_VIOLET);
-    draw_hud_card(3, "K4 REV", sl->reverse ? "ON" : "OFF", sl->reverse ? 100 : (sl->gain * 100) / 127, COL_MINT);
+    draw_hud_card(2, "PITCH", num, ((sl->pitch_semi + 12) * 100) / 24, COL_VIOLET);
+    draw_hud_card(3, "REVERSE", sl->reverse ? "ON" : "OFF", sl->reverse ? 100 : (sl->gain * 100) / 127, COL_MINT);
 }
 
 static void draw_screen_seq(int cur_bank, const screw_dsp_t *d, const screw_seq_t *sq) {
     char num[12];
     static const char *const FX_TAGS[SFX_COUNT] = {"--", "C2", "S4", "S8", "S6", "BK", "RV", "DP", "HF"};
+    static const char *const FX_NAMES[SFX_COUNT] = {"NONE", "CHOP 2", "1/4", "1/8", "1/16", "BRAKE", "REVERSE", "DROP", "HALF"};
     (void)cur_bank;
-    draw_header(d, sq, "SEQ");
+    draw_header(d, sq, "STEPS");
 
     fill_rect(6, 30, 228, 138, COL_PANEL);
     draw_rect(6, 30, 228, 138, COL_BORDER);
@@ -461,28 +462,38 @@ static void draw_screen_seq(int cur_bank, const screw_dsp_t *d, const screw_seq_
 
     const screw_step_t *cs = &sq->patterns[sq->cur_pat].steps[sq->step_cursor & 15u];
     u32_to_str((uint32_t)sq->step_cursor + 1u, num);
-    draw_hud_card(0, "K1 STP", num, ((sq->step_cursor + 1) * 100) / 16, COL_GOLD);
+    draw_hud_card(0, "STEP", num, ((sq->step_cursor + 1) * 100) / 16, COL_GOLD);
     if (cs->slice >= 0) u32_to_str((uint32_t)cs->slice + 1u, num);
     else { num[0] = 'O'; num[1] = 'F'; num[2] = 'F'; num[3] = '\0'; }
-    draw_hud_card(1, "K2 SLC", num, (cs->slice >= 0) ? ((cs->slice + 1) * 100) / 16 : 0, COL_VIOLET);
-    draw_hud_card(2, "K3 FX", FX_TAGS[screw_clamp32(cs->fx, 0, SFX_COUNT - 1)],
+    draw_hud_card(1, "SLICE", num, (cs->slice >= 0) ? ((cs->slice + 1) * 100) / 16 : 0, COL_VIOLET);
+    draw_hud_card(2, "EFFECT", FX_NAMES[screw_clamp32(cs->fx, 0, SFX_COUNT - 1)],
                   (cs->fx * 100) / (SFX_COUNT - 1), COL_MAGENTA);
-    char drm[4];
-    drm[0] = (cs->drums & DRUM_KICK_808) ? 'K' : '-';
-    drm[1] = (cs->drums & DRUM_SNARE)    ? 'S' : '-';
-    drm[2] = (cs->drums & DRUM_HAT_ROLL) ? 'R' : ((cs->drums & DRUM_HAT) ? 'H' : '-');
-    drm[3] = '\0';
-    draw_hud_card(3, "K4 DRM", drm, ((int)(cs->drums & 0x0Fu) * 100) / 15, COL_MINT);
+    {
+        uint8_t dm = cs->drums & 0x0Fu;
+        const char *dlabel = "OFF";
+        uint8_t has_k = (uint8_t)(dm & DRUM_KICK_808);
+        uint8_t has_s = (uint8_t)(dm & DRUM_SNARE);
+        uint8_t has_h = (uint8_t)(dm & (DRUM_HAT | DRUM_HAT_ROLL));
+        if (has_k && has_s && has_h) dlabel = "ALL";
+        else if (has_k && has_s) dlabel = "K+S";
+        else if (has_k && has_h) dlabel = "K+H";
+        else if (has_s && has_h) dlabel = "S+H";
+        else if (has_k) dlabel = "KICK";
+        else if (has_s) dlabel = "SNARE";
+        else if (dm & DRUM_HAT_ROLL) dlabel = "ROLL";
+        else if (dm & DRUM_HAT) dlabel = "HAT";
+        draw_hud_card(3, "DRUMS", dlabel, ((int)dm * 100) / 15, COL_MINT);
+    }
 }
 
 static void draw_screen_env(int cur_bank, const screw_dsp_t *d, const screw_seq_t *sq) {
     char num[12];
     (void)cur_bank;
-    draw_header(d, sq, "ENV");
+    draw_header(d, sq, "DRUMS");
 
     fill_rect(6, 32, 228, 136, COL_PANEL);
     draw_rect(6, 32, 228, 136, COL_BORDER);
-    draw_text(16, 44, "SCREWED 808 & TAPE", COL_GOLD, 1);
+    draw_text(16, 44, "SCREWED 808 AND TAPE", COL_GOLD, 1);
 
     /* Stereo peak meters */
     draw_text(16, 72, "L", COL_DIM, 1);
@@ -502,42 +513,42 @@ static void draw_screen_env(int cur_bank, const screw_dsp_t *d, const screw_seq_
     draw_text(160, 130, num, COL_GOLD, 1);
 
     u32_to_str((uint32_t)d->kick_decay, num);
-    draw_hud_card(0, "K1 DEC", num, (d->kick_decay * 100) / 127, COL_GOLD);
+    draw_hud_card(0, "DECAY", num, (d->kick_decay * 100) / 127, COL_GOLD);
     u32_to_str((uint32_t)d->kick_tune, num);
-    draw_hud_card(1, "K2 TUN", num, (d->kick_tune * 100) / 127, COL_MAGENTA);
+    draw_hud_card(1, "TUNE", num, (d->kick_tune * 100) / 127, COL_MAGENTA);
     u32_to_str((uint32_t)d->wow_amt, num);
-    draw_hud_card(2, "K3 WOW", num, (d->wow_amt * 100) / 127, COL_VIOLET);
+    draw_hud_card(2, "WOW", num, (d->wow_amt * 100) / 127, COL_VIOLET);
     u32_to_str((uint32_t)d->crunch, num);
-    draw_hud_card(3, "K4 BIT", num, (d->crunch * 100) / 127, COL_MINT);
+    draw_hud_card(3, "CRUNCH", num, (d->crunch * 100) / 127, COL_MINT);
 }
 
 static void draw_screen_fx(int cur_bank, const screw_dsp_t *d, const screw_seq_t *sq) {
     char num[12];
     (void)cur_bank;
-    draw_header(d, sq, "FX");
+    draw_header(d, sq, "EFFECTS");
 
     fill_rect(6, 32, 228, 136, COL_PANEL);
     draw_rect(6, 32, 228, 136, COL_BORDER);
-    draw_text(14, 42, "DJ SCREW PERFORMANCE KEYS", COL_GOLD, 1);
-    draw_text(14, 64, "K17 CHP2   K18 ST4   K19 ST8", COL_VIOLET, 1);
-    draw_text(14, 80, "K20 ST16   K21 BRK   K22 REV", COL_MAGENTA, 1);
-    draw_text(14, 96, "K23 DROP   K24 HALF", COL_GOLD, 1);
-    draw_text(14, 118, "K25 808    K26 SNR   K27 HAT", COL_MINT, 1);
-    draw_text(14, 130, d->sample_mute ? "SMP:MUTE" : "SMP:ON", d->sample_mute ? COL_RED : COL_DIM, 1);
-    draw_text(120, 130, d->drum_mute ? "DRM:MUTE" : "DRM:ON", d->drum_mute ? COL_RED : COL_DIM, 1);
-    draw_text(14, 144, "BRAKE VEL:", COL_DIM, 1);
+    draw_text(14, 42, "PERFORMANCE EFFECT KEYS", COL_GOLD, 1);
+    draw_text(14, 62, "17 CHOP 1/2   18 REPEAT 1/4", COL_VIOLET, 1);
+    draw_text(14, 78, "19 REPEAT 1/8 20 REPEAT 1/16", COL_MAGENTA, 1);
+    draw_text(14, 94, "21 BRAKE  22 REVERSE  23 DROP", COL_GOLD, 1);
+    draw_text(14, 110, "24 HALF  25 808  26 SNARE 27 HAT", COL_MINT, 1);
+    draw_text(14, 128, d->sample_mute ? "SAMPLE: MUTE" : "SAMPLE: ON", d->sample_mute ? COL_RED : COL_DIM, 1);
+    draw_text(122, 128, d->drum_mute ? "DRUMS: MUTE" : "DRUMS: ON", d->drum_mute ? COL_RED : COL_DIM, 1);
+    draw_text(14, 144, "TAPE SPEED", COL_DIM, 1);
     int bpct = (d->brake_vel_q15 * 100) >> 15;
     fill_rect(84, 142, 136, 12, COL_BG);
     fill_rect(85, 143, (bpct * 134) / 100, 10, COL_GOLD);
 
     u32_to_str((uint32_t)d->brake_speed, num);
-    draw_hud_card(0, "K1 BRK", num, (d->brake_speed * 100) / 127, COL_RED);
+    draw_hud_card(0, "BRAKE", num, (d->brake_speed * 100) / 127, COL_RED);
     u32_to_str((uint32_t)d->crackle, num);
-    draw_hud_card(1, "K2 VNL", num, (d->crackle * 100) / 127, COL_GOLD);
+    draw_hud_card(1, "VINYL", num, (d->crackle * 100) / 127, COL_GOLD);
     u32_to_str((uint32_t)d->echo_fdbk, num);
-    draw_hud_card(2, "K3 FDB", num, (d->echo_fdbk * 100) / 127, COL_VIOLET);
+    draw_hud_card(2, "ECHO", num, (d->echo_fdbk * 100) / 127, COL_VIOLET);
     u32_to_str((uint32_t)d->echo_time, num);
-    draw_hud_card(3, "K4 TIM", num, (d->echo_time * 100) / 127, COL_MINT);
+    draw_hud_card(3, "DELAY", num, (d->echo_time * 100) / 127, COL_MINT);
 }
 
 static void draw_screen_glo(int cur_bank, const screw_dsp_t *d, const screw_seq_t *sq) {
@@ -546,11 +557,11 @@ static void draw_screen_glo(int cur_bank, const screw_dsp_t *d, const screw_seq_
     if (max_start < 0) max_start = 0;
     int win_start = screw_clamp32(cur_bank - 3, 0, max_start);
     int r;
-    draw_header(d, sq, "GLO");
+    draw_header(d, sq, "BANKS");
 
     fill_rect(6, 30, 228, 198, COL_PANEL);
     draw_rect(6, 30, 228, 198, COL_BORDER);
-    draw_text(14, 38, "BANKS (12 FAC + 2 USR)", COL_GOLD, 1);
+    draw_text(14, 38, "BANKS: 12 BUILT-IN + 2 USER", COL_GOLD, 1);
 
     for (r = 0; r < vis_rows; r++) {
         int i = win_start + r;
@@ -571,8 +582,8 @@ static void draw_screen_glo(int cur_bank, const screw_dsp_t *d, const screw_seq_
     int thumb_y = 54 + ((win_start * (150 - thumb_h)) / (max_start > 0 ? max_start : 1));
     fill_rect(226, thumb_y, 4, thumb_h, COL_VIOLET);
 
-    draw_text(14, 210, sq->clock_external ? "CLK:EXT MIDI" : "CLK:INTERNAL", COL_VIOLET, 1);
-    draw_text(136, 210, sq->auto_chop ? "AUTO:ON" : "AUTO:OFF", COL_MAGENTA, 1);
+    draw_text(14, 210, sq->clock_external ? "CLOCK: MIDI" : "CLOCK: INTERNAL", COL_VIOLET, 1);
+    draw_text(128, 210, sq->auto_chop ? "AUTO-CHOP: ON" : "AUTO-CHOP: OFF", COL_MAGENTA, 1);
 }
 
 void screw_ui_draw(int screen,

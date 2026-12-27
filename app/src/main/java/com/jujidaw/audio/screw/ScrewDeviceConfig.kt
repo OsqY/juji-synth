@@ -11,7 +11,7 @@ val SCREW_FM1_CONFIG =
     Fm1DeviceConfig(
         moduleId = "screw",
         displayName = "SCREW-1",
-        shortName = "SCRW",
+        shortName = "SCREW",
         subtitle = "Chopped & Screwed Sampler + 808 Groovebox",
         channelCount = 1,
         channelLabels = listOf("TAPE"),
@@ -19,15 +19,15 @@ val SCREW_FM1_CONFIG =
             listOf(
                 Fm1EncoderSpec(Fm1NativeBridge.ENC_SELECT, "SCREW", "screw-enc-select"),
                 Fm1EncoderSpec(Fm1NativeBridge.ENC_ALGO, "BANK", "screw-enc-algo"),
-                Fm1EncoderSpec(Fm1NativeBridge.ENC_PRESET, "PAT", "screw-enc-preset"),
+                Fm1EncoderSpec(Fm1NativeBridge.ENC_PRESET, "PATTERN", "screw-enc-preset"),
             ),
-        perfEncoders = defaultFm1PerfEncoders("screw", listOf("TAPE", "CHOP", "808", "SYRP")),
+        perfEncoders = defaultFm1PerfEncoders("screw", listOf("TAPE", "CHOP", "DRUMS", "SYRUP")),
         buttons =
             defaultFm1PanelButtons(
                 prefix = "screw",
                 labels =
                     mapOf(
-                        Fm1NativeBridge.BTN_SCL to "QUANT",
+                        Fm1NativeBridge.BTN_SCL to "MODE",
                         Fm1NativeBridge.BTN_ARP to "AUTO",
                         Fm1NativeBridge.BTN_LFO to "WOW",
                     ),
@@ -37,6 +37,6 @@ val SCREW_FM1_CONFIG =
         supportsProgramChange = true,
         supportsClockSync = true,
         supportsResample = true,
-        customActionLabel = "WAV / PRST",
+        customActionLabel = "Songs & Presets",
         testTagPrefix = "screw",
     )

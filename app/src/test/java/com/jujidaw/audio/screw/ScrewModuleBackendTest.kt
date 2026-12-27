@@ -45,7 +45,7 @@ class ScrewModuleBackendTest {
         assertTrue(24 in ccs)
         assertTrue(25 in ccs)
         assertNotNull(ScrewModuleBackend.fm1Config)
-        assertEquals("SCRW TAPE", ScrewModuleBackend.trackBadgeLabel(0, 0))
+        assertEquals("SCREW TAPE", ScrewModuleBackend.trackBadgeLabel(0, 0))
     }
 
     @Test

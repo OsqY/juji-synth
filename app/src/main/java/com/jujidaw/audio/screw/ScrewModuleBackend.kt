@@ -65,22 +65,22 @@ object ScrewModuleBackend : SoundModuleBackend {
 
     private val parameters =
         listOf(
-            ModuleParamDescriptor(cc = 16, label = "Screw Speed", shortLabel = "SCRW", pageId = "tape", defaultValue = 40),
+            ModuleParamDescriptor(cc = 16, label = "Screw Speed", shortLabel = "SCREW", pageId = "tape", defaultValue = 40),
             ModuleParamDescriptor(cc = 74, label = "Tape Warmth", shortLabel = "TAPE", pageId = "tape", defaultValue = 96),
             ModuleParamDescriptor(cc = 17, label = "Chop Size", shortLabel = "CHOP", pageId = "tape", defaultValue = 50),
-            ModuleParamDescriptor(cc = 20, label = "Brake Speed", shortLabel = "BRK", pageId = "tape", defaultValue = 64),
-            ModuleParamDescriptor(cc = 22, label = "Mode (Chop / Melo / Song)", shortLabel = "MODE", pageId = "tape", defaultValue = 0),
-            ModuleParamDescriptor(cc = 23, label = "Slice Mode (Even / Transient)", shortLabel = "SLCE", pageId = "tape", defaultValue = 0),
-            ModuleParamDescriptor(cc = 24, label = "Sample Mute", shortLabel = "SMUT", pageId = "tape", defaultValue = 0),
-            ModuleParamDescriptor(cc = 7, label = "808 / Drum Mix", shortLabel = "808", pageId = "drums", defaultValue = 96),
-            ModuleParamDescriptor(cc = 25, label = "Drum Mute", shortLabel = "DMUT", pageId = "drums", defaultValue = 0),
-            ModuleParamDescriptor(cc = 72, label = "808 Decay", shortLabel = "DEC", pageId = "drums", defaultValue = 90),
+            ModuleParamDescriptor(cc = 20, label = "Brake Speed", shortLabel = "BRAKE", pageId = "tape", defaultValue = 64),
+            ModuleParamDescriptor(cc = 22, label = "Playback Mode (Chop, Melody, Song)", shortLabel = "MODE", pageId = "tape", defaultValue = 0),
+            ModuleParamDescriptor(cc = 23, label = "Auto-Slice Mode (Even or Transient)", shortLabel = "SLICE", pageId = "tape", defaultValue = 0),
+            ModuleParamDescriptor(cc = 24, label = "Sample Mute", shortLabel = "SAMPLE", pageId = "tape", defaultValue = 0),
+            ModuleParamDescriptor(cc = 7, label = "808 & Drum Mix", shortLabel = "808", pageId = "drums", defaultValue = 96),
+            ModuleParamDescriptor(cc = 25, label = "Drum Mute", shortLabel = "DRUMS", pageId = "drums", defaultValue = 0),
+            ModuleParamDescriptor(cc = 72, label = "808 Decay", shortLabel = "DECAY", pageId = "drums", defaultValue = 90),
             ModuleParamDescriptor(cc = 18, label = "Tape Wow", shortLabel = "WOW", pageId = "drums", defaultValue = 34),
-            ModuleParamDescriptor(cc = 19, label = "12-Bit Crunch", shortLabel = "BIT", pageId = "drums", defaultValue = 22),
+            ModuleParamDescriptor(cc = 19, label = "12-Bit Crunch", shortLabel = "CRUNCH", pageId = "drums", defaultValue = 22),
             ModuleParamDescriptor(
                 cc = 91,
                 label = "Syrup Wash",
-                shortLabel = "SYRP",
+                shortLabel = "SYRUP",
                 pageId = "fx",
                 defaultValue = 56,
                 accentRole = ModuleParamDescriptor.AccentRole.SECONDARY,
@@ -88,7 +88,7 @@ object ScrewModuleBackend : SoundModuleBackend {
             ModuleParamDescriptor(
                 cc = 94,
                 label = "Echo Feedback",
-                shortLabel = "FDBK",
+                shortLabel = "ECHO",
                 pageId = "fx",
                 defaultValue = 62,
                 accentRole = ModuleParamDescriptor.AccentRole.SECONDARY,
@@ -104,7 +104,7 @@ object ScrewModuleBackend : SoundModuleBackend {
             ModuleParamDescriptor(
                 cc = 21,
                 label = "Vinyl Crackle",
-                shortLabel = "VNL",
+                shortLabel = "VINYL",
                 pageId = "fx",
                 defaultValue = 18,
                 accentRole = ModuleParamDescriptor.AccentRole.SECONDARY,
@@ -137,7 +137,7 @@ object ScrewModuleBackend : SoundModuleBackend {
         SoundModuleDescriptor(
             moduleId = MODULE_ID,
             displayName = displayName,
-            shortName = "SCRW",
+            shortName = "SCREW",
             channelCount = CHANNEL_COUNT,
             pages = pages,
             parameters = parameters,
@@ -171,7 +171,7 @@ object ScrewModuleBackend : SoundModuleBackend {
     override fun trackBadgeLabel(
         trackIndex: Int,
         channel: Int,
-    ): String = "SCRW ${SCREW_FM1_CONFIG.channelBadgeLabel(channel)}"
+    ): String = "SCREW ${SCREW_FM1_CONFIG.channelBadgeLabel(channel)}"
 
     override fun attachTrack(
         trackIndex: Int,

@@ -150,9 +150,9 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                     importJob = null
                     val msg =
                         when {
-                            cancelled -> "Cancelled loading $displayName"
-                            ok -> "Loaded $displayName into USER ${chosenSlot + 1}"
-                            else -> "Failed to load audio file"
+                            cancelled -> "Cancelled loading $displayName."
+                            ok -> "Loaded $displayName into User Slot ${chosenSlot + 1}."
+                            else -> "Could not load $displayName. Make sure it is a valid WAV, MP3, M4A, OGG, or FLAC audio file."
                         }
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
@@ -173,7 +173,11 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                     }
                 Toast.makeText(
                     context,
-                    if (ok) "Imported SCREW-1 preset (.fm1s)" else "Invalid or failed preset file",
+                    if (ok) {
+                        "Imported SCREW-1 preset (.fm1s)."
+                    } else {
+                        "Could not import preset. Select a valid .fm1s file exported from SCREW-1."
+                    },
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -195,7 +199,11 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                     }
                 Toast.makeText(
                     context,
-                    if (ok) "Exported SCREW-1 preset (.fm1s)" else "Failed to export preset",
+                    if (ok) {
+                        "Exported SCREW-1 preset (.fm1s)."
+                    } else {
+                        "Could not export preset. Check storage permissions and try again."
+                    },
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -209,7 +217,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
             containerColor = colors.soot1,
             title = {
                 Text(
-                    text = "IMPORTING → USER ${prog.slot + 1}",
+                    text = "Importing into User Slot ${prog.slot + 1}",
                     style = TitleSmall,
                     color = colors.amber,
                 )
@@ -233,7 +241,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                             trackColor = colors.soot3,
                         )
                         Text(
-                            text = "Decoded ${prog.decodedSec}s / ${total}s",
+                            text = "Decoding audio: ${prog.decodedSec} of $total seconds",
                             style = LabelSmall,
                             color = colors.textSecondary,
                         )
@@ -244,7 +252,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                             trackColor = colors.soot3,
                         )
                         Text(
-                            text = "Decoded ${prog.decodedSec}s...",
+                            text = "Decoding audio: ${prog.decodedSec} seconds...",
                             style = LabelSmall,
                             color = colors.textSecondary,
                         )
@@ -259,7 +267,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                         importProgress = null
                     },
                 ) {
-                    Text("CANCEL", style = LabelSmall, color = colors.textSecondary)
+                    Text("Cancel import", style = LabelSmall, color = colors.textSecondary)
                 }
             },
         )
@@ -272,7 +280,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
             containerColor = colors.soot1,
             title = {
                 Text(
-                    text = "SCREW-1 · SONGS, WAV & PRESETS",
+                    text = "SCREW-1 Songs and Presets",
                     style = TitleSmall,
                     color = colors.amber,
                 )
@@ -283,7 +291,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     Text(
-                        text = "Load full songs (up to 8 min, WAV/MP3/M4A/FLAC) into USER 1/2 — auto-enables SONG MODE for live Chopped & Screwed playback!",
+                        text = "Load a full song or loop (up to 8 minutes in WAV, MP3, M4A, OGG, or FLAC) into User Slot 1 or 2. Tracks longer than 10 seconds automatically open in Song Mode.",
                         style = BodyMedium,
                         color = colors.textSecondary,
                     )
@@ -295,7 +303,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Load Song / WAV → USER 1", style = LabelSmall, color = colors.textPrimary)
+                        Text("Load song into User Slot 1", style = LabelSmall, color = colors.textPrimary)
                     }
                     TextButton(
                         onClick = {
@@ -305,7 +313,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Load Song / WAV → USER 2", style = LabelSmall, color = colors.textPrimary)
+                        Text("Load song into User Slot 2", style = LabelSmall, color = colors.textPrimary)
                     }
                     TextButton(
                         onClick = {
@@ -314,7 +322,7 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Import Preset (.fm1s)", style = LabelSmall, color = colors.amber)
+                        Text("Import preset file (.fm1s)", style = LabelSmall, color = colors.amber)
                     }
                     TextButton(
                         onClick = {
@@ -323,14 +331,14 @@ fun rememberScrewWavLoader(slot: Int = 0): () -> Unit {
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Export Preset (.fm1s)", style = LabelSmall, color = colors.amber)
+                        Text("Export preset file (.fm1s)", style = LabelSmall, color = colors.amber)
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showMenu = false }) {
-                    Text("CLOSE", style = LabelSmall, color = colors.textSecondary)
+                    Text("Close", style = LabelSmall, color = colors.textSecondary)
                 }
             },
         )
